@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nte-auction"
+version = "0.1.0"
+description = "《异环》即刻落槌竞拍辅助：概率推断 + 读心 + 截图识别 + 悬浮窗"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "pillow>=9",
+    "numpy>=1.22",
+    "opencv-python>=4.6",
+    # 目标环境为 Python 3.14+，使用新版 rapidocr 包（OCR 引擎）
+    "rapidocr",
+    "onnxruntime",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pyinstaller>=6.0",
+]
+
+[project.scripts]
+nte-auction = "nte_auction.agent.app:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["nte_auction*"]
+
+[tool.setuptools.package-data]
+nte_auction = [
+    "resources/database/*.txt",
+    "resources/database/*.sqlite",
+    "perception/vendor/assets/items_cache.json",
+    "perception/vendor/assets/templates/*/*",
+]

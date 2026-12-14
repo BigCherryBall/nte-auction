@@ -1,0 +1,43 @@
+# ---- Python / 工具缓存 ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---- 虚拟环境（Windows / Linux 各自本地创建，不入库）----
+.venv/
+.venv-*/
+venv/
+env/
+
+# ---- 构建与打包产物 ----
+build/
+dist/
+__pyinstaller/
+
+# ---- 运行期数据（日志、标定、对局记录、截图）----
+data/
+*.log
+
+# ---- 本机参考用第三方程序整包（不提交）----
+达芙计算器v4.7.5/
+
+# ---- pip / 临时文件 ----
+pip-*/
+tmp*.pem
+*.pem
+.env
+.env.*
+
+# ---- IDE / 系统 ----
+.vscode/
+.idea/
+.vs/
+Thumbs.db
+Desktop.ini
+.DS_Store
