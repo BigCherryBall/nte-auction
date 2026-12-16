@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "standard",
+  "display_name": "标准型",
+  "description": "标准型：报告后验均值（全部藏品条件期望总价值）。",
+  "report": {
+    "point_estimator": "mean",
+    "quantile": 0.5
+  },
+  "bounds": {
+    "min_estimate": 1314,
+    "max_estimate": 50000000
+  },
+  "prior": {
+    "calibration_version": "pending_data"
+  }
+}

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nte-auction"
 version = "0.1.0"
-description = "《异环》即刻落槌竞拍辅助：概率推断 + 读心 + 截图识别 + 悬浮窗"
+description = "《异环》即刻落槌竞拍辅助：新模型框架（估价模型规范/契约/配置/共用图鉴）"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
@@ -23,7 +23,7 @@ dev = [
 ]
 
 [project.scripts]
-nte-auction = "nte_auction.agent.app:main"
+nte-auction = "nte_auction.__main__:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
@@ -36,6 +36,8 @@ include = ["nte_auction*"]
 nte_auction = [
     "resources/database/*.txt",
     "resources/database/*.sqlite",
+    "resources/models/catalog.json",
+    "resources/models/valuation/configs/*.json",
     "perception/vendor/assets/items_cache.json",
     "perception/vendor/assets/templates/*/*",
 ]

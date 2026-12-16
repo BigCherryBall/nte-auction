@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "aggressive",
+  "display_name": "激进型",
+  "description": "激进型：报告后验上分位（阈值暂为占位，后续实战调整）。",
+  "report": {
+    "point_estimator": "quantile",
+    "quantile": 0.75
+  },
+  "bounds": {
+    "min_estimate": 1314,
+    "max_estimate": 50000000
+  },
+  "prior": {
+    "calibration_version": "pending_data"
+  }
+}

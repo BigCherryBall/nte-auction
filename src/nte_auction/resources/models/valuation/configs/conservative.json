@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "conservative",
+  "display_name": "保守型",
+  "description": "保守型：报告后验下分位（阈值暂为占位，后续实战调整）。",
+  "report": {
+    "point_estimator": "quantile",
+    "quantile": 0.25
+  },
+  "bounds": {
+    "min_estimate": 1314,
+    "max_estimate": 50000000
+  },
+  "prior": {
+    "calibration_version": "pending_data"
+  }
+}
