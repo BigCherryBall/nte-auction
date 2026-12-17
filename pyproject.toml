@@ -38,6 +38,7 @@ nte_auction = [
     "resources/database/*.sqlite",
     "resources/models/catalog.json",
     "resources/models/valuation/configs/*.json",
+    "resources/models/valuation/single_cell_average/*.json",
     "perception/vendor/assets/items_cache.json",
     "perception/vendor/assets/templates/*/*",
 ]

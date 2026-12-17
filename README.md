@@ -1,17 +1,19 @@
 # nte-auction（异环《即刻落槌》竞拍辅助）
 
-《异环》「即刻落槌」竞拍玩法的辅助工具。当前处于 **新模型框架阶段**：
-旧模型/感知/应用代码已清理，正在按新规范重建估价模型、出价模型及后续感知/UI。
+《异环》「即刻落槌」竞拍玩法的辅助工具。当前处于 **新模型框架 + 单格均价基线阶段**：
+旧模型/感知/应用代码已清理；Phase A 框架调优与 Phase B 单格均价模型已完成，下一步为 Phase C 对局数据库与真实数据校准。
 
 ## 当前完成部分
 
 - **规范文档**
   - [docs/估价模型方案评估.md](docs/估价模型方案评估.md)：方案评估与设计决策记录
   - [docs/估价模型规范.md](docs/估价模型规范.md)：估价模型数据契约、接口、配置、日志/调试规范
+  - [docs/单格均价模型评估.md](docs/单格均价模型评估.md)：单格均价模型、数据库方案与分步实现计划
 - **模型框架** `src/nte_auction/models/`
-  - 共用图鉴：`resources/models/catalog.json`（227 件，稳定 id）+ `CatalogView` / `JsonCatalog`
-  - 估价模型契约：`Collection`（平铺字段）、`InfoObservation`、`NteAuctionModelInput` / `NteAuctionModelOutput`
-  - 模型基类与配置：`BaseModel`、`NteAuctionModel`、`PlaceholderValuationModel` 及预制配置 `standard/conservative/aggressive`
+  - 共用图鉴：`resources/models/catalog.json`（227 件，稳定 item_id）+ 不可变对象池 `CatalogView` / `JsonCatalog`，筛选统一走 `filter_collection(grid_item)`
+  - 估价模型契约：`GridItem`（网格可见藏品，pos/display 使用 `GridPos`，shape 使用 `GridShape`）、`InfoObservation`、`EstimationModelInput` / `EstimationModelOutput`
+  - 模型基类与配置：`BaseModel`、`EstimationModel`、`PlaceholderEstimationModel` 及预制配置 `standard/conservative/aggressive`
+  - 单格均价基线模型：`SingleCellAverageModel`（`models/valuation/single_cell_average/`）——独立权重表、特殊剥离、A_N/B_N、D/C_N/F1/F2 情报修正、确定性 MC 分布；预置权重资源 `resources/models/valuation/single_cell_average/weights.json`
   - 出价模型占位：`models/bidding/`
 - **公共基础设施** `src/nte_auction/common/`
   - 资源定位（`importlib.resources`）
@@ -28,8 +30,8 @@ src/nte_auction/
 ├─ models/
 │  ├─ base.py              模型泛型抽象基类
 │  ├─ geometry.py          25×10 网格几何常量/类型
-│  ├─ catalog.py           共用图鉴接口与 JSON 加载器
-│  ├─ valuation/           估价模型契约、配置、接口与占位实现
+│  ├─ catalog.py           共用图鉴对象池接口与 JSON 加载器
+│  ├─ valuation/           估价模型契约、配置、接口、占位实现与单格均价模型实现
 │  └─ bidding/             出价模型占位
 ├─ perception/             眼睛（占位；vendor 资源保留）
 ├─ agent/                  手（占位）
@@ -43,7 +45,7 @@ src/nte_auction/
 ## 测试
 
 ```bash
-PYTHONPATH=src python3 -m unittest tests.test_framework -q
+PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_average -q
 ```
 
 ## 规则与规范
@@ -54,7 +56,7 @@ PYTHONPATH=src python3 -m unittest tests.test_framework -q
 
 ## 下一步
 
-1. 采集数据（至少 50 局：场地、箱子、场地 buff、每回合技能/道具后的网格完整图、结算网格图）；
-2. 实现「结构化贝叶斯拆分 + 条件推断」真实估价模型；
-3. 回填先验校准与回测；
+1. Phase C：实现 SQLite 对局数据库与真实数据采集/统计（至少 50 局：场地、箱子、场地 buff、每回合技能/道具后的网格完整图、结算网格图）；
+2. 回填先验/权重校准与回测；
+3. 实现「结构化贝叶斯拆分 + 条件推断」真实估价模型；
 4. 重建出价模型、眼睛、手、UI。

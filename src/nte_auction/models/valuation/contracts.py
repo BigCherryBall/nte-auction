@@ -1,8 +1,10 @@
 """估价模型的数据契约（输入/输出/观测/枚举）。
 
 设计原则（详见 ``docs/估价模型规范.md``）：
-- 网格输入为玩家看到的 ``list[Collection]``，Collection 字段平铺；
-- 缺省/未知状态使用全局 int 常量（``UNKNOWN_*``），不在调用处直接写魔法数字；
+- 网格输入为玩家看到的 ``list[GridItem]``，GridItem 是网格中的可见藏品观测；
+- 图鉴对象是 ``CatalogItem``（完整静态定义），GridItem 与 CatalogItem 不继承；
+- 参数字段统一名称与类型：quality、shape: GridShape|None、pos/display: GridPos|None、
+  item_id、value、item_type；
 - 框架只负责收集信息，不处理信息；场地 buff 是整场游戏级观测，放在模型输入顶层，由模型内部解释；
 - 数值/计数类情报使用多态 ``InfoObservation`` 子类，带 ``is_public``；
 - 输出包含点估计、总格数估算、分布摘要、已知/未知拆分、可靠性与理由。
@@ -13,23 +15,26 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
-from nte_auction.models.catalog import ItemType, Quality
+from nte_auction.models.catalog import (
+    UNKNOWN_ITEM_ID,
+    UNKNOWN_VALUE,
+    ItemType,
+    Quality,
+)
 from nte_auction.models.geometry import (
     GRID_COLS,
     GRID_ROWS,
-    MAX_SHAPE_SIZE,
-    MIN_SHAPE_SIZE,
+    GridPos,
+    GridShape,
 )
 
 MIN_PRICE_ESTIMATE: int = 1314
 MAX_PRICE_ESTIMATE: int = 50_000_000
 MAX_WAREHOUSE_CELLS: int = GRID_ROWS * GRID_COLS
+MIN_ROUND: int = 1
+MAX_ROUND: int = 5
 
-# 缺省/未知值常量（Collection 平铺字段使用）
-UNKNOWN_ITEM_ID: int = 0
-UNKNOWN_SHAPE_SIZE: int = 0
-UNKNOWN_POS: int = -1
-UNKNOWN_DISPLAY: int = -1
+# 缺省/未知值常量
 UNKNOWN_SYSTEM_ESTIMATE: int = -1
 
 
@@ -55,85 +60,63 @@ class FieldBuff(Enum):
 
 
 @dataclass(frozen=True, slots=True)
-class Collection:
-    """玩家在网格中看到的一个独立对象（唯一对应一件藏品）。
+class GridItem:
+    """对局网格中的一个可见藏品观测（唯一对应一件藏品）。
 
-    字段平铺；坐标行/列沿用草稿约定：``*_x`` 为行、``*_y`` 为列。
-    - ``pos_x/pos_y``：左上角位置，仅轮廓已知时有效；未知为 ``UNKNOWN_POS``；
-    - ``display_x/display_y``：展示格，仅轮廓未知时有效；无效为 ``UNKNOWN_DISPLAY``；
-    - ``shape_x/shape_y``：行高/列宽；未知为 ``UNKNOWN_SHAPE_SIZE``；
-    - ``id``：图鉴编号；未知为 ``UNKNOWN_ITEM_ID``；
-    - ``color`` / ``type``：未知用对应枚举的 UNKNOWN。
+    - ``shape``：轮廓；未知为 None。轮廓已知时 ``pos`` 必须是左上角坐标；
+    - ``pos``：轮廓已知时的左上角网格坐标；
+    - ``display``：轮廓未知时的展示格坐标；
+    - ``item_id``：已知时为正整数，未知为 ``UNKNOWN_ITEM_ID``；
+    - ``value``：已知时为藏品价值（等于图鉴 value），未知为 ``UNKNOWN_VALUE``；
+    - ``quality`` / ``item_type``：未知用对应枚举的 UNKNOWN。
     """
 
-    pos_x: int = UNKNOWN_POS
-    pos_y: int = UNKNOWN_POS
-    display_x: int = UNKNOWN_DISPLAY
-    display_y: int = UNKNOWN_DISPLAY
-    id: int = UNKNOWN_ITEM_ID
-    color: Quality = Quality.UNKNOWN
-    shape_x: int = UNKNOWN_SHAPE_SIZE
-    shape_y: int = UNKNOWN_SHAPE_SIZE
-    type: ItemType = ItemType.UNKNOWN
+    pos: GridPos | None = None
+    display: GridPos | None = None
+    item_id: int = UNKNOWN_ITEM_ID
+    value: int = UNKNOWN_VALUE
+    quality: Quality = Quality.UNKNOWN
+    shape: GridShape | None = None
+    item_type: ItemType = ItemType.UNKNOWN
 
     def __post_init__(self) -> None:
-        pos_known_x: bool = self.pos_x != UNKNOWN_POS
-        pos_known_y: bool = self.pos_y != UNKNOWN_POS
-        if pos_known_x != pos_known_y:
-            raise ValueError("pos_x/pos_y 必须同时未知或同时已知")
-        pos_known: bool = pos_known_x
+        if self.pos is not None and not isinstance(self.pos, GridPos):
+            raise ValueError(f"非法 GridItem.pos：{self.pos!r}")
+        if self.display is not None and not isinstance(self.display, GridPos):
+            raise ValueError(f"非法 GridItem.display：{self.display!r}")
+        if self.shape is not None and not isinstance(self.shape, GridShape):
+            raise ValueError(f"非法 GridItem.shape：{self.shape!r}")
+        if not isinstance(self.item_id, int) or isinstance(self.item_id, bool) or self.item_id < UNKNOWN_ITEM_ID:
+            raise ValueError(f"非法 GridItem.item_id：{self.item_id!r}")
+        if not isinstance(self.value, int) or isinstance(self.value, bool) or self.value < UNKNOWN_VALUE:
+            raise ValueError(f"非法 GridItem.value：{self.value!r}")
+        if not isinstance(self.quality, Quality):
+            raise ValueError(f"非法 GridItem.quality：{self.quality!r}")
+        if not isinstance(self.item_type, ItemType):
+            raise ValueError(f"非法 GridItem.item_type：{self.item_type!r}")
 
-        display_known_x: bool = self.display_x != UNKNOWN_DISPLAY
-        display_known_y: bool = self.display_y != UNKNOWN_DISPLAY
-        if display_known_x != display_known_y:
-            raise ValueError("display_x/display_y 必须同时无效或同时有效")
-        display_known: bool = display_known_x
-
-        shape_known_x: bool = self.shape_x != UNKNOWN_SHAPE_SIZE
-        shape_known_y: bool = self.shape_y != UNKNOWN_SHAPE_SIZE
-        if shape_known_x != shape_known_y:
-            raise ValueError("shape_x/shape_y 必须同时未知或同时已知")
-        shape_known: bool = shape_known_x
-
-        if not isinstance(self.id, int) or isinstance(self.id, bool) or self.id < UNKNOWN_ITEM_ID:
-            raise ValueError(f"非法 Collection.id：{self.id}")
-        if self.id != UNKNOWN_ITEM_ID and self.id <= 0:
-            raise ValueError(f"Collection.id 未知用 {UNKNOWN_ITEM_ID}，已知时必须为正整数")
-
-        if pos_known:
-            if not 0 <= self.pos_x < GRID_ROWS or not 0 <= self.pos_y < GRID_COLS:
-                raise ValueError("pos_x/pos_y 超出网格范围")
-            if display_known:
-                raise ValueError("pos 已知时 display_x/display_y 必须无效")
-        if display_known:
-            if not 0 <= self.display_x < GRID_ROWS or not 0 <= self.display_y < GRID_COLS:
-                raise ValueError("display_x/display_y 超出网格范围")
-
+        shape_known: bool = self.shape is not None
+        pos_known: bool = self.pos is not None
+        if shape_known != pos_known:
+            raise ValueError("轮廓已知时 pos/shape 必须同时提供；未知时必须同时为 None")
         if shape_known:
-            if not MIN_SHAPE_SIZE <= self.shape_x <= MAX_SHAPE_SIZE:
-                raise ValueError(f"shape_x 超出 1..{MAX_SHAPE_SIZE}：{self.shape_x}")
-            if not MIN_SHAPE_SIZE <= self.shape_y <= MAX_SHAPE_SIZE:
-                raise ValueError(f"shape_y 超出 1..{MAX_SHAPE_SIZE}：{self.shape_y}")
-
-        if pos_known:
-            if not shape_known:
-                raise ValueError("pos 已知时 shape 也必须已知")
-            if self.pos_x + self.shape_x > GRID_ROWS:
-                raise ValueError("轮廓超出网格行范围")
-            if self.pos_y + self.shape_y > GRID_COLS:
-                raise ValueError("轮廓超出网格列范围")
-        if not pos_known and not display_known:
-            raise ValueError("轮廓未知时必须提供 display_x/display_y")
+            if self.display is not None:
+                raise ValueError("轮廓已知时 display 必须为 None")
+            if self.pos.row + self.shape.rows > GRID_ROWS or self.pos.col + self.shape.cols > GRID_COLS:
+                raise ValueError("轮廓超出网格范围")
+        else:
+            if self.display is None:
+                raise ValueError("轮廓未知时必须提供 display")
 
         has_known_info: bool = (
-            self.id != UNKNOWN_ITEM_ID
-            or self.color is not Quality.UNKNOWN
+            self.item_id != UNKNOWN_ITEM_ID
+            or self.value != UNKNOWN_VALUE
+            or self.quality is not Quality.UNKNOWN
             or shape_known
-            or pos_known
-            or self.type is not ItemType.UNKNOWN
+            or self.item_type is not ItemType.UNKNOWN
         )
         if not has_known_info:
-            raise ValueError("Collection 至少要有一条已知属性")
+            raise ValueError("GridItem 至少要有一条已知属性")
 
 
 class InfoObservation:
@@ -245,21 +228,29 @@ def _ensure_known_quality(quality: Quality) -> None:
 
 
 @dataclass(slots=True)
-class NteAuctionModelInput:
-    """估价模型的完整输入快照（每次 forward 传入截至当前的全部信息）。
+class EstimationModelInput:
+    """估计模型的完整输入快照（每次 forward 传入截至当前的全部信息）。
 
+    ``round`` 为当前回合序号，范围 ``[1, 5]``。
     ``buff`` 是整场游戏的场地条件（不是单个藏品的属性），框架只收集该信息，
     具体如何影响价值由模型内部解释。
     ``system_estimate`` 为游戏右上角「当前估价」读数；未提供用
     ``UNKNOWN_SYSTEM_ESTIMATE``。框架只收集该读数，是否/如何用于校验由模型内部决定。
     """
 
-    grid: list[Collection]
+    grid: list[GridItem]
+    round: int
     infos: list[InfoObservation] = field(default_factory=list)
     buff: FieldBuff = FieldBuff.STANDARD
     system_estimate: int = UNKNOWN_SYSTEM_ESTIMATE
 
     def __post_init__(self) -> None:
+        if (
+            not isinstance(self.round, int)
+            or isinstance(self.round, bool)
+            or not MIN_ROUND <= self.round <= MAX_ROUND
+        ):
+            raise ValueError(f"非法 round：{self.round!r}，必须在 [{MIN_ROUND}, {MAX_ROUND}]")
         if not isinstance(self.buff, FieldBuff):
             raise ValueError(f"非法 buff：{self.buff!r}")
         if (
@@ -298,8 +289,8 @@ class ValueDistribution:
 
 
 @dataclass(frozen=True, slots=True)
-class NteAuctionModelOutput:
-    """估价模型输出。"""
+class EstimationModelOutput:
+    """估计模型输出。"""
 
     price_estimate: int
     grid_total_estimate: int

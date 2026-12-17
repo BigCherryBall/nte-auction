@@ -1,6 +1,6 @@
-"""估价模型抽象与框架占位实现。
+"""估计模型抽象与框架占位实现。
 
-``NteAuctionModel`` 是估价模型的公开接口；``PlaceholderValuationModel``
+``EstimationModel`` 是估价模型的公开接口；``PlaceholderEstimationModel``
 用于打通框架/配置/日志/调试链路，**不是**最终估值算法。
 """
 
@@ -25,14 +25,14 @@ from .config import (
     load_valuation_configs,
 )
 from .contracts import (
-    Collection,
-    FieldBuff,
-    NteAuctionModelInput,
-    NteAuctionModelOutput,
-    Reliability,
-    TotalCells,
     UNKNOWN_ITEM_ID,
     UNKNOWN_SYSTEM_ESTIMATE,
+    EstimationModelInput,
+    EstimationModelOutput,
+    FieldBuff,
+    GridItem,
+    Reliability,
+    TotalCells,
     ValueDistribution,
     clamp_price_estimate,
 )
@@ -40,18 +40,18 @@ from .contracts import (
 _LOGGER_NAME: str = "models.valuation"
 
 
-class NteAuctionModel(
-    BaseModel[NteAuctionModelInput, NteAuctionModelOutput], ABC
+class EstimationModel(
+    BaseModel[EstimationModelInput, EstimationModelOutput], ABC
 ):
-    """估价模型抽象基类（统一接口：forward / config_apply / config_list）。"""
+    """估计模型抽象基类（统一接口：forward / config_apply / config_list）。"""
 
 
-class PlaceholderValuationModel(NteAuctionModel):
+class PlaceholderEstimationModel(EstimationModel):
     """框架占位实现：验证接口、配置切换、日志与调试轨迹链路。
 
     行为约定：
-    - 汇总已知藏品的确定价值（身份已知按图鉴；直接显示价值按显示值）；
-    - 未知/空隙部分暂按 0 处理，真实推断由后续「结构化贝叶斯拆分 + 条件推断」实现；
+    - 汇总已知身份（item_id 已知）的藏品确定价值（由图鉴取值）；
+    - 未知/空隙部分暂按 0 处理，真实推断由后续「单格均价」或「结构化贝叶斯」模型实现；
     - ``grid_total_estimate``：有 TotalCells 情报时用公布值，否则暂返回 0；
     - 可靠性标记 ``NOT_IMPLEMENTED``，避免调用方误把它当真实估值。
     """
@@ -99,21 +99,21 @@ class PlaceholderValuationModel(NteAuctionModel):
             if config_name not in self._configs:
                 raise ConfigError(f"未知的配置名：{config_name}")
             self._active_config = self._configs[config_name]
-        self._logger.info("估价模型配置切换为：%s", config_name)
+        self._logger.info("估计模型配置切换为：%s", config_name)
         trace: DebugTrace | None = current_trace()
         if trace is not None:
             trace.emit(
                 category="model.config.apply",
-                message="切换估价模型配置",
+                message="切换估计模型配置",
                 level=TraceLevel.INFO,
-                data={"model": "placeholder_valuation", "config": config_name},
+                data={"model": "placeholder_estimation", "config": config_name},
             )
 
     def current_config(self) -> ValuationConfig | None:
         with self._lock:
             return self._active_config
 
-    def forward(self, model_input: NteAuctionModelInput) -> NteAuctionModelOutput:
+    def forward(self, model_input: EstimationModelInput) -> EstimationModelOutput:
         start_time: float = time.perf_counter()
         trace: DebugTrace | None = current_trace()
         with self._lock:
@@ -127,6 +127,7 @@ class PlaceholderValuationModel(NteAuctionModel):
                 message="开始估价（占位实现）",
                 data={
                     "config": config.name,
+                    "round": str(model_input.round),
                     "grid_count": str(len(model_input.grid)),
                     "info_count": str(len(model_input.infos)),
                     "buff": model_input.buff.value,
@@ -136,8 +137,9 @@ class PlaceholderValuationModel(NteAuctionModel):
                 },
             )
         self._logger.debug(
-            "forward start config=%s grid=%d infos=%d",
+            "forward start config=%s round=%d grid=%d infos=%d",
             config.name,
+            model_input.round,
             len(model_input.grid),
             len(model_input.infos),
         )
@@ -172,7 +174,7 @@ class PlaceholderValuationModel(NteAuctionModel):
         bounded_point = min(config.bounds.max_estimate, bounded_point)
         price_estimate: int = clamp_price_estimate(bounded_point)
 
-        output: NteAuctionModelOutput = NteAuctionModelOutput(
+        output: EstimationModelOutput = EstimationModelOutput(
             price_estimate=price_estimate,
             grid_total_estimate=grid_total_estimate,
             distribution=distribution,
@@ -206,19 +208,22 @@ class PlaceholderValuationModel(NteAuctionModel):
         )
         return output
 
-    def _compute_known_value(self, model_input: NteAuctionModelInput) -> int:
+    def _compute_known_value(self, model_input: EstimationModelInput) -> int:
         gold_doubled: bool = self._is_gold_doubled(model_input)
         known_value: int = 0
-        for collection in model_input.grid:
-            known_value += self._collection_known_value(collection, gold_doubled)
+        for grid_item in model_input.grid:
+            known_value += self._grid_item_known_value(grid_item, gold_doubled)
         return known_value
 
-    def _is_gold_doubled(self, model_input: NteAuctionModelInput) -> bool:
+    def _is_gold_doubled(self, model_input: EstimationModelInput) -> bool:
         return model_input.buff is FieldBuff.GOLD_DOUBLE
 
-    def _collection_known_value(self, collection: Collection, gold_doubled: bool) -> int:
-        if collection.id != UNKNOWN_ITEM_ID:
-            item: CatalogItem = self._catalog.get(collection.id)
+    def _grid_item_known_value(self, grid_item: GridItem, gold_doubled: bool) -> int:
+        if grid_item.item_id != UNKNOWN_ITEM_ID:
+            candidates: list[CatalogItem] = self._catalog.filter_collection(grid_item)
+            if not candidates:
+                raise KeyError(f"图鉴中找不到匹配的 item_id：{grid_item.item_id}")
+            item: CatalogItem = candidates[0]
             value: int = item.value
             if gold_doubled and item.quality is Quality.GOLD:
                 value *= 2

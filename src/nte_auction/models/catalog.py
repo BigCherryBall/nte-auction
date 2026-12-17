@@ -1,9 +1,10 @@
-"""模型共用图鉴：枚举、藏品条目、加载器与查询接口。
+"""模型共用图鉴：枚举、藏品条目、加载器与对象池筛选接口。
 
 数据文件：``resources/models/catalog.json``（由 ``藏品大全.txt`` 生成）。
 - 每个藏品有稳定数字 ``item_id``（追加新藏品时只追加新编号，不复用/重排旧编号）；
-- 图鉴存在少量重复价值的低价值藏品（当前 227 件中有 214 个唯一价值、10 组重复价值）；
-  按价值检索时按图鉴顺序返回第一个匹配项（游戏内黑羽价值标签用于最高品质，实际不会落到重复的低价值藏品上）。
+- 图鉴是只读不可变对象池：每件藏品只创建唯一 ``CatalogItem`` 对象，筛选结果返回池中对象引用；
+- 模型侧从零散观测筛选候选统一使用 ``filter_collection(grid_item)``；
+- 权重不放进 ``CatalogItem``：它是动态校准数据，由模型侧独立权重表加载。
 """
 
 from __future__ import annotations
@@ -13,14 +14,19 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 from nte_auction.common.resources import read_resource_text
 
 from .geometry import GridShape
 
+if TYPE_CHECKING:
+    from .valuation.contracts import GridItem
+
 CATALOG_RESOURCE_PATH: str = "models/catalog.json"
 CATALOG_SCHEMA_VERSION: int = 1
+UNKNOWN_ITEM_ID: int = 0
+UNKNOWN_VALUE: int = 0
 
 
 class CatalogError(ValueError):
@@ -61,7 +67,7 @@ _ITEM_TYPE_BY_TEXT: dict[str, ItemType] = {
 
 @dataclass(frozen=True, slots=True)
 class CatalogItem:
-    """一条图鉴藏品。"""
+    """一条图鉴藏品（静态完整定义，图鉴对象池元素）。"""
 
     item_id: int
     name: str
@@ -77,10 +83,12 @@ class CatalogItem:
             raise ValueError("藏品名称不能为空")
         if not isinstance(self.value, int) or isinstance(self.value, bool) or self.value <= 0:
             raise ValueError(f"非法藏品价值：{self.value}")
-        if self.quality is Quality.UNKNOWN:
+        if not isinstance(self.quality, Quality) or self.quality is Quality.UNKNOWN:
             raise ValueError("图鉴藏品的 quality 不能是 UNKNOWN")
-        if self.item_type is ItemType.UNKNOWN:
+        if not isinstance(self.item_type, ItemType) or self.item_type is ItemType.UNKNOWN:
             raise ValueError("图鉴藏品的 item_type 不能是 UNKNOWN")
+        if not isinstance(self.shape, GridShape):
+            raise ValueError("图鉴藏品的 shape 必须是 GridShape")
 
     @property
     def cells(self) -> int:
@@ -88,29 +96,11 @@ class CatalogItem:
 
 
 class CatalogView(ABC):
-    """模型共用的图鉴查询接口。"""
+    """模型共用的只读图鉴对象池接口。"""
 
     @abstractmethod
-    def get(self, item_id: int) -> CatalogItem:
-        """按编号取藏品；不存在时抛 KeyError。"""
-        raise NotImplementedError
-
-    @abstractmethod
-    def find_by_name(self, name: str) -> CatalogItem | None:
-        """按名称查藏品；不存在返回 None。"""
-        raise NotImplementedError
-
-    @abstractmethod
-    def find_by_value(self, value: int) -> CatalogItem | None:
-        """按价值查藏品（重复价值按图鉴顺序返回第一个匹配；不存在返回 None）。"""
-        raise NotImplementedError
-
-    @abstractmethod
-    def all_items(self) -> tuple[CatalogItem, ...]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def __len__(self) -> int:
+    def filter_collection(self, grid_item: GridItem) -> list[CatalogItem]:
+        """按 GridItem 的已知字段从对象池筛选候选，按图鉴顺序返回。"""
         raise NotImplementedError
 
 
@@ -209,29 +199,25 @@ def _parse_catalog_text(text: str) -> list[CatalogItem]:
 
 
 class JsonCatalog(CatalogView):
-    """基于 JSON 图鉴数据的只读图鉴实现。"""
+    """基于 JSON 图鉴数据的只读图鉴对象池实现。"""
 
     schema_version: int
-    _items: tuple[CatalogItem, ...]
-    _by_id: dict[int, CatalogItem]
-    _by_name: dict[str, CatalogItem]
-    _by_value: dict[int, CatalogItem]
+    _pool: tuple[CatalogItem, ...]
 
     def __init__(self, items: Sequence[CatalogItem], schema_version: int = CATALOG_SCHEMA_VERSION) -> None:
         self.schema_version = schema_version
-        self._items = tuple(items)
-        self._by_id = {}
-        self._by_name = {}
-        self._by_value = {}
-        for item in self._items:
-            if item.item_id in self._by_id:
+        self._pool = tuple(items)
+        seen_ids: set[int] = set()
+        seen_names: set[str] = set()
+        for item in self._pool:
+            if not isinstance(item, CatalogItem):
+                raise CatalogError(f"图鉴对象池只能包含 CatalogItem：{item!r}")
+            if item.item_id in seen_ids:
                 raise CatalogError(f"重复 item_id：{item.item_id}")
-            if item.name in self._by_name:
+            if item.name in seen_names:
                 raise CatalogError(f"重复藏品名称：{item.name}")
-            self._by_id[item.item_id] = item
-            self._by_name[item.name] = item
-            if item.value not in self._by_value:
-                self._by_value[item.value] = item
+            seen_ids.add(item.item_id)
+            seen_names.add(item.name)
 
     @classmethod
     def from_text(cls, text: str) -> JsonCatalog:
@@ -242,19 +228,18 @@ class JsonCatalog(CatalogView):
     def load_default(cls) -> JsonCatalog:
         return cls.from_text(read_resource_text(CATALOG_RESOURCE_PATH))
 
-    def get(self, item_id: int) -> CatalogItem:
-        if item_id not in self._by_id:
-            raise KeyError(f"未知 item_id：{item_id}")
-        return self._by_id[item_id]
-
-    def find_by_name(self, name: str) -> CatalogItem | None:
-        return self._by_name.get(name)
-
-    def find_by_value(self, value: int) -> CatalogItem | None:
-        return self._by_value.get(value)
-
-    def all_items(self) -> tuple[CatalogItem, ...]:
-        return self._items
-
-    def __len__(self) -> int:
-        return len(self._items)
+    def filter_collection(self, grid_item: GridItem) -> list[CatalogItem]:
+        result: list[CatalogItem] = []
+        for item in self._pool:
+            if grid_item.item_id != UNKNOWN_ITEM_ID and item.item_id != grid_item.item_id:
+                continue
+            if grid_item.value != UNKNOWN_VALUE and item.value != grid_item.value:
+                continue
+            if grid_item.quality is not Quality.UNKNOWN and item.quality is not grid_item.quality:
+                continue
+            if grid_item.shape is not None and item.shape != grid_item.shape:
+                continue
+            if grid_item.item_type is not ItemType.UNKNOWN and item.item_type is not grid_item.item_type:
+                continue
+            result.append(item)
+        return result

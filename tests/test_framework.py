@@ -1,4 +1,4 @@
-"""新模型框架测试：共用图鉴、契约、配置、日志与调试轨迹。"""
+"""新模型框架测试：图鉴对象池、契约、配置、日志与调试轨迹。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 from nte_auction.common.debug import DebugTrace, TraceLevel, current_trace, trace_scope
 from nte_auction.common.log import configure_logging, get_logger
-from nte_auction.models.catalog import CatalogError, ItemType, JsonCatalog, Quality
+from nte_auction.models.catalog import CatalogError, CatalogItem, ItemType, JsonCatalog, Quality
 from nte_auction.models.geometry import GridPos, GridShape
 from nte_auction.models.valuation.config import (
     ConfigError,
@@ -17,96 +17,170 @@ from nte_auction.models.valuation.config import (
     parse_valuation_config,
 )
 from nte_auction.models.valuation.contracts import (
-    Collection,
-    FieldBuff,
+    MAX_ROUND,
     MIN_PRICE_ESTIMATE,
-    NteAuctionModelInput,
-    NteAuctionModelOutput,
+    MIN_ROUND,
+    UNKNOWN_ITEM_ID,
+    UNKNOWN_SYSTEM_ESTIMATE,
+    UNKNOWN_VALUE,
+    EstimationModelInput,
+    EstimationModelOutput,
+    FieldBuff,
+    GridItem,
     Reliability,
     TierCount,
     TotalCells,
     TotalCount,
-    UNKNOWN_DISPLAY,
-    UNKNOWN_ITEM_ID,
-    UNKNOWN_POS,
-    UNKNOWN_SHAPE_SIZE,
-    UNKNOWN_SYSTEM_ESTIMATE,
     ValueDistribution,
 )
 from nte_auction.models.valuation.model import (
-    NteAuctionModel,
-    PlaceholderValuationModel,
+    EstimationModel,
+    PlaceholderEstimationModel,
 )
 
 
 class CatalogTest(unittest.TestCase):
-    def test_default_catalog(self) -> None:
+    def test_default_catalog_object_pool_and_filter(self) -> None:
         catalog: JsonCatalog = JsonCatalog.load_default()
-        self.assertEqual(len(catalog), 227)
-        first = catalog.get(1)
+        marker_display = GridPos(0, 0)
+        first_candidates: list[CatalogItem] = catalog.filter_collection(
+            GridItem(item_id=1, display=marker_display)
+        )
+        self.assertEqual(len(first_candidates), 1)
+        first = first_candidates[0]
+        self.assertEqual(first.item_id, 1)
         self.assertEqual(first.name, "金锦鲤雕像")
         self.assertEqual(first.value, 22_668_888)
         self.assertIs(first.quality, Quality.RED)
         self.assertIs(first.item_type, ItemType.ANOMALY)
+        self.assertEqual(first.shape, GridShape(rows=4, cols=4))
         self.assertEqual(first.cells, 16)
-        items = catalog.all_items()
-        ids: list[int] = [item.item_id for item in items]
-        self.assertEqual(len(set(ids)), 227)
-        self.assertEqual(ids, list(range(1, 228)))
-        self.assertIsNotNone(catalog.find_by_name("大饼"))
-        self.assertIsNone(catalog.find_by_name("不存在的藏品"))
-        with self.assertRaises(KeyError):
-            catalog.get(999999)
 
-    def test_value_lookup_returns_unique_first_match(self) -> None:
-        catalog: JsonCatalog = JsonCatalog.load_default()
-        first = catalog.find_by_value(29977)
-        self.assertIsNotNone(first)
-        matches = [item for item in catalog.all_items() if item.value == 29977]
-        self.assertEqual(len(matches), 2)
-        assert first is not None
-        self.assertEqual(first.item_id, matches[0].item_id)
-        gold = catalog.find_by_value(22668888)
-        self.assertIsNotNone(gold)
-        assert gold is not None
-        self.assertEqual(gold.item_id, 1)
-        self.assertIsNone(catalog.find_by_value(123456789))
+        # 品质筛选覆盖全部 227 件；同一对象多次筛选返回池中同一引用。
+        all_items: list[CatalogItem] = []
+        for quality in (
+            Quality.WHITE,
+            Quality.GREEN,
+            Quality.BLUE,
+            Quality.PURPLE,
+            Quality.GOLD,
+            Quality.RED,
+        ):
+            all_items.extend(
+                catalog.filter_collection(
+                    GridItem(quality=quality, display=marker_display)
+                )
+            )
+        ids: list[int] = [item.item_id for item in all_items]
+        self.assertEqual(len(all_items), 227)
+        self.assertEqual(len(set(ids)), 227)
+        self.assertEqual(set(ids), set(range(1, 228)))
+
+        again = catalog.filter_collection(GridItem(item_id=1, display=marker_display))
+        self.assertIs(again[0], first)
+        red_first = next(item for item in all_items if item.item_id == 1)
+        self.assertIs(red_first, first)
+
+        # 不存在 / 不匹配返回空列表。
+        self.assertEqual(
+            catalog.filter_collection(GridItem(item_id=999999, display=marker_display)),
+            [],
+        )
+        self.assertEqual(
+            catalog.filter_collection(GridItem(value=123456789, display=marker_display)),
+            [],
+        )
+
+        # 重复价值返回全部候选（按图鉴顺序），不再取第一个匹配。
+        duplicate_value_matches: list[CatalogItem] = catalog.filter_collection(
+            GridItem(value=29977, display=marker_display)
+        )
+        self.assertEqual([item.item_id for item in duplicate_value_matches], [35, 36])
+        combined = catalog.filter_collection(
+            GridItem(
+                pos=GridPos(0, 0),
+                shape=GridShape(rows=1, cols=3),
+                value=29977,
+            )
+        )
+        self.assertEqual([item.item_id for item in combined], [36])
+
+        # 对外不再提供 find_by_value 等分散查询接口。
+        self.assertFalse(hasattr(catalog, "find_by_value"))
+        self.assertFalse(hasattr(catalog, "get"))
+        self.assertFalse(hasattr(catalog, "find_by_name"))
+        self.assertFalse(hasattr(catalog, "all_items"))
+
+    def test_custom_catalog_duplicate_id_rejected(self) -> None:
+        catalog = JsonCatalog.load_default()
+        item = catalog.filter_collection(GridItem(item_id=1, display=GridPos(0, 0)))[0]
+        with self.assertRaises(CatalogError):
+            JsonCatalog([item, item])
 
 
 class ContractsTest(unittest.TestCase):
-    def test_flat_collection_defaults_and_states(self) -> None:
-        marker = Collection(color=Quality.BLUE, display_x=3, display_y=4)
-        self.assertEqual(marker.id, UNKNOWN_ITEM_ID)
-        self.assertEqual(marker.pos_x, UNKNOWN_POS)
-        self.assertEqual(marker.shape_x, UNKNOWN_SHAPE_SIZE)
+    def test_grid_item_types_and_states(self) -> None:
+        marker = GridItem(quality=Quality.BLUE, display=GridPos(3, 4))
+        self.assertEqual(marker.item_id, UNKNOWN_ITEM_ID)
+        self.assertEqual(marker.value, UNKNOWN_VALUE)
+        self.assertIs(marker.quality, Quality.BLUE)
+        self.assertIsNone(marker.pos)
+        self.assertIsNone(marker.shape)
+        self.assertEqual(marker.display, GridPos(3, 4))
 
-        value_marker = Collection(id=31, display_x=0, display_y=0)
-        self.assertEqual(value_marker.id, 31)
-        self.assertEqual(value_marker.display_x, 0)
+        value_marker = GridItem(value=29977, display=GridPos(0, 0))
+        self.assertEqual(value_marker.value, 29977)
 
-        outlined = Collection(pos_x=0, pos_y=0, shape_x=3, shape_y=4)
-        self.assertEqual(outlined.pos_x, 0)
-        self.assertEqual(outlined.shape_y, 4)
-        self.assertEqual(outlined.display_x, UNKNOWN_DISPLAY)
+        id_marker = GridItem(item_id=31, display=GridPos(0, 0))
+        self.assertEqual(id_marker.item_id, 31)
+
+        outlined = GridItem(
+            pos=GridPos(0, 0),
+            shape=GridShape(rows=3, cols=4),
+            item_id=42,
+        )
+        self.assertEqual(outlined.shape.cols, 4)
+        self.assertIsNone(outlined.display)
 
         with self.assertRaises(ValueError):
-            Collection(
-                pos_x=0, pos_y=0, shape_x=1, shape_y=1, display_x=0, display_y=0
+            GridItem()
+        with self.assertRaises(ValueError):
+            GridItem(display=GridPos(0, 0))
+        with self.assertRaises(ValueError):
+            GridItem(quality=Quality.BLUE)
+        with self.assertRaises(ValueError):
+            GridItem(
+                pos=GridPos(0, 0),
+                shape=GridShape(rows=1, cols=1),
+                display=GridPos(0, 0),
             )
         with self.assertRaises(ValueError):
-            Collection()
+            GridItem(pos=GridPos(0, 0))
         with self.assertRaises(ValueError):
-            Collection(pos_x=24, pos_y=0, shape_x=2, shape_y=1)
+            GridItem(shape=GridShape(rows=1, cols=1))
         with self.assertRaises(ValueError):
-            Collection(display_x=0, display_y=0)
+            GridItem(
+                pos=GridPos(24, 0),
+                shape=GridShape(rows=2, cols=1),
+            )
         with self.assertRaises(ValueError):
-            Collection(color=Quality.BLUE, display_x=0, display_y=UNKNOWN_DISPLAY)
+            GridItem(value=-1, display=GridPos(0, 0))
+        with self.assertRaises(ValueError):
+            GridItem(
+                pos=GridPos(0, 9),
+                shape=GridShape(rows=1, cols=2),
+            )
         with self.assertRaises(ValueError):
             GridPos(row=25, col=0)
         with self.assertRaises(ValueError):
+            GridPos(row=0, col=10)
+        with self.assertRaises(ValueError):
             GridShape(rows=6, cols=1)
+        with self.assertRaises(ValueError):
+            GridShape(rows=0, cols=1)
+        self.assertEqual(GridShape(rows=3, cols=4).cells, 12)
 
-    def test_info_observations(self) -> None:
+    def test_info_observations_and_input(self) -> None:
         count = TotalCount(n=37, is_public=True)
         self.assertTrue(count.is_public)
         cells = TotalCells(n=142, is_public=False)
@@ -115,13 +189,21 @@ class ContractsTest(unittest.TestCase):
             TierCount(quality=Quality.UNKNOWN, n=3, is_public=True)
         with self.assertRaises(ValueError):
             TotalCells(n=251, is_public=True)
-        empty_input = NteAuctionModelInput(grid=[])
+
+        empty_input = EstimationModelInput(grid=[], round=MIN_ROUND)
         self.assertEqual(empty_input.system_estimate, UNKNOWN_SYSTEM_ESTIMATE)
-        self.assertEqual(empty_input.buff, FieldBuff.STANDARD)
+        self.assertIs(empty_input.buff, FieldBuff.STANDARD)
+        for round_no in range(MIN_ROUND, MAX_ROUND + 1):
+            model_input = EstimationModelInput(grid=[], round=round_no)
+            self.assertEqual(model_input.round, round_no)
+        with self.assertRaises(ValueError):
+            EstimationModelInput(grid=[], round=MIN_ROUND - 1)
+        with self.assertRaises(ValueError):
+            EstimationModelInput(grid=[], round=MAX_ROUND + 1)
 
     def test_output_validation(self) -> None:
         dist = ValueDistribution(mean=10, p10=1, p25=2, p50=3, p75=4, p90=5)
-        out = NteAuctionModelOutput(
+        out = EstimationModelOutput(
             price_estimate=MIN_PRICE_ESTIMATE,
             grid_total_estimate=100,
             distribution=dist,
@@ -134,7 +216,7 @@ class ContractsTest(unittest.TestCase):
         )
         self.assertEqual(out.price_estimate, MIN_PRICE_ESTIMATE)
         with self.assertRaises(ValueError):
-            NteAuctionModelOutput(
+            EstimationModelOutput(
                 price_estimate=50_000_001,
                 grid_total_estimate=100,
                 distribution=dist,
@@ -186,17 +268,17 @@ class ConfigTest(unittest.TestCase):
             )
 
     def test_builtin_configs_and_missing_dir(self) -> None:
-        model = PlaceholderValuationModel()
+        model = PlaceholderEstimationModel()
         self.assertEqual(model.config_list(), ["aggressive", "conservative", "standard"])
         current = model.current_config()
         self.assertIsNotNone(current)
         assert current is not None
         self.assertEqual(current.name, "standard")
         with tempfile.TemporaryDirectory() as tmp:
-            empty_model = PlaceholderValuationModel(config_dir=Path(tmp))
+            empty_model = PlaceholderEstimationModel(config_dir=Path(tmp))
             self.assertEqual(empty_model.config_list(), [])
             with self.assertRaises(ConfigError):
-                empty_model.forward(NteAuctionModelInput(grid=[]))
+                empty_model.forward(EstimationModelInput(grid=[], round=1))
             with self.assertRaises(ConfigError):
                 empty_model.config_apply("standard")
 
@@ -206,27 +288,29 @@ class ModelFrameworkTest(unittest.TestCase):
         self.catalog: JsonCatalog = JsonCatalog.load_default()
 
     def test_placeholder_model_pipeline_and_configs(self) -> None:
-        model = PlaceholderValuationModel(catalog=self.catalog)
-        self.assertIsInstance(model, NteAuctionModel)
-        gold_item = self.catalog.find_by_name("条纹椰")
-        self.assertIsNotNone(gold_item)
-        assert gold_item is not None
+        model = PlaceholderEstimationModel(catalog=self.catalog)
+        self.assertIsInstance(model, EstimationModel)
+        gold_candidates = self.catalog.filter_collection(
+            GridItem(item_id=42, display=GridPos(0, 0))
+        )
+        self.assertEqual(len(gold_candidates), 1)
+        gold_item = gold_candidates[0]
+        self.assertEqual(gold_item.name, "条纹椰")
         self.assertIs(gold_item.quality, Quality.GOLD)
-        model_input = NteAuctionModelInput(
+
+        model_input = EstimationModelInput(
             grid=[
-                Collection(
-                    id=gold_item.item_id,
-                    pos_x=0,
-                    pos_y=0,
-                    shape_x=gold_item.shape.rows,
-                    shape_y=gold_item.shape.cols,
+                GridItem(
+                    item_id=gold_item.item_id,
+                    pos=GridPos(0, 0),
+                    shape=gold_item.shape,
                 ),
-                Collection(
-                    color=Quality.BLUE,
-                    display_x=8,
-                    display_y=0,
+                GridItem(
+                    quality=Quality.BLUE,
+                    display=GridPos(8, 0),
                 ),
             ],
+            round=1,
             infos=[TotalCells(n=142, is_public=True)],
             buff=FieldBuff.GOLD_DOUBLE,
             system_estimate=100_000,
@@ -249,21 +333,21 @@ class ModelFrameworkTest(unittest.TestCase):
             model.config_apply("does_not_exist")
 
     def test_grid_total_without_publication(self) -> None:
-        model = PlaceholderValuationModel(catalog=self.catalog)
-        out = model.forward(NteAuctionModelInput(grid=[]))
+        model = PlaceholderEstimationModel(catalog=self.catalog)
+        out = model.forward(EstimationModelInput(grid=[], round=1))
         self.assertEqual(out.grid_total_estimate, 0)
         self.assertEqual(out.price_estimate, MIN_PRICE_ESTIMATE)
         self.assertEqual(out.known_value, 0)
 
     def test_debug_trace_and_jsonl(self) -> None:
-        model = PlaceholderValuationModel(catalog=self.catalog)
+        model = PlaceholderEstimationModel(catalog=self.catalog)
         with tempfile.TemporaryDirectory() as tmp:
             trace_path: Path = Path(tmp) / "trace.jsonl"
             trace = DebugTrace(name="test", jsonl_path=trace_path)
             self.assertIsNone(current_trace())
             with trace_scope(trace):
                 self.assertIs(current_trace(), trace)
-                out = model.forward(NteAuctionModelInput(grid=[]))
+                out = model.forward(EstimationModelInput(grid=[], round=2))
                 model.config_apply("aggressive")
                 self.assertEqual(out.config_name, "standard")
             self.assertIsNone(current_trace())
@@ -276,6 +360,8 @@ class ModelFrameworkTest(unittest.TestCase):
             payload = json.loads(lines[0])
             self.assertEqual(payload["category"], "valuation.forward.start")
             self.assertIn("data", payload)
+            data_payload: dict[str, str] = json.loads(payload["data"])
+            self.assertEqual(data_payload["round"], "2")
 
     def test_disabled_trace_and_logging(self) -> None:
         disabled = DebugTrace(name="off", enabled=False)
