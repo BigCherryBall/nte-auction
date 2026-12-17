@@ -1,6 +1,6 @@
 """估价模型的数据契约（输入/输出/观测/枚举）。
 
-设计原则（详见 ``docs/估价模型规范.md``）：
+设计原则（详见 ``src/nte_auction/models/README.md`` 与 ``src/nte_auction/common/README.md``）：
 - 网格输入为玩家看到的 ``list[GridItem]``，GridItem 是网格中的可见藏品观测；
 - 图鉴对象是 ``CatalogItem``（完整静态定义），GridItem 与 CatalogItem 不继承；
 - 参数字段统一名称与类型：quality、shape: GridShape|None、pos/display: GridPos|None、

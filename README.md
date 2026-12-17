@@ -5,10 +5,16 @@
 
 ## 当前完成部分
 
-- **规范文档**
-  - [docs/估价模型方案评估.md](docs/估价模型方案评估.md)：方案评估与设计决策记录
-  - [docs/估价模型规范.md](docs/估价模型规范.md)：估价模型数据契约、接口、配置、日志/调试规范
-  - [docs/单格均价模型评估.md](docs/单格均价模型评估.md)：单格均价模型、数据库方案与分步实现计划
+- **模块文档**
+  - [src/nte_auction/models/README.md](src/nte_auction/models/README.md)：模型架构、框架/契约/配置、命名/类型/对象池/权重边界、后续模型与抽样似然约定
+  - [src/nte_auction/models/valuation/single_cell_average/README.md](src/nte_auction/models/valuation/single_cell_average/README.md)：单格均价模型设计、公式、修正规则与参数
+  - [src/nte_auction/common/README.md](src/nte_auction/common/README.md)：公共基础设施（资源/日志/调试）
+  - [src/nte_auction/storage/README.md](src/nte_auction/storage/README.md)：对局数据持久化（SQLite，规划中）
+  - [src/nte_auction/perception/README.md](src/nte_auction/perception/README.md)：感知层规划、第三方识别资源与许可说明
+- **规则与代码规范**
+  - [docs/游戏规则.md](docs/游戏规则.md)
+  - [docs/代码规范.md](docs/代码规范.md)
+  - [docs/文档规范.md](docs/文档规范.md)
 - **模型框架** `src/nte_auction/models/`
   - 共用图鉴：`resources/models/catalog.json`（227 件，稳定 item_id）+ 不可变对象池 `CatalogView` / `JsonCatalog`，筛选统一走 `filter_collection(grid_item)`
   - 估价模型契约：`GridItem`（网格可见藏品，pos/display 使用 `GridPos`，shape 使用 `GridShape`）、`InfoObservation`、`EstimationModelInput` / `EstimationModelOutput`
@@ -20,7 +26,7 @@
   - 日志：`get_logger` / `configure_logging` / JSON Lines
   - 调试轨迹：`DebugTrace` / `trace_scope` / JSONL 落盘
 - **预留模块**：`perception/`（眼睛）、`agent/`（手）、`ui/`、`adapter/`
-  - 第三方识别资源保留在 `src/nte_auction/perception/vendor/`（来源见 [docs/perception.md](docs/perception.md)）
+  - 第三方识别资源保留在 `src/nte_auction/perception/vendor/`（来源与许可见 [src/nte_auction/perception/README.md](src/nte_auction/perception/README.md)）
 
 ## 目录结构
 
@@ -37,6 +43,7 @@ src/nte_auction/
 ├─ agent/                  手（占位）
 ├─ ui/                     UI（占位）
 ├─ adapter/                感知/记录 ↔ 模型输入适配（占位）
+├─ storage/                对局数据持久化设计（SQLite，规划中）
 └─ resources/
    ├─ database/            原始图鉴/技能/仪器文本资料
    └─ models/              共用图鉴 JSON 与估价模型配置
@@ -52,7 +59,6 @@ PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_a
 
 - [docs/游戏规则.md](docs/游戏规则.md)
 - [docs/代码规范.md](docs/代码规范.md)
-- [docs/ok-nte-analysis.md](docs/ok-nte-analysis.md)
 
 ## 下一步
 

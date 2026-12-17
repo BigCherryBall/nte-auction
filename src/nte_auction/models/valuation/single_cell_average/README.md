@@ -1,9 +1,24 @@
 # 单格均价估价模型
 
-实现 `EstimationModel` 契约的单格均价基线模型（Phase B 已实现）。
-评估与设计讨论见：`docs/单格均价模型评估.md`。
+实现 `EstimationModel` 契约的**单格均价基线模型**（Phase B 已实现）。
+本文是该模型的设计与规则说明；模型框架/契约/配置/权重边界见
+[`../../README.md`](../../README.md)，公共日志/调试见
+[`../../../common/README.md`](../../../common/README.md)，对局数据库设计见
+[`../../../storage/README.md`](../../../storage/README.md)。
 
-## 入口
+## 1. 定位与接受边界
+
+- 定位为**简单、轻量、快速上线、用于数据采集/早期实战的基线模型**；
+  不追求适配所有角色（阿德勒、达芙蒂尔等可不适配）。
+- 核心原则是**所见即所得**：视野里看到的东西决定估价；视野外（没看到）的信息不足
+  由玩家承担，不因真实仓库可能更大而强行修正。第一回合看到藏品都在 100 格以内，
+  就按“这个仓库不大”估。
+- 接受随机展示/揭示带来的抽样噪声；不专门做角色级观测偏差建模。
+- 仅适配 `FieldBuff.GOLD_DOUBLE`（金色价值 ×2）；不接收场地/货箱输入；
+  `buff` 由模型读取并解释，其余场地条件不做特殊适配。
+- 单局内不更新权重；权重全局一套，不按场地/箱子分层。
+
+## 2. 入口
 
 ```python
 from nte_auction.models.valuation import SingleCellAverageModel
@@ -13,26 +28,191 @@ output = model.forward(model_input)
 ```
 
 可选依赖注入：`catalog`、`weights`、`config_dir`、`config_name`、`parameters`。
+`forward` 接收 `EstimationModelInput`（`list[GridItem]` + `round` + `infos` + `buff` +
+`system_estimate`），输出 `EstimationModelOutput`；配置切换只改变报告统计量，
+不改变共享的 `distribution`。
 
-## 文件与步骤
+## 3. 计算流程
 
-| 文件 | 职责 |
-|---|---|
-| `weights.py` | 独立只读权重表 `WeightTable`（缺失默认 1，正数校验） |
-| `parameters.py` | 可注入规则参数：特殊剥离阈值、显式特殊身份、推断规则、D 先验、MC 参数 |
-| `infos.py` | 步骤 1：整理多态 `InfoObservation`，记录重复冲突 |
-| `special.py` | 步骤 2：特殊藏品/轮廓组剥离（在普通候选过滤前）；情报推断特殊藏品 |
-| `normal.py` | 步骤 3：普通 `GridItem` 经 `filter_collection` 候选加权，汇总 `A_N` / `B_N` |
-| `statistics.py` | 图鉴 + 权重派生的先验统计、观测品质统计类型 |
-| `steps.py` | 步骤 4~6：`D`/`C_N`、`F1`、`F2` 情报修正（TierSum/TierAvg、TierCells/TierCount/TierSetCount、CellsAvg、`system_estimate` 下界） |
-| `distribution.py` | 步骤 7：输入派生固定种子的确定性蒙特卡洛分布摘要 |
-| `pipeline.py` | `analyze(...)` 分步纯函数管线与全部中间结果 |
-| `model.py` | `SingleCellAverageModel`：配置切换、日志、调试轨迹与输出组装 |
+固定顺序实现为独立步骤/纯函数（`pipeline.analyze(...)` 返回每步中间结果）：
 
-## 权重资源
+### 步骤 1：输入与情报整理
+
+- 解析 `grid`、`infos`、`buff`、`system_estimate`、`round`；
+  情报整理为 `NormalizedInfos`，同类/同键重复且冲突时取首次值并记录备注。
+- 数值口径：`GOLD_DOUBLE` 下对候选图鉴价值做**金色 ×2**（模型内部统一使用有效价值
+  `effective_item_value`）；游戏情报中金色总额/均价/9 格均价等**已是翻倍后数值**，
+  模型不再二次乘。
+
+### 步骤 2：特殊剥离（必须在普通候选 `filter_collection` 之前）
+
+遍历输入 `list[GridItem]`，先分流特殊对象，不进入普通单格均价 `A_N/B_N`：
+
+1. **已知 `item_id` 的特殊藏品**：从图鉴对象池取价值/格数，命中以下任一条件即剥离：
+   - 有效价值 **> 1,000,000**；
+   - 单格价值 **> 300,000**（`value > 300000 * cells`）；
+   - 显式特殊身份清单（默认 `{1, 138}`：金锦鲤雕像、身份确认的 5×5
+     “绝对是亲手钓的鱼”）。
+   累加 `special_value` / `special_cells`。
+2. **特殊情报命中的轮廓组**：若存在 `CellsAvg(n, value)` 情报，则轮廓格数等于 `n`
+   的 GridItem（身份/品质未知时按 `shape.cells`；已知身份时按图鉴格数）整体分离为
+   特殊组，不参与普通 A/B：
+   - 组内每件默认用该 `CellsAvg` 的均价估值；已知身份但非高价值特殊件的条目按图鉴
+     实际有效价值估值；组格数 = 件数 × n。
+3. **剩余 `GridItem`** 组成 `normal_grid`，之后才调用候选筛选/加权。
+4. 另检测情报推断特殊藏品（在 F2 单独计入并预留在 C_N 中）：默认规则
+   `CellsAvg(9) > 260,423 ⇒ 仓库至少有一件夜光杯`（item_id=3，价值 16,800,000，9 格）；
+   若该 item_id 已被直接观测到则跳过，不重复计入。
+
+### 步骤 3：普通 GridItem 候选加权
+
+对 `normal_grid` 中每个 `c`：
+
+```text
+M(c) = filter_collection(c)                  # 图鉴对象池候选
+w_i  = 权重表.get(i.item_id)                 # 缺失默认 1
+V(c) = Σ w_i * effective_value_i / Σ w_i     # 价值口径
+S(c) = Σ w_i * cells_i / Σ w_i               # 轮廓/身份未知时加权；已知时退化为精确格数
+A_N  = Σ V(c)
+B_N  = Σ S(c)
+```
+
+- 普通观测候选为空时记为矛盾/跳过，不崩溃；同时记录候选数与权重摘要。
+- 候选的各品质分摊贡献会被记录，用于后续 F2 品质情报修正。
+
+### 步骤 4：总格数 `D` 与隐藏格数 `C_N`
+
+- 有 `TotalCells` 情报时直接 `D = 公布值`（公布值小于已观测格数时记录矛盾，C_N 截 0）。
+- 否则按算法估计（上限 250，默认范围/先验 60~140、中位 110）：
+  - 轮廓位置下界：对轮廓已知的 GridItem 取 `row*10 + col + shape.cells` 的最大值
+    （1×1 出现在 (r,c) 时即严格下界 `r*10+c+1`）；
+  - `B_N + special_cells + inferred_cells` 作为已观测格数下界；
+  - 回合观测权重（round 1..5 默认 `0.30, 0.45, 0.60, 0.75, 0.90`）在“中位先验”与
+    “当前位置下界”之间插值；空网格无观测时取先验中位 110；
+  - 有 `TotalCount` 时用 `总件数 × 平均每件格数`（先验与已观测平均格数按回合权重混合）
+    辅助估计，并校验总件数不小于已观测对象数。
+- `C_N = max(0, D - B_N - special_cells - inferred_cells)`；
+  特殊部分和推断预留格数不参与普通单格均价二次外推。
+
+### 步骤 5：`F1`
+
+```text
+B_N > 0:  F1 = special_value + A_N + (A_N / B_N) * C_N
+B_N = 0:  F1 = special_value + prior_per_cell_density * C_N   # 先验每格均价回退
+```
+
+- `B_N > D` 时 `C_N` 截断为 0（只保留已观测价值与特殊价值）。
+- `F1` 本质是用已观测普通部分的每格均价线性外推隐藏普通格数。
+
+### 步骤 6：`F2` 情报/约束修正（每项情报只使用一次）
+
+当前已实现（核心 + 增量）：
+
+- **`system_estimate` 下界保护**：`F2 = max(F1 + 推断特殊价值 + 隐藏修正, L)`；
+  下界生效时输出分布也退化固定到 `L`。
+- **`TotalCount`**：用于步骤 4 辅助 D 估计与基本矛盾校验。
+- **特殊情报组**：`CellsAvg(n)` 命中的轮廓组已按均价剥离；其隐藏层另按 n 格层修正（见下）。
+- **品质总价/均价**：
+  - `TierSum(q)`：隐藏 q 价值 `= max(0, 总额 - 已观测 q 价值)`；
+  - `TierAvg(q)`：有 `TierCount(q)` 时用 `均价 × 总件数 - 已观测 q 价值`；
+    否则用 `隐藏 q 格数 / 品质平均每件格数 × 均价`。
+- **品质格数/件数**：
+  - `TierCells(q)`：隐藏 q 格数 `= max(0, 总格数 - 已观测 q 格数)`；
+  - `TierCount(q)`：隐藏 q 件数乘品质平均每件格数得到隐藏 q 格数；
+  - `TierSetCount(qualities, n)`：组合总件数减已观测后，按组内品质先验权重质量拆分
+    到各品质（已被单独品质约束覆盖的品质不重复处理）；
+  - 无格数约束的剩余隐藏格按先验品质格数份额分配；约束冲突/总和超过 `C_N` 时按比例截断
+    并记录原因；
+  - 未指定总价/均价但指定了品质格数/件数的品质，使用该品质观测每格均价
+    （无观测时用先验品质每格均价）。
+- **`CellsAvg(n)` 隐藏层**：未受品质格数/总价约束的品质中，按该品质先验“n 格藏品格数份额”
+  估计隐藏 n 格层格数，并把该部分密度替换为 `均价 / n`。
+- **情报矛盾处理**：`TierSum`/`TierAvg`/`TierCells`/`TierCount` 等约束导致负值/超出时
+  截断为 0、记录备注；存在硬矛盾时输出 `Reliability.CONTRADICTORY`。
+- 未列出的场景（如更细的几何展示格约束）不在 v1 范围内，保留为后续增强。
+
+### 步骤 7：输出与确定性分布
+
+- 确定性蒙特卡洛近似生成 `ValueDistribution`（默认 2000 样本）：
+  - 随机种子由整个输入派生（sha256，固定算法标识，**不包含配置名**）；
+  - 每个普通 GridItem 按权重抽取候选，得到该样本的观测价值/格数；
+  - `D` 已公布则固定；未公布时在估计值附近按高斯扰动抽样（默认标准差 15，
+    受下界/250 限制）；
+  - 隐藏部分按调整后的隐藏密度 × 样本隐藏格数抽样，并乘相对不确定性噪声
+    （默认相对标准差 0.35，下限保护）；
+  - 样本均值对齐到确定性 F2 估计（含 `system_estimate` 下界）。
+- `known_value` = 输入中已揭盲身份（`item_id` 已知）藏品的有效价值之和（含 buff 倍率）；
+  `unknown_expected_value = max(0, distribution.mean - known_value)`。
+- `grid_total_estimate` = D（公布值或模型估计值）。
+- `price_estimate` 按配置报告统计量（`standard`=均值、`conservative`=P25、
+  `aggressive`=P75），按配置 bounds 与全局硬边界截断；配置切换不改变 `distribution`。
+- 真实模型正常返回 `Reliability.OK`，硬矛盾返回 `CONTRADICTORY`，不返回
+  `NOT_IMPLEMENTED`；`reason` 给出 `A_N/B_N/special/D/C_N/F1/F2`、修正项与备注。
+- 调试轨迹通过 `DebugTrace` 输出逐步事件：
+  `valuation.sca.special_strip`、`.normal`、`.total_cells`、`.f1`、`.f2`、`.distribution`。
+
+## 4. 权重与可调参数
+
+### 权重资源
 
 `resources/models/valuation/single_cell_average/weights.json`：
 
-- 格式：JSON 对象 `{ "item_id": weight }`；值为正数，缺失 item_id 默认权重 1；
-- 权重表独立于 `CatalogItem` 对象池，模型构造时加载一次；
-- 当前随包的初始权重由旧版先验粗校准（品质档权重 白/绿/蓝/紫=1、金=0.6、红=0.85，档内均分，≥500 万藏品 ×0.011）生成，便于无历史数据时启动；用户可直接替换此资源内容作为经验预置权重。
+- 格式：JSON 对象 `{ "item_id": weight }`（字符串 id → 正数权重）；
+  **缺失的 item_id 默认权重为 1**；
+- 独立只读权重表 `WeightTable` 在模型构造时加载一次，不写入 `CatalogItem`；
+- 当前随包的初始权重由旧版先验粗校准生成：品质档权重 白/绿/蓝/紫=1、金=0.6、
+  红=0.85，档内均分，价值 ≥500 万的藏品 ×0.011；便于无历史数据时启动。
+- 后续可用数据库统计的 `real_grid` 出现次数更新/替换该资源内容；用户也可直接按经验
+  替换 `weights.json` 作为预置权重。
+
+### `SingleCellAverageParameters` 默认值
+
+| 参数 | 默认值 |
+|---|---|
+| `special_value_threshold` | 1,000,000（严格大于） |
+| `special_per_cell_threshold` | 300,000（严格大于） |
+| `explicit_special_item_ids` | `{1, 138}` |
+| `inference_rules` | `CellsAvg(9) > 260,423 ⇒ item_id=3 夜光杯` |
+| `prior_total_cells` / 范围 | 110 / [60, 140] |
+| `round_observation_weights` | `(0.30, 0.45, 0.60, 0.75, 0.90)` |
+| `mc_samples` | 2000 |
+| `d_total_cells_std` | 15.0 |
+| `hidden_relative_std` | 0.35 |
+
+## 5. 文件与测试
+
+| 文件 | 职责 |
+|---|---|
+| `weights.py` | 独立只读权重表 `WeightTable`（缺失默认 1、正数校验） |
+| `parameters.py` | 特殊阈值/显式清单/推断规则/D 先验/MC 参数 dataclass |
+| `infos.py` | 步骤 1：整理多态 `InfoObservation`，记录重复冲突 |
+| `special.py` | 步骤 2：特殊藏品/轮廓组剥离与情报推断特殊藏品 |
+| `normal.py` | 步骤 3：普通候选 `filter_collection` 加权，汇总 `A_N`/`B_N` |
+| `statistics.py` | 先验统计与观测品质统计 |
+| `steps.py` | 步骤 4~6：`D`/`C_N`、`F1`、`F2` 全部情报修正 |
+| `distribution.py` | 步骤 7：输入种子确定性 MC 分布摘要 |
+| `pipeline.py` | `analyze(...)` 分步纯函数管线与全部中间结果 |
+| `model.py` | `SingleCellAverageModel`：配置切换、日志、调试轨迹、输出组装 |
+
+测试：`tests/test_single_cell_average.py`，覆盖权重/默认值、`filter_collection`
+各字段筛选、特殊剥离顺序与 9 格组、A_N/B_N/D/C_N/F1/F2 手工算例、
+GOLD_DOUBLE、B_N=0/B_N>D、`system_estimate` 下界、各 Tier*/CellsAvg 修正、
+输出截断、配置同分布、确定性复现与 DebugTrace。
+
+## 6. 已知近似与后续
+
+- 不建模轮廓/展示格几何约束（`display` 位置等保留为后续增强）；不追求所有角色适配。
+- 随机揭示的重复抽样噪声、视野运气误差接受为基线模型固有误差。
+- 真实数据积累（≥50 局，见 [`../../../storage/README.md`](../../../storage/README.md)）
+  后校准权重、D 先验/先验密度，并回测 F1/F2 误差与分位覆盖；之后再进入长期
+  「结构化贝叶斯拆分 + 条件推断」模型。
+
+## 7. 参考图鉴/规则事实
+
+- 图鉴 227 件，品质件数：白 20、绿 30、蓝 40、紫 50、金 51、红 36。
+- 9 格藏品共 9 件；高于一簇幽火（260,423）的 9 格藏品只有夜光杯（16,800,000）；
+  `5×5` 的“绝对是亲手钓的鱼” id=138，价值 9,952，25 格。
+- 规则 §5.4：先定 24~40 件，逐件独立有放回抽取，贪婪左上摆放；
+  §5.1：总占格通常 60~140 格（中位约 110）；
+  §5.5：总价值均值约 120 万、中位约 110 万；§6.2：`system_estimate` 是已知信息下
+  最低价值总和（下界，金色加倍按倍率结算）。
