@@ -6,16 +6,19 @@ import math
 from dataclasses import dataclass
 
 from nte_auction.models.catalog import Quality
-from nte_auction.models.geometry import GRID_COLS
+from nte_auction.models.total_cells import (
+    estimate_total_cells,
+    select_last_grid_item,
+)
 from nte_auction.models.valuation.contracts import (
     UNKNOWN_SYSTEM_ESTIMATE,
     EstimationModelInput,
-    TotalCells,
+    GridItem,
 )
 
 from .infos import NormalizedInfos
 from .normal import NormalAggregateResult
-from .parameters import MAX_D_CELLS, SingleCellAverageParameters
+from .parameters import MAX_D_CELLS
 from .special import (
     InferenceDetectionResult,
     SpecialStrippingResult,
@@ -34,15 +37,11 @@ def round_half_up(value: float) -> int:
 
 @dataclass(frozen=True, slots=True)
 class DEstimateResult:
-    """步骤 4：总格数 D 与下界信息。"""
+    """步骤 4：总格数 D 的来源与一致性信息。"""
 
     total_cells: int
     published: bool
-    lower_bound: int
     observed_cells: float
-    prior_total_cells: float
-    round_weight: float
-    from_total_count: bool
     contradictory: bool
     notes: tuple[str, ...]
 
@@ -140,36 +139,29 @@ def build_observed_quality_statistics(
     )
 
 
-def estimate_total_cells(
+def resolve_total_cells(
     model_input: EstimationModelInput,
     normalized_infos: NormalizedInfos,
     b_n: float,
     special_cells: int,
     inferred_cells: int,
-    parameters: SingleCellAverageParameters,
-    prior_stats: PriorStatistics,
 ) -> DEstimateResult:
-    """步骤 4：确定总占格数 D（公布值优先，否则按回合/下界/观测/件数估计）。"""
+    """步骤 4：确定总占格数 D（精确 TotalCells 优先，否则用统一末件估算）。"""
     notes: list[str] = []
     contradictory: bool = False
     observed_cells: float = b_n + float(special_cells) + float(inferred_cells)
-    outline_lower_bound: int = 0
-    for grid_item in model_input.grid:
-        if grid_item.pos is not None and grid_item.shape is not None:
-            bound: int = (
-                grid_item.pos.row * GRID_COLS
-                + grid_item.pos.col
-                + grid_item.shape.cells
-            )
-            if bound > outline_lower_bound:
-                outline_lower_bound = bound
-    observed_lower_bound: int = int(math.ceil(max(0.0, observed_cells) - 1e-9))
-    lower_bound: int = max(outline_lower_bound, observed_lower_bound)
-    round_weight: float = parameters.round_weight(model_input.round)
+    if (
+        normalized_infos.total_count is not None
+        and normalized_infos.total_count.n < len(model_input.grid)
+    ):
+        contradictory = True
+        notes.append(
+            f"总件数 {normalized_infos.total_count.n} 小于已观测对象数 "
+            f"{len(model_input.grid)}"
+        )
 
-    total_cells_info: TotalCells | None = normalized_infos.total_cells
-    if total_cells_info is not None:
-        published_d: int = total_cells_info.n
+    if normalized_infos.total_cells is not None:
+        published_d: int = normalized_infos.total_cells.n
         if float(published_d) + 1e-9 < observed_cells:
             contradictory = True
             notes.append(
@@ -178,65 +170,29 @@ def estimate_total_cells(
         return DEstimateResult(
             total_cells=published_d,
             published=True,
-            lower_bound=lower_bound,
             observed_cells=observed_cells,
-            prior_total_cells=parameters.prior_total_cells,
-            round_weight=round_weight,
-            from_total_count=False,
             contradictory=contradictory,
             notes=tuple(notes),
         )
 
-    from_total_count: bool = False
-    blended: float
-    avg_cells_est: float = prior_stats.avg_cells_per_item
-    total_count_info = normalized_infos.total_count
-    if total_count_info is not None:
-        from_total_count = True
-        observed_item_count: int = len(model_input.grid)
-        if total_count_info.n < observed_item_count:
-            contradictory = True
-            notes.append(
-                f"总件数 {total_count_info.n} 小于已观测对象数 {observed_item_count}"
-            )
-        effective_count: int = max(total_count_info.n, observed_item_count)
-        if observed_item_count > 0:
-            observed_avg_cells: float = observed_cells / float(observed_item_count)
-            avg_cells_est = (
-                prior_stats.avg_cells_per_item * (1.0 - round_weight)
-                + observed_avg_cells * round_weight
-            )
-        blended = float(effective_count) * avg_cells_est
-    else:
-        if len(model_input.grid) == 0:
-            blended = parameters.prior_total_cells
-        else:
-            blended = (
-                parameters.prior_total_cells * (1.0 - round_weight)
-                + float(lower_bound) * round_weight
-            )
-        blended = min(parameters.prior_total_cells_max, max(float(parameters.prior_total_cells_min), blended))
-
-    total_float: float = max(float(lower_bound), blended)
-    total_float = max(float(parameters.prior_total_cells_min), total_float)
-    total_float = min(float(MAX_D_CELLS), total_float)
-    total_cells: int = round_half_up(total_float)
-    if total_cells < parameters.prior_total_cells_min:
-        total_cells = parameters.prior_total_cells_min
-    if total_cells > MAX_D_CELLS:
-        total_cells = MAX_D_CELLS
+    last_item: GridItem | None = select_last_grid_item(model_input.grid)
+    estimated_d: int = estimate_total_cells(last_item)
+    observed_floor: int = int(math.ceil(max(0.0, observed_cells) - 1e-9))
+    if estimated_d < observed_floor:
+        notes.append(
+            f"末件估算总格数 {estimated_d} 小于已观测格数下界 {observed_floor}，"
+            "按已观测格数处理"
+        )
+    total_cells: int = max(estimated_d, observed_floor)
     if observed_cells > float(MAX_D_CELLS) + 1e-9:
         contradictory = True
         notes.append(f"已观测格数 {observed_cells:.2f} 超过仓库格数上限 {MAX_D_CELLS}")
+    total_cells = max(1, min(MAX_D_CELLS, total_cells))
 
     return DEstimateResult(
         total_cells=total_cells,
         published=False,
-        lower_bound=lower_bound,
         observed_cells=observed_cells,
-        prior_total_cells=parameters.prior_total_cells,
-        round_weight=round_weight,
-        from_total_count=from_total_count,
         contradictory=contradictory,
         notes=tuple(notes),
     )
@@ -471,8 +427,7 @@ def apply_f2_corrections(
     system_bound_applied: bool = False
     final_value: float = f2_model_value
     if (
-        system_estimate != UNKNOWN_SYSTEM_ESTIMATE
-        and system_estimate >= 0
+        system_estimate > UNKNOWN_SYSTEM_ESTIMATE
         and final_value + 1e-9 < float(system_estimate)
     ):
         final_value = float(system_estimate)

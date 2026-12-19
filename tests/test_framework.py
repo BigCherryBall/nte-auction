@@ -10,7 +10,8 @@ from pathlib import Path
 from nte_auction.common.debug import DebugTrace, TraceLevel, current_trace, trace_scope
 from nte_auction.common.log import configure_logging, get_logger
 from nte_auction.models.catalog import CatalogError, CatalogItem, ItemType, JsonCatalog, Quality
-from nte_auction.models.geometry import GridPos, GridShape
+from nte_auction.models.geometry import ALL_GRID_SHAPES, GridPos, GridShape
+from nte_auction.models.total_cells import estimate_total_cells, select_last_grid_item
 from nte_auction.models.valuation.config import (
     ConfigError,
     PointEstimator,
@@ -192,6 +193,7 @@ class ContractsTest(unittest.TestCase):
 
         empty_input = EstimationModelInput(grid=[], round=MIN_ROUND)
         self.assertEqual(empty_input.system_estimate, UNKNOWN_SYSTEM_ESTIMATE)
+        self.assertEqual(UNKNOWN_SYSTEM_ESTIMATE, 0)
         self.assertIs(empty_input.buff, FieldBuff.STANDARD)
         for round_no in range(MIN_ROUND, MAX_ROUND + 1):
             model_input = EstimationModelInput(grid=[], round=round_no)
@@ -200,12 +202,13 @@ class ContractsTest(unittest.TestCase):
             EstimationModelInput(grid=[], round=MIN_ROUND - 1)
         with self.assertRaises(ValueError):
             EstimationModelInput(grid=[], round=MAX_ROUND + 1)
+        with self.assertRaises(ValueError):
+            EstimationModelInput(grid=[], round=MIN_ROUND, system_estimate=-1)
 
     def test_output_validation(self) -> None:
         dist = ValueDistribution(mean=10, p10=1, p25=2, p50=3, p75=4, p90=5)
         out = EstimationModelOutput(
             price_estimate=MIN_PRICE_ESTIMATE,
-            grid_total_estimate=100,
             distribution=dist,
             point_method="mean",
             config_name="standard",
@@ -218,7 +221,6 @@ class ContractsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             EstimationModelOutput(
                 price_estimate=50_000_001,
-                grid_total_estimate=100,
                 distribution=dist,
                 point_method="mean",
                 config_name="standard",
@@ -228,6 +230,75 @@ class ContractsTest(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             ValueDistribution(mean=1, p10=5, p25=4, p50=3, p75=2, p90=1)
+
+
+class TotalCellsEstimateTest(unittest.TestCase):
+    def test_centroid_formula_and_default(self) -> None:
+        self.assertEqual(estimate_total_cells(None), 125)
+
+        one_cell: GridItem = GridItem(
+            pos=GridPos(0, 0), shape=GridShape(rows=1, cols=1)
+        )
+        self.assertEqual(estimate_total_cells(one_cell), 5)
+
+        five_by_five: GridItem = GridItem(
+            pos=GridPos(0, 0), shape=GridShape(rows=5, cols=5)
+        )
+        self.assertEqual(estimate_total_cells(five_by_five), 25)
+
+        display_only: GridItem = GridItem(
+            quality=Quality.BLUE, display=GridPos(row=0, col=0)
+        )
+        self.assertEqual(estimate_total_cells(display_only), 5)
+        self.assertEqual(
+            estimate_total_cells(
+                GridItem(quality=Quality.RED, display=GridPos(row=24, col=0))
+            ),
+            245,
+        )
+        bottom_five_by_five: GridItem = GridItem(
+            pos=GridPos(row=20, col=0), shape=GridShape(rows=5, cols=5)
+        )
+        self.assertEqual(estimate_total_cells(bottom_five_by_five), 225)
+
+    def test_full_shape_universe_has_25(self) -> None:
+        self.assertEqual(len(ALL_GRID_SHAPES), 25)
+        self.assertEqual(len(set(ALL_GRID_SHAPES)), 25)
+        self.assertEqual(
+            {shape.rows for shape in ALL_GRID_SHAPES},
+            set(range(1, 6)),
+        )
+        self.assertEqual(
+            {shape.cols for shape in ALL_GRID_SHAPES},
+            set(range(1, 6)),
+        )
+
+        catalog: JsonCatalog = JsonCatalog.load_default()
+        catalog_shapes: set[GridShape] = {
+            shape
+            for shape in ALL_GRID_SHAPES
+            if catalog.filter_collection(
+                GridItem(pos=GridPos(0, 0), shape=shape)
+            )
+        }
+        self.assertEqual(len(catalog_shapes), 20)
+        self.assertTrue(catalog_shapes.issubset(set(ALL_GRID_SHAPES)))
+        self.assertIn(GridShape(rows=3, cols=5), set(ALL_GRID_SHAPES))
+        self.assertNotIn(GridShape(rows=3, cols=5), catalog_shapes)
+
+    def test_select_last_item_uses_anchor_not_list_order(self) -> None:
+        early: GridItem = GridItem(
+            pos=GridPos(0, 0), shape=GridShape(rows=2, cols=2)
+        )
+        late: GridItem = GridItem(
+            pos=GridPos(5, 0), shape=GridShape(rows=2, cols=2)
+        )
+        display_late: GridItem = GridItem(
+            quality=Quality.BLUE, display=GridPos(4, 0)
+        )
+        self.assertIsNone(select_last_grid_item([]))
+        self.assertIs(select_last_grid_item([late, early]), late)
+        self.assertIs(select_last_grid_item([display_late, early, late]), late)
 
 
 class ConfigTest(unittest.TestCase):
@@ -317,7 +388,6 @@ class ModelFrameworkTest(unittest.TestCase):
         )
         standard = model.forward(model_input)
         self.assertIs(standard.reliability, Reliability.NOT_IMPLEMENTED)
-        self.assertEqual(standard.grid_total_estimate, 142)
         self.assertEqual(standard.known_value, gold_item.value * 2)
         self.assertEqual(standard.price_estimate, standard.known_value)
         self.assertEqual(standard.config_name, "standard")
@@ -332,10 +402,9 @@ class ModelFrameworkTest(unittest.TestCase):
         with self.assertRaises(ConfigError):
             model.config_apply("does_not_exist")
 
-    def test_grid_total_without_publication(self) -> None:
+    def test_empty_grid_output(self) -> None:
         model = PlaceholderEstimationModel(catalog=self.catalog)
         out = model.forward(EstimationModelInput(grid=[], round=1))
-        self.assertEqual(out.grid_total_estimate, 0)
         self.assertEqual(out.price_estimate, MIN_PRICE_ESTIMATE)
         self.assertEqual(out.known_value, 0)
 

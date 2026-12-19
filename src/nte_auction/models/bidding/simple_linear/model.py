@@ -87,7 +87,7 @@ class SimpleLinearBiddingModel(BiddingModel):
             budget: BudgetView = compute_budget(
                 value_view.mean,
                 model_input.high_value_item_ids,
-                self._settings.budget_rule,
+                model_input.budget_rule,
             )
             self._emit_context(context)
             self._emit_budget(budget)

@@ -1,4 +1,4 @@
-"""退出建议（仅给人类/UI 的提示，不影响 bid_decision）。"""
+"""退出建议（模型不执行退出，是否采用由编排层的 ExitPolicy 决定）。"""
 
 from __future__ import annotations
 

@@ -32,7 +32,6 @@ class PriorStatistics:
     """由图鉴 + 权重表派生的静态先验统计（按当前 buff 口径）。"""
 
     avg_value_per_cell: float
-    avg_cells_per_item: float
     quality_value_per_cell: dict[Quality, float]
     quality_avg_cells_per_item: dict[Quality, float]
     quality_weight_mass: dict[Quality, float]
@@ -68,7 +67,6 @@ def build_prior_statistics(
         probe: GridItem = GridItem(quality=quality, display=GridPos(0, 0))
         items_by_quality[quality] = catalog.filter_collection(probe)
 
-    total_weight: float = 0.0
     total_value: float = 0.0
     total_cells: float = 0.0
     quality_weight_mass: dict[Quality, float] = {}
@@ -98,7 +96,6 @@ def build_prior_statistics(
         quality_value_sum[quality] = value_sum
         quality_cells_sum[quality] = cells_sum
         quality_cells_by_size[quality] = cells_by_size
-        total_weight += weight_sum
         total_value += value_sum
         total_cells += cells_sum
 
@@ -133,7 +130,6 @@ def build_prior_statistics(
 
     return PriorStatistics(
         avg_value_per_cell=total_value / total_cells if total_cells > 0.0 else 0.0,
-        avg_cells_per_item=total_cells / total_weight if total_weight > 0.0 else 0.0,
         quality_value_per_cell=quality_value_per_cell,
         quality_avg_cells_per_item=quality_avg_cells_per_item,
         quality_weight_mass=quality_weight_mass,

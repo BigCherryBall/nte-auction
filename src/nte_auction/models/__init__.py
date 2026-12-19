@@ -10,10 +10,12 @@ from .catalog import (
     Quality,
 )
 from .contracts import MAX_ROUND, MIN_ROUND, ROUND_FACTORS, FieldBuff
-from .geometry import GRID_COLS, GRID_ROWS, GridPos, GridShape
+from .geometry import ALL_GRID_SHAPES, GRID_COLS, GRID_ROWS, GridPos, GridShape
+from .total_cells import estimate_total_cells, select_last_grid_item
 
 __all__: list[str] = [
     "BaseModel",
+    "ALL_GRID_SHAPES",
     "CatalogError",
     "CatalogItem",
     "CatalogView",
@@ -29,4 +31,6 @@ __all__: list[str] = [
     "MIN_ROUND",
     "Quality",
     "ROUND_FACTORS",
+    "estimate_total_cells",
+    "select_last_grid_item",
 ]

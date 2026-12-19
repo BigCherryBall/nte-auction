@@ -176,7 +176,6 @@ class SingleCellAverageModel(EstimationModel):
         reason: str = _build_reason(analysis)
         output: EstimationModelOutput = EstimationModelOutput(
             price_estimate=price_estimate,
-            grid_total_estimate=analysis.d_estimate.total_cells,
             distribution=distribution,
             point_method=point_method,
             config_name=config.name,
@@ -197,7 +196,6 @@ class SingleCellAverageModel(EstimationModel):
                     "model": _MODEL_NAME,
                     "config": config.name,
                     "price_estimate": str(output.price_estimate),
-                    "grid_total_estimate": str(output.grid_total_estimate),
                     "known_value": str(output.known_value),
                     "unknown_expected_value": str(output.unknown_expected_value),
                     "distribution_mean": str(distribution.mean),
@@ -206,11 +204,10 @@ class SingleCellAverageModel(EstimationModel):
                 },
             )
         self._logger.debug(
-            "forward done model=%s config=%s price=%d grid_total=%d dist_mean=%d elapsed_ms=%.2f",
+            "forward done model=%s config=%s price=%d dist_mean=%d elapsed_ms=%.2f",
             _MODEL_NAME,
             config.name,
             output.price_estimate,
-            output.grid_total_estimate,
             distribution.mean,
             elapsed_ms,
         )
@@ -253,10 +250,7 @@ def _emit_analysis_trace(
         data={
             "d": str(analysis.d_estimate.total_cells),
             "published": str(analysis.d_estimate.published),
-            "lower_bound": str(analysis.d_estimate.lower_bound),
             "observed_cells": f"{analysis.d_estimate.observed_cells:.2f}",
-            "round_weight": f"{analysis.d_estimate.round_weight:.2f}",
-            "from_total_count": str(analysis.d_estimate.from_total_count),
             "c_n": f"{analysis.f1.c_n:.2f}",
         },
     )

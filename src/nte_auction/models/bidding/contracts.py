@@ -17,6 +17,8 @@ from enum import Enum
 from nte_auction.models.contracts import MAX_ROUND, MIN_ROUND, FieldBuff
 from nte_auction.models.valuation.contracts import Reliability, ValueDistribution
 
+from .budget import BudgetRule
+
 
 class AssistantRole(Enum):
     """竞拍帮手（角色）枚举。"""
@@ -77,6 +79,7 @@ class BiddingModelInput:
     players: tuple[Player, ...]
     buff: FieldBuff
     high_value_item_ids: tuple[int, ...]
+    budget_rule: BudgetRule
     own_bidding_history: tuple[int, ...]
     grid_total_estimate: int
     known_value: int
@@ -117,6 +120,8 @@ class BiddingModelInput:
             raise ValueError("high_value_item_ids 必须是 tuple")
         for item_id in self.high_value_item_ids:
             _ensure_int("high_value_item_ids 元素", item_id, 1)
+        if not isinstance(self.budget_rule, BudgetRule):
+            raise ValueError(f"budget_rule 必须是 BudgetRule：{self.budget_rule!r}")
         if not isinstance(self.own_bidding_history, tuple):
             raise ValueError("own_bidding_history 必须是 tuple")
         _ensure_history("own_bidding_history", self.own_bidding_history)

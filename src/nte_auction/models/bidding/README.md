@@ -59,7 +59,8 @@ src/nte_auction/models/bidding/
   `bid_decision = 本人上回合有效实际出价（R1 或无效时取最小合法正数 1）`、
   `suggest_exit = False`、`intent = BiddingIntent.FALLBACK`、`reason` 写错误摘要。
   输入对象本身的构造失败由契约校验负责，不在兜底范围内。
-- 出价上限不考虑当前资产；超过资产时由游戏自动截断，模型只按已知信息与预算规则出价。
+- 模型**不考虑当前资产**，只按已知信息与公共预算规则出价；若最终报价超过可用资产，
+  由框架在提交前显式截断到可用上限并记录，模型不读钱包。
 - 出价可自由升降，没有“必须高于上回合”的限制。
 - 出价失败不花钱但会公开（`天黑了` 除外）并传递信息，这是模型做信息判断的背景；
   第一版不建模对手心理反应。
@@ -77,8 +78,9 @@ src/nte_auction/models/bidding/
 每个正常输出必须能说明其目的（`intent` + `reason`）；“出价一定要有确切的目的”，
 不能用无解释的 `f(x)=mx+n` 脚本代替决策。各模型如何生成/选择这些目由模型 README 定义。
 
-`suggest_exit` 只是给人类/UI 的建议，**不强制退出，也不影响 `bid_decision`**；退出等于
-放弃后续可能的补偿收益。第一版出价模型不计算补偿收益，也不考虑赢家诅咒。
+`suggest_exit` 是模型给出的退出建议，**不改变 `bid_decision`，模型自己也不执行退出**；
+是否采用由编排层的 `ExitPolicy` 决定（已批准计划中，`MODEL_SUGGESTION` 模式会在
+`suggest_exit=True` 时不出价并执行退出）。第一版出价模型不计算补偿收益，也不考虑赢家诅咒。
 
 ### 2.3 通用预算与特殊物品预算修正（所有出价模型通用）
 
@@ -97,8 +99,11 @@ bid_cap = adjusted_warehouse_value
   `bid_cap == adjusted_warehouse_value` 是出价硬上限，也是期望利润公式中的仓库价
   （期望利润以**修正后仓库价**计算，第一版允许亏损预算已包含在修正中）。
 - 共享实现：[`budget.py`](budget.py) 的 `BudgetRule` / `BudgetView` / `compute_budget` /
-  `compute_special_adjust`。各模型可在自己的只读设置对象中持有 `BudgetRule`（如
-  `simple_linear` 的 `budget_rule`）。
+  `compute_special_adjust`。**界面预算通过 `BiddingModelInput.budget_rule` 传入所有
+  出价模型**，不从某个模型的私有设置中读取；模型自己的设置只保留算法参数。
+- 界面的“预估价”是 `value_distribution.mean`；“出价修正系数/值”对应
+  `budget_ratio` / `budget_offset`。“特别关注藏品预算”是自定义清单，逐件累加，
+  与游戏里价值 ≥ 500 万的“大红件”概念不同。
 
 ### 2.4 第一版的共同边界（已确认）
 
@@ -147,10 +152,11 @@ class BiddingModelInput:
     round: int                             # 1..6
     factor: float                          # 当前回合系数（float；内部转 Decimal）
     value_distribution: ValueDistribution  # 估价模型输出的总价值分布摘要
-    system_estimate: int                   # 本机网格信息最低价值总和，>= 0；仅记录/诊断
+    system_estimate: int                   # 游戏「当前估价」，>= 0；0 表示未提供；仅记录/诊断
     players: tuple[Player, ...]            # 长度 4，按楼层顺序，含自己
     buff: FieldBuff
     high_value_item_ids: tuple[int, ...]   # 可重复；重复出现重复累加预算修正
+    budget_rule: BudgetRule                # 公共预算：出价修正系数/值、特别关注藏品预算
     own_bidding_history: tuple[int, ...]   # 长度 6；本人实际出价金额（不受天黑了影响）
     grid_total_estimate: int               # >= 0；总格数估计（退出判断等）
     known_value: int                       # >= 0；已揭盲身份藏品的确定价值（透传）
@@ -170,7 +176,8 @@ class BiddingModelInput:
 - 校验：`round ∈ [1,6]`；`factor` 为有限正 `float`（不接受 `int`）；`players` 长度 4
   且恰好一名自己；`system_estimate`、`grid_total_estimate`、`known_value`、
   `unknown_expected_value` 非负；`high_value_item_ids` 为正整数；`bidding_history` 元素
-  非负且 `天黑了` 时已完成回合不超过 4；当前/未来回合占位必须为 0。
+  非负且 `天黑了` 时已完成回合不超过 4；当前/未来回合占位必须为 0；`budget_rule`
+  必须是 `BudgetRule`。
 - `reliability` 在第一版仅记录/trace，不改变主逻辑；各模型可据此在日志中提示。
 
 ### 3.4 `BiddingModelOutput`
@@ -179,7 +186,7 @@ class BiddingModelInput:
 @dataclass(frozen=True, slots=True)
 class BiddingModelOutput:
     bid_decision: int                    # 最终出价，必须 >= 1
-    suggest_exit: bool                   # 给人类/UI 的建议，不强制退出
+    suggest_exit: bool                   # 退出建议；模型不执行，是否采用由 ExitPolicy 决定
     intent: BiddingIntent = BiddingIntent.WAIT
     reason: str = ""
 ```

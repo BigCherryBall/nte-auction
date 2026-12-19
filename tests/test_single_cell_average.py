@@ -38,7 +38,7 @@ from nte_auction.models.valuation.single_cell_average import (
     strip_specials,
 )
 from nte_auction.models.valuation.single_cell_average.pipeline import SingleCellAverageAnalysis
-from nte_auction.models.valuation.single_cell_average.steps import round_half_up
+from nte_auction.models.valuation.single_cell_average.steps import resolve_total_cells
 
 
 def _item(
@@ -285,7 +285,6 @@ class CorePipelineTest(unittest.TestCase):
         output = SingleCellAverageModel(
             catalog=catalog, weights=weights, parameters=parameters
         ).forward(model_input)
-        self.assertEqual(output.grid_total_estimate, 20)
         self.assertAlmostEqual(float(output.distribution.mean), 10_000.0, delta=2.0)
         self.assertEqual(output.price_estimate, output.distribution.mean)
         self.assertIs(output.reliability, Reliability.OK)
@@ -366,15 +365,25 @@ class CorePipelineTest(unittest.TestCase):
         self.assertAlmostEqual(unchanged.f2.value, 10_000.0)
         self.assertFalse(unchanged.f2.system_bound_applied)
 
+        zero_sentinel_input = EstimationModelInput(
+            grid=base_grid,
+            round=1,
+            infos=[TotalCells(n=20, is_public=True)],
+            system_estimate=0,
+        )
+        zero_sentinel = analyze(zero_sentinel_input, catalog, weights, parameters)
+        self.assertAlmostEqual(zero_sentinel.f2.value, 10_000.0)
+        self.assertFalse(zero_sentinel.f2.system_bound_applied)
+
     def test_b0_fallback_and_b_greater_than_d(self) -> None:
         catalog, weights = _SyntheticCatalog.core()
         parameters: SingleCellAverageParameters = SingleCellAverageParameters()
         empty_input = EstimationModelInput(grid=[], round=1)
         empty = analyze(empty_input, catalog, weights, parameters)
         self.assertTrue(empty.f1.fallback_used)
-        self.assertEqual(empty.d_estimate.total_cells, 110)
+        self.assertEqual(empty.d_estimate.total_cells, 125)
         self.assertFalse(empty.d_estimate.published)
-        expected_f1: float = empty.prior_stats.avg_value_per_cell * 110.0
+        expected_f1: float = empty.prior_stats.avg_value_per_cell * 125.0
         self.assertAlmostEqual(empty.f1.f1, expected_f1, places=4)
 
         over_input = EstimationModelInput(
@@ -399,52 +408,54 @@ class CorePipelineTest(unittest.TestCase):
         ).forward(over_input)
         self.assertIs(output.reliability, Reliability.CONTRADICTORY)
 
-    def test_total_cells_estimate_round_and_count_and_lower_bound(self) -> None:
+    def test_total_cells_uses_last_position_item_and_observed_floor(self) -> None:
         catalog, weights = _SyntheticCatalog.core()
         parameters: SingleCellAverageParameters = SingleCellAverageParameters()
-        count_input = EstimationModelInput(
-            grid=[],
-            round=1,
-            infos=[TotalCount(n=30, is_public=True)],
+        first: GridItem = GridItem(
+            pos=GridPos(0, 0), shape=GridShape(2, 2), quality=Quality.BLUE
         )
-        count_analysis = analyze(count_input, catalog, weights, parameters)
-        expected_d: int = round_half_up(
-            30.0 * count_analysis.prior_stats.avg_cells_per_item
+        last: GridItem = GridItem(
+            pos=GridPos(5, 0), shape=GridShape(2, 2), quality=Quality.BLUE
         )
-        self.assertEqual(count_analysis.d_estimate.total_cells, expected_d)
-        self.assertTrue(count_analysis.d_estimate.from_total_count)
-        self.assertEqual(count_analysis.d_estimate.round_weight, 0.30)
+        forward_input = EstimationModelInput(grid=[first, last], round=5)
+        forward = analyze(forward_input, catalog, weights, parameters)
+        # 末件中心行 = 5 + 2/2 = 6 → 60；已观测 8 格不抬高它。
+        self.assertEqual(forward.d_estimate.total_cells, 60)
+        self.assertFalse(forward.d_estimate.published)
+        self.assertEqual(forward.d_estimate.observed_cells, 8.0)
 
-        far_input = EstimationModelInput(
-            grid=[
-                GridItem(
-                    pos=GridPos(24, 0),
-                    shape=GridShape(1, 1),
-                    quality=Quality.WHITE,
-                )
-            ],
-            round=1,
-        )
-        far = analyze(far_input, catalog, weights, parameters)
-        self.assertGreaterEqual(far.d_estimate.total_cells, 241)
-        self.assertEqual(far.d_estimate.lower_bound, 241)
-        self.assertLessEqual(far.d_estimate.total_cells, 250)
+        # 同一组观测换顺序，仍按位置锚点选 (5,0) 的 2×2 末件：中心行 6 → 60。
+        reversed_input = EstimationModelInput(grid=[last, first], round=5)
+        reversed_analysis = analyze(reversed_input, catalog, weights, parameters)
+        self.assertEqual(reversed_analysis.d_estimate.total_cells, 60)
 
-        # 不同回合使用不同观测权重；相同输入保持确定性。
-        round5_input = EstimationModelInput(
-            grid=[
-                GridItem(
-                    pos=GridPos(5, 0),
-                    shape=GridShape(1, 1),
-                    quality=Quality.WHITE,
-                )
-            ],
-            round=5,
+        # 估算值低于已观测格数时，内部 D 不得低于已观测下界。
+        small_last: GridItem = GridItem(
+            pos=GridPos(0, 0), shape=GridShape(1, 1), quality=Quality.WHITE
         )
-        round5 = analyze(round5_input, catalog, weights, parameters)
-        self.assertEqual(round5.d_estimate.round_weight, 0.90)
-        again = analyze(round5_input, catalog, weights, parameters)
-        self.assertEqual(round5, again)
+        floor_input = EstimationModelInput(grid=[small_last], round=1)
+        floor_result = resolve_total_cells(
+            floor_input, normalize_infos([]), 50.0, 0, 0
+        )
+        self.assertEqual(floor_result.total_cells, 50)
+        self.assertTrue(any("已观测格数" in note for note in floor_result.notes))
+
+    def test_total_count_smaller_than_observed_is_contradictory(self) -> None:
+        catalog, weights = _SyntheticCatalog.core()
+        parameters: SingleCellAverageParameters = SingleCellAverageParameters()
+        grid: list[GridItem] = [
+            GridItem(pos=GridPos(0, 0), shape=GridShape(1, 1), quality=Quality.WHITE),
+            GridItem(pos=GridPos(1, 0), shape=GridShape(1, 1), quality=Quality.WHITE),
+        ]
+        model_input = EstimationModelInput(
+            grid=grid,
+            round=1,
+            infos=[TotalCount(n=1, is_public=True)],
+        )
+        analysis = analyze(model_input, catalog, weights, parameters)
+        self.assertTrue(analysis.d_estimate.contradictory)
+        self.assertTrue(analysis.contradictory)
+        self.assertTrue(any("总件数" in note for note in analysis.notes))
 
     def test_gold_double(self) -> None:
         catalog, weights = _SyntheticCatalog.core()
@@ -777,7 +788,7 @@ class DistributionAndModelTest(unittest.TestCase):
             grid=[
                 GridItem(item_id=1, display=GridPos(0, 0)),
                 GridItem(item_id=1, display=GridPos(1, 0)),
-                GridItem(item_id=1, display=GridPos(2, 0)),
+                GridItem(item_id=1, display=GridPos(24, 0)),
             ],
             round=1,
         )
@@ -820,7 +831,6 @@ class DistributionAndModelTest(unittest.TestCase):
         output = model.forward(EstimationModelInput(grid=[], round=1))
         self.assertIs(output.reliability, Reliability.OK)
         self.assertEqual(output.config_name, "standard")
-        self.assertEqual(output.grid_total_estimate, 110)
         self.assertGreater(output.price_estimate, MIN_PRICE_ESTIMATE)
 
     def test_empty_config_dir_raises(self) -> None:

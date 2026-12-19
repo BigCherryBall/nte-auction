@@ -616,6 +616,7 @@ class ExitPolicyTest(unittest.TestCase):
 
 class SimpleLinearSettingsTest(unittest.TestCase):
     def test_settings_validation(self) -> None:
+        self.assertFalse(hasattr(SimpleLinearSettings(), "budget_rule"))
         with self.assertRaises(ValueError):
             SimpleLinearSettings(exit_unknown_ratio=1.5)
         with self.assertRaises(ValueError):
@@ -628,8 +629,6 @@ class SimpleLinearSettingsTest(unittest.TestCase):
             SimpleLinearSettings(opening_h_ratios=(0.4, 0.3, 0.5))
         with self.assertRaises(ValueError):
             SimpleLinearSettings(first_raise_ratio=-0.1)
-        with self.assertRaises(ValueError):
-            SimpleLinearSettings(budget_rule="not-a-rule")
         with self.assertRaises(FrozenInstanceError):
             SimpleLinearSettings().exit_low_mean_max = 1
 
@@ -700,13 +699,15 @@ class BiddingModelTest(unittest.TestCase):
         )
 
         # 预算修正进入暗牌基准；R6 与 R5 比例相同。
-        adjusted_settings: SimpleLinearSettings = SimpleLinearSettings(
-            budget_rule=BudgetRule(budget_offset=200_000)
+        adjusted_input: BiddingModelInput = _dark_input(
+            1,
+            2.0,
+            mean=2_000_000,
+            budget_rule=BudgetRule(budget_offset=200_000),
         )
-        adjusted_input: BiddingModelInput = _dark_input(1, 2.0, mean=2_000_000)
-        adjusted_output: BiddingModelOutput = SimpleLinearBiddingModel(
-            settings=adjusted_settings
-        ).forward(adjusted_input)
+        adjusted_output: BiddingModelOutput = SimpleLinearBiddingModel().forward(
+            adjusted_input
+        )
         self.assertEqual(adjusted_output.bid_decision, 1_210_000)
         base: int = 2_000_001
         self.assertEqual(compute_dark_bid(base, 5, SimpleLinearSettings()), base)

@@ -34,7 +34,7 @@ MAX_PRICE_ESTIMATE: int = 50_000_000
 MAX_WAREHOUSE_CELLS: int = GRID_ROWS * GRID_COLS
 
 # 缺省/未知值常量
-UNKNOWN_SYSTEM_ESTIMATE: int = -1
+UNKNOWN_SYSTEM_ESTIMATE: int = 0
 
 
 class Reliability(Enum):
@@ -280,7 +280,6 @@ class EstimationModelOutput:
     """估计模型输出。"""
 
     price_estimate: int
-    grid_total_estimate: int
     distribution: ValueDistribution
     point_method: str
     config_name: str
@@ -297,7 +296,6 @@ class EstimationModelOutput:
                 f"price_estimate 超出范围：{self.price_estimate} "
                 f"[{MIN_PRICE_ESTIMATE}, {MAX_PRICE_ESTIMATE}]"
             )
-        _ensure_non_negative_int("grid_total_estimate", self.grid_total_estimate)
         _ensure_non_negative_int("known_value", self.known_value)
         _ensure_non_negative_int("unknown_expected_value", self.unknown_expected_value)
         if not isinstance(self.point_method, str) or not self.point_method:

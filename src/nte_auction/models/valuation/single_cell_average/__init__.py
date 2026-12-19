@@ -35,7 +35,6 @@ from .steps import (
     apply_f2_corrections,
     build_observed_quality_statistics,
     compute_f1,
-    estimate_total_cells,
 )
 from .weights import (
     DEFAULT_ITEM_WEIGHT,
@@ -75,7 +74,6 @@ __all__: list[str] = [
     "compute_f1",
     "detect_inferred_specials",
     "effective_item_value",
-    "estimate_total_cells",
     "normalize_infos",
     "strip_specials",
 ]

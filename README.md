@@ -1,7 +1,8 @@
 # nte-auction（异环《即刻落槌》竞拍辅助）
 
-《异环》「即刻落槌」竞拍玩法的辅助工具。当前处于 **新模型框架 + 单格均价估价 + 第一版出价模型阶段**：
-旧模型/感知/应用代码已清理；Phase A 框架调优、Phase B 单格均价模型与第一版出价模型已完成，下一步为 Phase C 对局数据库与真实数据校准。
+《异环》「即刻落槌」竞拍玩法的辅助工具。当前处于 **模型框架 + 领域对象/自动化状态机完成** 阶段：
+旧模型/感知/应用代码已清理；P1 模型/公共契约修订与 P2 领域对象、中枢状态机、动作账本已完成，
+通过假眼睛/手/模型/时钟/存储跑通全流程与故障分支。下一步为 P3 真实感知与适配器。
 
 ## 当前完成部分
 
@@ -10,6 +11,9 @@
   - [src/nte_auction/models/valuation/single_cell_average/README.md](src/nte_auction/models/valuation/single_cell_average/README.md)：单格均价模型设计、公式、修正规则与参数
   - [src/nte_auction/models/bidding/README.md](src/nte_auction/models/bidding/README.md)：出价模型公共规范（共同要求、共享契约、`BiddingModel` 基类、预算/价值视图工具）
   - [src/nte_auction/models/bidding/simple_linear/README.md](src/nte_auction/models/bidding/simple_linear/README.md)：第一版 `simple_linear` 出价模型的算法、默认参数、示例与限制
+  - [src/nte_auction/domain/README.md](src/nte_auction/domain/README.md)：只读领域对象、策略结果、动作回执与对局记录
+  - [src/nte_auction/automation/README.md](src/nte_auction/automation/README.md)：神经中枢分块、两级状态机、安全门、时间预算、动作账本与停止语义
+  - [src/nte_auction/adapter/README.md](src/nte_auction/adapter/README.md)：同回合观测 → 估价/出价模型输入的纯装配器
   - [src/nte_auction/common/README.md](src/nte_auction/common/README.md)：公共基础设施（资源/日志/调试）
   - [src/nte_auction/storage/README.md](src/nte_auction/storage/README.md)：对局数据持久化（SQLite，规划中）
   - [src/nte_auction/perception/README.md](src/nte_auction/perception/README.md)：感知层规划、第三方识别资源与许可说明
@@ -22,14 +26,21 @@
   - 估价模型契约：`GridItem`（网格可见藏品，pos/display 使用 `GridPos`，shape 使用 `GridShape`）、`InfoObservation`、`EstimationModelInput` / `EstimationModelOutput`
   - 共享模型契约：`models/contracts.py` 的 `FieldBuff`、回合范围 `[1, 6]`、`ROUND_FACTORS`
   - 模型基类与配置：`ForwardModel`（仅 `forward`）、`BaseModel`（可配置估价接口）、`EstimationModel`、`PlaceholderEstimationModel` 及预制配置 `standard/conservative/aggressive`
-  - 单格均价基线模型：`SingleCellAverageModel`（`models/valuation/single_cell_average/`）——独立权重表、特殊剥离、A_N/B_N、D/C_N/F1/F2 情报修正、确定性 MC 分布；预置权重资源 `resources/models/valuation/single_cell_average/weights.json`
-  - 出价模型公共层：`models/bidding/`——共享契约、抽象基类 `BiddingModel`、通用 `BudgetRule` / `compute_budget`、`ValueView`；各模型放在 `models/bidding/<model_name>/`
+  - 单格均价基线模型：`SingleCellAverageModel`（`models/valuation/single_cell_average/`）——独立权重表、特殊剥离、A_N/B_N、D/C_N/F1/F2 情报修正、确定性 MC 分布；预置权重资源 `resources/models/valuation/single_cell_average/weights.json`；总格数由公共 `estimate_total_cells` / `select_last_grid_item` 估算（`system_estimate=0` 表示未知）
+  - 出价模型公共层：`models/bidding/`——共享契约、抽象基类 `BiddingModel`、通用 `BudgetRule` / `compute_budget`、`ValueView`；界面预算经 `BiddingModelInput.budget_rule` 传入，各模型放在 `models/bidding/<model_name>/`
   - 第一版出价模型 `simple_linear`：`SimpleLinearBiddingModel`（`models/bidding/simple_linear/`）——预算/特殊物品修正、天黑了固定比例、对手 H 三档场景、拿下/黏人/观望/自然装糖的候选评估、退出建议、只读 `SimpleLinearSettings`、异常兜底与 trace；只实现 `forward`
 - **公共基础设施** `src/nte_auction/common/`
   - 资源定位（`importlib.resources`）
   - 日志：`get_logger` / `configure_logging` / JSON Lines
   - 调试轨迹：`DebugTrace` / `trace_scope` / JSONL 落盘
-- **预留模块**：`perception/`（眼睛）、`agent/`（手）、`ui/`、`adapter/`
+- **领域对象** `src/nte_auction/domain/`
+  - 只读 `RunConfig`、`RunRequest`、`RoundObservation`、`SettlementObservation`、`InputReceipt`、`FinalBidPlan`、`RoundRecord`/`GameRecord`/`RunRecord` 等；全部构造期校验
+- **神经中枢与适配器** `src/nte_auction/automation/`、`src/nte_auction/adapter/`
+  - 两级显式状态机（会话/回合）；条件、道具、退出、出价安全门为无 IO 纯策略
+  - 启动未决动作阻断、活跃回合阻断、停止语义、页面抖动/回合跳变/模型异常/保存失败处理
+  - 独立 JSON 安全动作账本（`PLANNED → SENT/UNCERTAIN → CONFIRMED/FAILED`）与可注入时钟
+  - `adapter.inputs` 由完整同回合观测装配 `EstimationModelInput` / `BiddingModelInput`，精确 `TotalCells` 优先、统一估算兜底
+- **预留模块**：`perception/`（眼睛）、`agent/`（手）、`ui/`、`storage/`（SQLite 历史库）
   - 第三方识别资源保留在 `src/nte_auction/perception/vendor/`（来源与许可见 [src/nte_auction/perception/README.md](src/nte_auction/perception/README.md)）
 
 ## 目录结构
@@ -37,6 +48,7 @@
 ```text
 src/nte_auction/
 ├─ common/                 公共基础设施（资源、日志、调试）
+├─ domain/                 只读领域类型：配置、观测、回执、策略结果、对局记录、枚举
 ├─ models/
 │  ├─ base.py              模型泛型抽象基类
 │  ├─ contracts.py         模型共享契约（FieldBuff、回合范围、回合系数）
@@ -48,7 +60,8 @@ src/nte_auction/
 ├─ perception/             眼睛（占位；vendor 资源保留）
 ├─ agent/                  手（占位）
 ├─ ui/                     UI（占位）
-├─ adapter/                感知/记录 ↔ 模型输入适配（占位）
+├─ adapter/                同回合观测 → 模型输入纯装配器
+├─ automation/             神经中枢：状态机、纯策略、安全账本、时间预算、端口
 ├─ storage/                对局数据持久化设计（SQLite，规划中）
 └─ resources/
    ├─ database/            原始图鉴/技能/仪器文本资料
@@ -58,8 +71,11 @@ src/nte_auction/
 ## 测试
 
 ```bash
-PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_average tests.test_bidding tests.test_bidding_simple_linear -q
+PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_average tests.test_bidding tests.test_bidding_simple_linear tests.test_automation_engine tests.test_automation_policies tests.test_action_ledger tests.test_adapter_inputs tests.test_automation_integration -q
 ```
+
+共 162 项测试：既有模型/框架 69 项 + P2 的 93 项（假端口全流程、纯策略、动作账本、
+适配器输入、真实模型集成）。P2 不依赖真实窗口、OCR 或 SQLite。
 
 ## 规则与规范
 
@@ -69,7 +85,8 @@ PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_a
 
 ## 下一步
 
-1. Phase C：实现 SQLite 对局数据库与真实数据采集/统计（至少 50 局：场地、箱子、场地 buff、每回合技能/道具后的网格完整图、结算网格图）；
-2. 回填先验/权重校准与回测（包括出价模型的对手 H 场景先验、开局比例、黏人/退出阈值）；
-3. 实现「结构化贝叶斯拆分 + 条件推断」真实估价模型；
-4. 重建眼睛、手、UI（出价模型第一版已就绪，后续按数据校准）。
+1. P3：基于旧感知资源与当前版本截图重建眼睛/真实适配器（只读观测与模型输入组装）；
+2. P4：手与页面固定动作（窗口守卫、金额回读、退出/举报、场地/仪器组/补仪器）；
+3. P5：SQLite 对局历史库（局末一次保存、最近 10000 局、查询入口）；
+4. P6：桌面 UI；P7：端口连线、实机单步/短跑验收、PyInstaller 打包；
+5. 真实数据积累后回填先验/权重与出价模型校准。

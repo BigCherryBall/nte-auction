@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from nte_auction.models.contracts import MAX_ROUND, MIN_ROUND
 from nte_auction.models.geometry import GRID_COLS, GRID_ROWS
 
 MAX_D_CELLS: int = GRID_ROWS * GRID_COLS
@@ -60,13 +59,6 @@ class SingleCellAverageParameters:
     # 情报推断特殊藏品
     inference_rules: tuple[SpecialInferenceRule, ...] = DEFAULT_INFERENCE_RULES
 
-    # 总格数 D 的回合先验与估计范围
-    prior_total_cells: float = 110.0
-    prior_total_cells_min: int = 60
-    prior_total_cells_max: float = 140.0
-    # R6 没有单独的先验，沿用 R5 的观测权重。
-    round_observation_weights: tuple[float, ...] = (0.30, 0.45, 0.60, 0.75, 0.90, 0.90)
-
     # 确定性蒙特卡洛近似
     mc_samples: int = 2000
     d_total_cells_std: float = 15.0
@@ -80,23 +72,9 @@ class SingleCellAverageParameters:
         for item_id in self.explicit_special_item_ids:
             if item_id <= 0:
                 raise ValueError(f"非法显式特殊 item_id：{item_id}")
-        if self.prior_total_cells <= 0.0:
-            raise ValueError("prior_total_cells 必须为正")
-        if not 0 < self.prior_total_cells_min <= self.prior_total_cells_max <= MAX_D_CELLS:
-            raise ValueError("总格数先验范围非法")
-        if len(self.round_observation_weights) != MAX_ROUND:
-            raise ValueError(f"round_observation_weights 必须包含 {MAX_ROUND} 个回合")
-        for weight in self.round_observation_weights:
-            if not 0.0 <= weight <= 1.0:
-                raise ValueError(f"回合观测权重越界：{weight}")
         if self.mc_samples <= 0:
             raise ValueError("mc_samples 必须为正")
         if self.d_total_cells_std < 0.0:
             raise ValueError("d_total_cells_std 不能为负")
         if self.hidden_relative_std < 0.0:
             raise ValueError("hidden_relative_std 不能为负")
-
-    def round_weight(self, round_no: int) -> float:
-        if not MIN_ROUND <= round_no <= MAX_ROUND:
-            raise ValueError(f"非法 round：{round_no}")
-        return self.round_observation_weights[round_no - 1]

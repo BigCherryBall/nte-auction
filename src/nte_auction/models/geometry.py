@@ -48,3 +48,12 @@ class GridShape:
     @property
     def cells(self) -> int:
         return self.rows * self.cols
+
+
+# 轮廓的完整取值域：1..5 行列的笛卡尔积，共 25 种。
+# 图鉴目前只有其中 20 种挂有藏品；全集用于 UI 选项、校验和未来新增藏品。
+ALL_GRID_SHAPES: tuple[GridShape, ...] = tuple(
+    GridShape(rows=rows, cols=cols)
+    for rows in range(MIN_SHAPE_SIZE, MAX_SHAPE_SIZE + 1)
+    for cols in range(MIN_SHAPE_SIZE, MAX_SHAPE_SIZE + 1)
+)

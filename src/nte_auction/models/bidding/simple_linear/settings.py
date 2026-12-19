@@ -1,26 +1,21 @@
 """simple_linear 出价模型的只读设置与默认参数。
 
-出价模型不提供 ``config_apply`` / ``config_list``。通用预算规则使用共享的
-``BudgetRule``；退出阈值、暗牌比例和对手预判先验等本模型专属参数通过构造时的
-``SimpleLinearSettings`` 注入；构造后只读，同一输入输出确定。
+出价模型不提供 ``config_apply`` / ``config_list``。退出阈值、暗牌比例和对手预判
+先验等本模型专属参数通过构造时的 ``SimpleLinearSettings`` 注入；构造后只读，
+同一输入输出确定。共享预算规则不在这里，而是随 ``BiddingModelInput`` 输入。
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from nte_auction.models.contracts import MAX_ROUND
-
-from ..budget import BudgetRule
 
 
 @dataclass(frozen=True, slots=True)
 class SimpleLinearSettings:
     """simple_linear 模型全部可调参数（构造后只读）。"""
-
-    # 通用预算修正（所有出价模型共用；见 bidding/budget.py 的 BudgetRule）
-    budget_rule: BudgetRule = field(default_factory=BudgetRule)
 
     # 退出建议阈值（仅正常局、有其他玩家历史出价时生效）
     exit_small_grid_max: int = 100
@@ -45,9 +40,6 @@ class SimpleLinearSettings:
     trend_weight: float = 1.0
 
     def __post_init__(self) -> None:
-        if not isinstance(self.budget_rule, BudgetRule):
-            raise ValueError("budget_rule 必须是 BudgetRule")
-
         _ensure_non_negative_int("exit_small_grid_max", self.exit_small_grid_max)
         _ensure_non_negative_int("exit_low_mean_max", self.exit_low_mean_max)
         _ensure_non_negative_int("exit_street_premium", self.exit_street_premium)

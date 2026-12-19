@@ -80,16 +80,10 @@ def build_value_distribution(
         else 0.0
     )
 
-    d_floor: int = max(
-        d_result.lower_bound,
-        int(math.ceil(max(0.0, d_result.observed_cells) - 1e-9)),
-    )
+    d_floor: int = int(math.ceil(max(0.0, d_result.observed_cells) - 1e-9))
     d_floor = min(MAX_D_CELLS, max(0, d_floor))
     system_floor: float = 0.0
-    if (
-        model_input.system_estimate != UNKNOWN_SYSTEM_ESTIMATE
-        and model_input.system_estimate >= 0
-    ):
+    if model_input.system_estimate > UNKNOWN_SYSTEM_ESTIMATE:
         system_floor = float(model_input.system_estimate)
 
     raw_samples: list[float] = []

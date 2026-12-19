@@ -31,10 +31,6 @@ from nte_auction.models.valuation.contracts import (
     Reliability,
     ValueDistribution,
 )
-from nte_auction.models.valuation.single_cell_average.parameters import (
-    SingleCellAverageParameters,
-)
-
 from tests.bidding_test_helpers import _dark_input, _hist, _normal_input
 
 
@@ -53,13 +49,6 @@ class SharedContractTest(unittest.TestCase):
             self.assertEqual(model_input.round, round_no)
         with self.assertRaises(ValueError):
             EstimationModelInput(grid=[], round=7)
-
-        parameters: SingleCellAverageParameters = SingleCellAverageParameters()
-        self.assertEqual(len(parameters.round_observation_weights), 6)
-        self.assertEqual(parameters.round_weight(5), 0.90)
-        self.assertEqual(parameters.round_weight(6), parameters.round_weight(5))
-        with self.assertRaises(ValueError):
-            parameters.round_weight(7)
 
 
 class BiddingContractTest(unittest.TestCase):
@@ -129,6 +118,7 @@ class BiddingContractTest(unittest.TestCase):
         )
         self.assertEqual(valid.round, 1)
         self.assertEqual(valid.players[0].bidding_history, (0, 0, 0, 0, 0, 0))
+        self.assertIsInstance(valid.budget_rule, BudgetRule)
 
         for wrong_round in (0, 7):
             with self.assertRaises(ValueError):
@@ -152,6 +142,8 @@ class BiddingContractTest(unittest.TestCase):
             replace(valid, high_value_item_ids=(0,))
         with self.assertRaises(ValueError):
             replace(valid, high_value_item_ids=(1, -2))
+        with self.assertRaises(ValueError):
+            replace(valid, budget_rule="not-a-rule")
         with self.assertRaises(ValueError):
             replace(valid, players=valid.players[:3])
         all_myself: tuple[Player, ...] = tuple(

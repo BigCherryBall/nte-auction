@@ -5,6 +5,7 @@ from __future__ import annotations
 from nte_auction.models.bidding import (
     AssistantRole,
     BiddingModelInput,
+    BudgetRule,
     BudgetView,
     Player,
     compute_budget,
@@ -57,6 +58,7 @@ def _normal_input(
     distribution: ValueDistribution | None = None,
     exited: tuple[bool, bool, bool] = (False, False, False),
     high_value_item_ids: tuple[int, ...] = (),
+    budget_rule: BudgetRule | None = None,
     grid_total_estimate: int = 100,
     known_value: int = 0,
     unknown_expected_value: int = -1,
@@ -92,6 +94,7 @@ def _normal_input(
                 instrument_history=_hist(),
             )
         )
+    resolved_budget: BudgetRule = budget_rule if budget_rule is not None else BudgetRule()
     return BiddingModelInput(
         round=round_no,
         factor=factor,
@@ -100,6 +103,7 @@ def _normal_input(
         players=tuple(players),
         buff=FieldBuff.STANDARD,
         high_value_item_ids=high_value_item_ids,
+        budget_rule=resolved_budget,
         own_bidding_history=my_bid_history,
         grid_total_estimate=grid_total_estimate,
         known_value=known_value,
@@ -117,6 +121,7 @@ def _dark_input(
     grid_total_estimate: int = 200,
     unknown_expected_value: int = -1,
     ranks: tuple[tuple[int, ...], ...] | None = None,
+    budget_rule: BudgetRule | None = None,
 ) -> BiddingModelInput:
     completed: int = round_no - 1
     if ranks is None:
@@ -149,6 +154,7 @@ def _dark_input(
     resolved_unknown: int = (
         distribution.mean if unknown_expected_value < 0 else unknown_expected_value
     )
+    resolved_budget: BudgetRule = budget_rule if budget_rule is not None else BudgetRule()
     return BiddingModelInput(
         round=round_no,
         factor=factor,
@@ -157,6 +163,7 @@ def _dark_input(
         players=tuple(players),
         buff=FieldBuff.DARK,
         high_value_item_ids=(),
+        budget_rule=resolved_budget,
         own_bidding_history=own_history,
         grid_total_estimate=grid_total_estimate,
         known_value=0,
@@ -190,15 +197,11 @@ class _RaisingForecaster(OpponentForecaster):
 
 def _context_budget(
     model_input: BiddingModelInput,
-    settings: SimpleLinearSettings | None = None,
 ) -> tuple[BiddingContext, BudgetView]:
-    resolved_settings: SimpleLinearSettings = (
-        settings if settings is not None else SimpleLinearSettings()
-    )
     context: BiddingContext = build_context(model_input)
     budget: BudgetView = compute_budget(
         model_input.value_distribution.mean,
         model_input.high_value_item_ids,
-        resolved_settings.budget_rule,
+        model_input.budget_rule,
     )
     return context, budget

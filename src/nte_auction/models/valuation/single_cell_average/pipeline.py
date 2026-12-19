@@ -37,7 +37,7 @@ from .steps import (
     apply_f2_corrections,
     build_observed_quality_statistics,
     compute_f1,
-    estimate_total_cells,
+    resolve_total_cells,
 )
 from .weights import WeightTable
 
@@ -106,14 +106,12 @@ def analyze(
     )
 
     # 步骤 4：总格数 D 与 C_N
-    d_estimate: DEstimateResult = estimate_total_cells(
+    d_estimate: DEstimateResult = resolve_total_cells(
         model_input,
         normalized_infos,
         normal_aggregate.b_n,
         special_stripping.special_cells,
         inference.cells,
-        parameters,
-        prior_stats,
     )
 
     # 步骤 5：F1

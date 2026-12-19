@@ -32,7 +32,6 @@ from .contracts import (
     FieldBuff,
     GridItem,
     Reliability,
-    TotalCells,
     ValueDistribution,
     clamp_price_estimate,
 )
@@ -52,7 +51,6 @@ class PlaceholderEstimationModel(EstimationModel):
     行为约定：
     - 汇总已知身份（item_id 已知）的藏品确定价值（由图鉴取值）；
     - 未知/空隙部分暂按 0 处理，真实推断由后续「单格均价」或「结构化贝叶斯」模型实现；
-    - ``grid_total_estimate``：有 TotalCells 情报时用公布值，否则暂返回 0；
     - 可靠性标记 ``NOT_IMPLEMENTED``，避免调用方误把它当真实估值。
     """
 
@@ -145,15 +143,6 @@ class PlaceholderEstimationModel(EstimationModel):
         )
 
         known_value: int = self._compute_known_value(model_input)
-        has_total_cells: bool = False
-        total_cells_value: int = 0
-        for info in model_input.infos:
-            if isinstance(info, TotalCells):
-                if not has_total_cells or info.n > total_cells_value:
-                    total_cells_value = info.n
-                    has_total_cells = True
-        grid_total_estimate: int = total_cells_value if has_total_cells else 0
-
         distribution: ValueDistribution = ValueDistribution(
             mean=known_value,
             p10=known_value,
@@ -176,7 +165,6 @@ class PlaceholderEstimationModel(EstimationModel):
 
         output: EstimationModelOutput = EstimationModelOutput(
             price_estimate=price_estimate,
-            grid_total_estimate=grid_total_estimate,
             distribution=distribution,
             point_method=point_method,
             config_name=config.name,
@@ -193,17 +181,15 @@ class PlaceholderEstimationModel(EstimationModel):
                 data={
                     "config": config.name,
                     "price_estimate": str(output.price_estimate),
-                    "grid_total_estimate": str(output.grid_total_estimate),
                     "known_value": str(output.known_value),
                     "reliability": output.reliability.value,
                     "elapsed_ms": f"{elapsed_ms:.2f}",
                 },
             )
         self._logger.debug(
-            "forward done config=%s price=%d grid_total=%s elapsed_ms=%.2f",
+            "forward done config=%s price=%d elapsed_ms=%.2f",
             config.name,
             output.price_estimate,
-            str(output.grid_total_estimate),
             elapsed_ms,
         )
         return output

@@ -65,7 +65,8 @@ src/nte_auction/perception/
 - `InfoObservation` 需要按 `contracts.py` 子类输出（`TotalCells`、`TierCells`、
   `TotalCount`、`TierCount`、`TierSetCount`、`TierSum`、`TierAvg`、`CellsAvg`），
   新道具/新情报通过新增子类扩展；`is_public` 表示公开性。
-- 游戏「当前估价」读数填入 `EstimationModelInput.system_estimate`；未提供用 `-1`。
+- 游戏「当前估价」读数填入 `EstimationModelInput.system_estimate`；未提供用 `0`
+  （`UNKNOWN_SYSTEM_ESTIMATE`）。
 
 ## 4. 关键历史实现经验（重建时参考）
 

@@ -1,7 +1,9 @@
 # 对局数据持久化（SQLite，规划中）
 
-> 状态：**仅方案文档，尚未实现 SQLite 存储代码**。后续属于整个架构的数据持久化模块，
-> 建议实现目录为 `src/nte_auction/storage/`。
+> 状态：**SQLite 历史库仅方案文档，尚未实现存储代码**（P5）；实现目录为
+> `src/nte_auction/storage/`。P2 已实现的运行期安全动作账本是独立的小账本
+> （`automation/action_ledger.py`，JSON 文件，不属于对局历史库），见
+> [automation/README.md](../automation/README.md)。
 
 ## 1. 定位与选型
 

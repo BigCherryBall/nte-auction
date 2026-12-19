@@ -83,14 +83,16 @@ B_N  = Σ S(c)
 ### 步骤 4：总格数 `D` 与隐藏格数 `C_N`
 
 - 有 `TotalCells` 情报时直接 `D = 公布值`（公布值小于已观测格数时记录矛盾，C_N 截 0）。
-- 否则按算法估计（上限 250，默认范围/先验 60~140、中位 110）：
-  - 轮廓位置下界：对轮廓已知的 GridItem 取 `row*10 + col + shape.cells` 的最大值
-    （1×1 出现在 (r,c) 时即严格下界 `r*10+c+1`）；
-  - `B_N + special_cells + inferred_cells` 作为已观测格数下界；
-  - 回合观测权重（round 1..6 默认 `0.30, 0.45, 0.60, 0.75, 0.90, 0.90`；R6 沿用
-    R5）在“中位先验”与“当前位置下界”之间插值；空网格无观测时取先验中位 110；
-  - 有 `TotalCount` 时用 `总件数 × 平均每件格数`（先验与已观测平均格数按回合权重混合）
-    辅助估计，并校验总件数不小于已观测对象数。
+- 没有精确情报时，调用公共纯函数
+  `nte_auction.models.total_cells.estimate_total_cells(select_last_grid_item(grid) 或 None)`：
+  `None → 125`；中心行取 0 起始格坐标（已知轮廓 `pos.row + shape.rows / 2`，
+  只有展示格 `display.row + 0.5`）；`floor(10 × 中心行)` 截到 1~250。
+  这是近似值，不是精确公开情报。
+- 内部还保留数据一致性下界：`已观测格数 = B_N + special_cells + inferred_cells`，
+  `D = max(末件估算值, ceil(已观测格数))`，最后限制在 1~250；已观测格数超过 250
+  记矛盾。末件估算低于已观测下界时记备注并按已观测下界处理。
+- 旧的回合观测权重插值、TotalCount 推算 D、轮廓位置下界等确定性算法已移除；
+  `TotalCount` 仍作为输入情报保留，但不再参与 D 估算。
 - `C_N = max(0, D - B_N - special_cells - inferred_cells)`；
   特殊部分和推断预留格数不参与普通单格均价二次外推。
 
@@ -110,7 +112,8 @@ B_N = 0:  F1 = special_value + prior_per_cell_density * C_N   # 先验每格均�
 
 - **`system_estimate` 下界保护**：`F2 = max(F1 + 推断特殊价值 + 隐藏修正, L)`；
   下界生效时输出分布也退化固定到 `L`。
-- **`TotalCount`**：用于步骤 4 辅助 D 估计与基本矛盾校验。
+- **`TotalCount`**：只保留基本矛盾校验（总件数小于已观测对象数时记
+  `CONTRADICTORY`），不再参与 D 估算。
 - **特殊情报组**：`CellsAvg(n)` 命中的轮廓组已按均价剥离；其隐藏层另按 n 格层修正（见下）。
 - **品质总价/均价**：
   - `TierSum(q)`：隐藏 q 价值 `= max(0, 总额 - 已观测 q 价值)`；
@@ -136,14 +139,15 @@ B_N = 0:  F1 = special_value + prior_per_cell_density * C_N   # 先验每格均�
 - 确定性蒙特卡洛近似生成 `ValueDistribution`（默认 2000 样本）：
   - 随机种子由整个输入派生（sha256，固定算法标识，**不包含配置名**）；
   - 每个普通 GridItem 按权重抽取候选，得到该样本的观测价值/格数；
-  - `D` 已公布则固定；未公布时在估计值附近按高斯扰动抽样（默认标准差 15，
-    受下界/250 限制）；
+  - `D` 已公布则固定；未公布时围绕新的末件点估计按高斯扰动抽样（仍保留
+    `d_total_cells_std`，默认标准差 15，受已观测下界/250 限制）；
   - 隐藏部分按调整后的隐藏密度 × 样本隐藏格数抽样，并乘相对不确定性噪声
     （默认相对标准差 0.35，下限保护）；
   - 样本均值对齐到确定性 F2 估计（含 `system_estimate` 下界）。
 - `known_value` = 输入中已揭盲身份（`item_id` 已知）藏品的有效价值之和（含 buff 倍率）；
   `unknown_expected_value = max(0, distribution.mean - known_value)`。
-- `grid_total_estimate` = D（公布值或模型估计值）。
+- 对外不再由估价模型输出必填的 `grid_total_estimate`；总格数由框架的
+  `estimate_total_cells` / 精确 `TotalCells` 统一提供。模型内部仍用 D 做隐藏格外推。
 - `price_estimate` 按配置报告统计量（`standard`=均值、`conservative`=P25、
   `aggressive`=P75），按配置 bounds 与全局硬边界截断；配置切换不改变 `distribution`。
 - 真实模型正常返回 `Reliability.OK`，硬矛盾返回 `CONTRADICTORY`，不返回
@@ -173,10 +177,8 @@ B_N = 0:  F1 = special_value + prior_per_cell_density * C_N   # 先验每格均�
 | `special_per_cell_threshold` | 300,000（严格大于） |
 | `explicit_special_item_ids` | `{1, 138}` |
 | `inference_rules` | `CellsAvg(9) > 260,423 ⇒ item_id=3 夜光杯` |
-| `prior_total_cells` / 范围 | 110 / [60, 140] |
-| `round_observation_weights` | `(0.30, 0.45, 0.60, 0.75, 0.90, 0.90)`（R6 沿用 R5） |
 | `mc_samples` | 2000 |
-| `d_total_cells_std` | 15.0 |
+| `d_total_cells_std` | 15.0（保留：围绕新 D 点估计做 MC 不确定性采样） |
 | `hidden_relative_std` | 0.35 |
 
 ## 5. 文件与测试
@@ -184,7 +186,7 @@ B_N = 0:  F1 = special_value + prior_per_cell_density * C_N   # 先验每格均�
 | 文件 | 职责 |
 |---|---|
 | `weights.py` | 独立只读权重表 `WeightTable`（缺失默认 1、正数校验） |
-| `parameters.py` | 特殊阈值/显式清单/推断规则/D 先验/MC 参数 dataclass |
+| `parameters.py` | 特殊阈值/显式清单/推断规则/MC 参数 dataclass |
 | `infos.py` | 步骤 1：整理多态 `InfoObservation`，记录重复冲突 |
 | `special.py` | 步骤 2：特殊藏品/轮廓组剥离与情报推断特殊藏品 |
 | `normal.py` | 步骤 3：普通候选 `filter_collection` 加权，汇总 `A_N`/`B_N` |
@@ -196,15 +198,15 @@ B_N = 0:  F1 = special_value + prior_per_cell_density * C_N   # 先验每格均�
 
 测试：`tests/test_single_cell_average.py`，覆盖权重/默认值、`filter_collection`
 各字段筛选、特殊剥离顺序与 9 格组、A_N/B_N/D/C_N/F1/F2 手工算例、
-GOLD_DOUBLE、B_N=0/B_N>D、`system_estimate` 下界、各 Tier*/CellsAvg 修正、
-输出截断、配置同分布、确定性复现与 DebugTrace。
+末件估算与已观测下界、GOLD_DOUBLE、B_N=0/B_N>D、`system_estimate` 下界、
+各 Tier*/CellsAvg 修正、输出截断、配置同分布、确定性复现与 DebugTrace。
 
 ## 6. 已知近似与后续
 
 - 不建模轮廓/展示格几何约束（`display` 位置等保留为后续增强）；不追求所有角色适配。
 - 随机揭示的重复抽样噪声、视野运气误差接受为基线模型固有误差。
 - 真实数据积累（≥50 局，见 [`../../../storage/README.md`](../../../storage/README.md)）
-  后校准权重、D 先验/先验密度，并回测 F1/F2 误差与分位覆盖；之后再进入长期
+  后校准权重、隐藏密度与 `d_total_cells_std`，并回测总格数近似/F1/F2 误差与分位覆盖；之后再进入长期
   「结构化贝叶斯拆分 + 条件推断」模型。
 
 ## 7. 参考图鉴/规则事实

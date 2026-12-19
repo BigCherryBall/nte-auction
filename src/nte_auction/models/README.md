@@ -137,7 +137,8 @@ class GridItem:
 - **稳定编号规则**：`item_id`（JSON 字段名 `id`）由项目分配、跨版本不变；
   新增藏品只能追加新编号，不得复用/重排旧编号；当前 227 件编号 1..227
   按 `藏品大全.txt` 顺序生成。
-- 当前统计：227 件、20 种形状、214 个唯一价值、10 组重复价值
+- 当前统计：227 件、20 种有藏品的形状、214 个唯一价值、10 组重复价值；
+  完整轮廓全集 `ALL_GRID_SHAPES` 为 1..5 × 1..5 的 25 种（其余 5 种暂无藏品）。
   （例如 29977 对应 2 件藏品；重复价值均为低价值藏品）。
 - `JsonCatalog` 只保存不可变 `CatalogItem` 对象池：每件藏品加载时创建唯一对象；
   所有筛选返回池中同一对象引用。默认加载 `JsonCatalog.load_default()`；
@@ -186,24 +187,27 @@ class GridItem:
   也不是某个 `GridItem` 的字段）；框架只负责记录，具体含义（如「加倍！！！」=
   金色价值 ×2）由模型内部处理。
 - `system_estimate: int`：游戏右上角「当前估价」读数；未提供用
-  `UNKNOWN_SYSTEM_ESTIMATE = -1`。只用于校验/下界，不重复计证据。
+  `UNKNOWN_SYSTEM_ESTIMATE = 0`。0 按“未提供/不可用”处理，不参与下界计算；
+  只用于校验/下界，不重复计证据。
 
 ### 3.3 输入 `EstimationModelInput`
 
 ```python
 EstimationModelInput(
-    grid: list[GridItem],              # 当前完整网格观测（累计快照）
+    grid: list[GridItem],              # 当前完整网格观测（累计快照，按位置排序）
     round: int,                          # 当前回合序号，范围 [1, 6]；R6 沿用 R5 处理
     infos: list[InfoObservation] = [],   # 数值/计数/情报观测
     buff: FieldBuff = FieldBuff.STANDARD, # 场地 Buff（整场游戏级）
-    system_estimate: int = UNKNOWN_SYSTEM_ESTIMATE,  # 可选；-1 表示未提供
+    system_estimate: int = UNKNOWN_SYSTEM_ESTIMATE,  # 可选；0 表示未提供
 )
 ```
 
 - **快照语义**：`forward` 每次接收截至当前回合的完整累计信息，不是只传本轮增量。
-- `round` 用于总格数先验等（例如回合越早，已观测比例通常越低）。
+- `round` 是当前回合序号，供模型做回合相关处理；统一的总格数近似不再使用回合权重。
+- `grid` 的位置锚点：轮廓已知用 `pos`，否则用 `display`。总格数接口用公共
+  `select_last_grid_item(grid)` 按锚点取位置末件，不依赖列表顺序；这不等同于真实生成顺序。
 - **R6**：全局回合范围统一为 `[1, 6]`（`MIN_ROUND`/`MAX_ROUND`）；单格均价模型的回合
-  观测权重为 `(0.30, 0.45, 0.60, 0.75, 0.90, 0.90)`，R6 沿用 R5。
+  专用权重逻辑已随旧总格数估计移除。
 - **不包含** `reveal_events`/来源事件流；状态级观测模型仅使用最终累计状态。
 
 ### 3.4 输出 `EstimationModelOutput`
@@ -211,7 +215,6 @@ EstimationModelInput(
 ```python
 EstimationModelOutput(
     price_estimate: int,            # 当前档位点估计；硬截断 [MIN_PRICE_ESTIMATE, MAX_PRICE_ESTIMATE]
-    grid_total_estimate: int,       # 已公布总格数则用公布值；否则模型推算值
     distribution: ValueDistribution,# mean/p10/p25/p50/p75/p90（非负整数、分位数单调）
     point_method: str,              # 如 "mean" / "quantile(0.25)"
     config_name: str,               # 当前配置名
@@ -226,6 +229,21 @@ EstimationModelOutput(
   不改 `distribution`。分布摘要保留原始后验信息，`price_estimate` 才做硬截断。
 - `Reliability.NOT_IMPLEMENTED` 只用于占位模型，真实模型不得返回它；
   正常模型用 `OK`，硬矛盾用 `CONTRADICTORY`（不因估计值/预置权重降级）。
+
+### 3.5 总格数统一估算
+
+- 模块：`nte_auction.models.total_cells`：
+  `select_last_grid_item(grid: Sequence[GridItem]) -> GridItem | None` 按位置锚点取末件；
+  `estimate_total_cells(last_item: GridItem | None) -> int` 估算总格数。
+- 输入为位置末件；`None` 返回经验值 125。
+- 中心行按 0 起始的单元格坐标：轮廓已知 `pos.row + shape.rows / 2`，否则
+  `display.row + 0.5`；返回 `floor(10 × 中心行)` 并限制在 `[1, 250]`。
+- 这是近似值，不是精确公开情报。有 `TotalCells` 情报时一律优先取精确值。
+- 框架在条件判断、退出判断和 `BiddingModelInput.grid_total_estimate` 等位置使用
+  该结果；`EstimationModelOutput` 不再承担必填的总格数字段。模型内部需要时可调用
+  该公共接口，也可自行实现。
+- 单格均价模型的内部 D 同样使用该点估计，并保留 `d_total_cells_std` 的不确定性
+  采样（围绕新 D，精确公布时固定），D 不小于已观测格数。
 
 ## 4. 权重、模型接口与配置
 
@@ -283,8 +301,7 @@ class SimpleLinearBiddingModel(BiddingModel):
 
 占位实现 `PlaceholderEstimationModel`：汇总已知身份藏品价值（金色 buff 由模型读取
 `buff` 后处理）；`distribution` 为已知价值退化分布，`unknown_expected_value=0`；
-有 `TotalCells` 时 `grid_total_estimate` 采用公布值否则 0；`reliability=NOT_IMPLEMENTED`；
-只用于打通框架/配置/日志/调试链路，不是真实估值结果。
+`reliability=NOT_IMPLEMENTED`；只用于打通框架/配置/日志/调试链路，不是真实估值结果。
 
 ### 4.3 配置规范
 

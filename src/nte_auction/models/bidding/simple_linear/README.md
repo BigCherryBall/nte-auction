@@ -39,11 +39,11 @@ output = model.forward(bidding_input)
 
 ## 2. 模型专属设置 `SimpleLinearSettings`
 
-`settings.py` 的冻结 dataclass；`budget_rule` 使用共享 [`BudgetRule`](../README.md)：
+`settings.py` 的冻结 dataclass。预算不在模型设置里，而是随
+[`BiddingModelInput`](../README.md) 的 `budget_rule` 传入：
 
 | 字段 | 默认值 | 用途 |
 |---|---|---|
-| `budget_rule` | `BudgetRule()`（全 0） | 共享通用预算规则：`budget_ratio` / `budget_offset` / `special_item_budget_adjustments`；预算上限 = 修正后仓库价 |
 | `exit_small_grid_max` | `100` | 退出条件 A：`0 < grid_total_estimate < 该值` |
 | `exit_low_mean_max` | `800_000` | 退出条件 A：`mean < 该值` |
 | `exit_street_premium` | `500_000` | 退出条件 A：`street >= mean + 该值` |
@@ -56,7 +56,7 @@ output = model.forward(bidding_input)
 | `high_extra_raise_ratio` | `0.12` | 高场景在中场景之上至少再抬高的比例 |
 | `trend_weight` | `1.0` | 最近相邻回合正差值的外推权重 |
 
-约束：`budget_rule` 必须是 `BudgetRule`；退出阈值为非负整数；`exit_unknown_ratio ∈ [0,1]`；
+约束：退出阈值为非负整数；`exit_unknown_ratio ∈ [0,1]`；
 `dark_bid_percentages` 长度 6、每项 `1..100`；`opening_h_probabilities` /
 `opponent_scenario_probabilities` 每项 `∈ (0,1]` 且和为 1；`opening_h_ratios` 非负且
 非递减；`first_raise_ratio` / `high_extra_raise_ratio` / `trend_weight` 非负。
@@ -67,7 +67,7 @@ output = model.forward(bidding_input)
 ```text
 BiddingModelInput
   → build_context：round / factor / buff / 历史解析（Pm、street_price、本人上回合出价）
-  → ValueView + compute_budget：价值视图与修正后仓库价 / bid_cap（用 settings.budget_rule）
+  → ValueView + compute_budget：价值视图与修正后仓库价 / bid_cap（用输入里的 budget_rule）
   → 若 buff == DARK：固定比例出价 → BiddingModelOutput(ESTIMATE_RATIO)
   → OpponentForecaster：H 的离散场景 [(h_i, p_i)]
   → build_candidates：拿下阈值 / bid_cap / 观望 / 黏人
@@ -100,7 +100,7 @@ adjusted_warehouse_value = max(1, floor(mean + mean × budget_ratio
 bid_cap = adjusted_warehouse_value
 ```
 
-其中 `special_adjust` 是 `settings.budget_rule.special_item_budget_adjustments` 按
+其中 `special_adjust` 是 `BiddingModelInput.budget_rule.special_item_budget_adjustments` 按
 `high_value_item_ids` 的逐项累加（重复出现重复计算）。期望利润按修正后仓库价计算：
 `(adjusted_warehouse_value − b) × win_probability(b)`。
 
@@ -192,9 +192,9 @@ R1 无历史为 `False`。`street_price = previous_other_max_bid`：
 ```
 
 满足 A 或 B → `suggest_exit = True`，否则 `False`；阈值均来自 `SimpleLinearSettings`
-（默认 100 格 / 80w / 50w / 10%）。`suggest_exit` 只是给人类/UI 的建议，不强制退出；
-`bid_decision` 仍按正常策略给出。`reliability` 只在日志/trace 中记录，第一版不改变
-退出主逻辑。
+（默认 100 格 / 80w / 50w / 10%）。`suggest_exit` 不改变 `bid_decision`，模型自己
+不执行退出；编排层在 `MODEL_SUGGESTION` 模式下信任它，为真时不出价并执行退出。
+`reliability` 只在日志/trace 中记录，第一版不改变退出主逻辑。
 
 ### 3.8 异常兜底与日志/trace（`model.py`）
 
