@@ -1,4 +1,29 @@
-"""出价模型占位包（后续设计，不在估价模型阶段实现）。
+"""出价模型公共层：所有出价模型共用的契约、抽象基类、预算与价值视图工具。
 
-边界：只消费估价模型输出与对手/规则信息，不依赖估值模型内部实现。
+具体出价模型位于各自的子包，例如 ``nte_auction.models.bidding.simple_linear``。
 """
+
+from .base import BiddingModel
+from .budget import BudgetRule, BudgetView, compute_budget, compute_special_adjust
+from .contracts import (
+    AssistantRole,
+    BiddingIntent,
+    BiddingModelInput,
+    BiddingModelOutput,
+    Player,
+)
+from .value_view import ValueView
+
+__all__: list[str] = [
+    "AssistantRole",
+    "BiddingIntent",
+    "BiddingModel",
+    "BiddingModelInput",
+    "BiddingModelOutput",
+    "BudgetRule",
+    "BudgetView",
+    "Player",
+    "ValueView",
+    "compute_budget",
+    "compute_special_adjust",
+]

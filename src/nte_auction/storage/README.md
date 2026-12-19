@@ -42,7 +42,7 @@ games
 players                    # 有序：行顺序即玩家顺序，第一个是第一楼/1 号位；不存 seat 列
   game_id, player_index, character, nickname, is_self, ...
 
-player_rounds              # 给后续出价模型预留：按回合存出价/道具
+player_rounds              # 给出价模型校准/回测：按回合存出价/名次/道具
   game_id, player_index, round, bid, instrument/道具...
 
 game_rounds                # 每回合快照头

@@ -1,12 +1,14 @@
-# 模型架构与估计模型框架
+# 模型架构、共享契约与估价模型框架
 
-本目录是模型公共层与估价模型的代码位置，本文沉淀**框架/命名/类型/对象池/契约/
-配置/权重边界/后续模型方向**等关键约定。
+本目录是模型公共层、估价模型与出价模型的代码位置，本文沉淀**框架/命名/类型/
+对象池/共享契约/配置/权重边界/后续模型方向**等关键约定；出价模型细节见其模块文档。
 
 相关文档：
 
 - 公共基础设施（资源/日志/调试）：[`../common/README.md`](../common/README.md)
 - 单格均价基线模型：[`valuation/single_cell_average/README.md`](valuation/single_cell_average/README.md)
+- 出价模型公共规范：[`bidding/README.md`](bidding/README.md)
+- 第一版出价模型 `simple_linear`：[`bidding/simple_linear/README.md`](bidding/simple_linear/README.md)
 - 对局数据持久化（SQLite 设计，尚未实现）：[`../storage/README.md`](../storage/README.md)
 - 规则与代码规范：[`docs/游戏规则.md`](../../../docs/游戏规则.md)、[`docs/代码规范.md`](../../../docs/代码规范.md)
 
@@ -15,24 +17,29 @@
 - **框架只收集观测，模型负责解释**：网格输入为截至当前回合的完整累计快照
   `list[GridItem]` + `infos` + `round` + `buff` + 可选 `system_estimate`；
   不记录 `reveal_events`/来源事件流。
-- **估价模型与出价模型分离**：估价模型只依赖自己的信息；出价模型后续独立设计，
-  只消费估价输出，不反向依赖估价模型内部状态。
+- **估价模型与出价模型分离**：估价模型只依赖自己的信息；出价模型只消费估价输出
+  （`ValueDistribution` 与透传字段）与公开历史，不反向依赖估价模型内部状态。
 - **纯函数/无在线训练**：`forward` 不修改隐藏对局状态，同一完整输入应得到相同输出；
   参数在局外离线校准，不在单局内更新。
 - **模块边界与依赖方向**：
   - `common`：包内资源定位、日志、调试轨迹；不依赖任何业务模型；
-  - `models/`：`base.py`（BaseModel）、`geometry.py`（GridPos/GridShape/网格常量）、
+  - `models/`：`base.py`（ForwardModel/BaseModel）、`contracts.py`（共享 FieldBuff/
+    回合范围/回合系数）、`geometry.py`（GridPos/GridShape/网格常量）、
     `catalog.py`（共用图鉴：枚举/CatalogItem/CatalogView/JsonCatalog）；
   - `models/valuation/`：`contracts.py`（GridItem/InfoObservation/输入输出/枚举）、
     `config.py`、`model.py`（EstimationModel/PlaceholderEstimationModel）、
     `single_cell_average/`（单格均价基线模型）；
-  - `models/bidding/`：出价模型占位（后续设计）；
+  - `models/bidding/`：出价模型公共层（共享契约、`BiddingModel` 抽象基类、通用
+    `BudgetRule`/`ValueView`）；`bidding/simple_linear/`：第一版 `simple_linear`
+    出价模型（设置、对手 H 场景、候选/选择、退出建议、异常兜底；只实现 `forward`）；
   - `perception/`（眼睛）、`agent/`（手）、`ui/`、`adapter/`（感知/记录 ↔ 模型输入）
     只通过 `models` 的公开契约交互；`storage/` 独立负责对局数据持久化；
   - `models` 只依赖标准库与 `common`；旧 `auction/`、旧感知/应用代码已清理，
     仅在 git 历史中保留。
-- **当前边界**：估价模型只适配 `FieldBuff.GOLD_DOUBLE`（金色 ×2）；不接收场地/货箱输入，
-  `buff` 是整场游戏级观测，框架只收集、模型解释；其他角色/场地能力不做专门适配。
+- **当前边界**：估价模型只适配 `FieldBuff.GOLD_DOUBLE`（金色 ×2）；当前
+  `simple_linear` 出价模型只区分 `DARK` 与正常局（其余 buff 走同一正常局逻辑，
+  预算修正可调）；不接收场地/货箱输入，`buff` 是整场游戏级观测，框架只收集、
+  模型解释；其他角色/场地能力不做专门适配。
 - **避免过度设计**：候选筛选不做复杂冲突校验；不因“D 是估计值/权重是预置的”额外降级；
   预置权重是正式默认输入。
 
@@ -173,9 +180,11 @@ class GridItem:
 ### 3.2 场地 Buff 与系统估价
 
 - `FieldBuff`：`标准对局 / 天黑了 / 一首情报 / 加倍！ / 加倍！！！ / 闪耀之心 / 福利多多`。
-  场地 buff 是整场游戏级观测，放在 `EstimationModelInput.buff`（不另设
-  `ValueContext`/`gold_doubled`，也不是某个 `GridItem` 的字段）；框架只负责记录，
-  具体含义（如「加倍！！！」= 金色价值 ×2）由模型内部处理。
+  定义已下沉到共享契约 `nte_auction.models.contracts`（与 `MIN_ROUND=1`、
+  `MAX_ROUND=6`、`ROUND_FACTORS` 同处），估价契约继续导出同名对象以保持兼容。
+  场地 buff 是整场游戏级观测，放在模型输入顶层（不另设 `ValueContext`/`gold_doubled`，
+  也不是某个 `GridItem` 的字段）；框架只负责记录，具体含义（如「加倍！！！」=
+  金色价值 ×2）由模型内部处理。
 - `system_estimate: int`：游戏右上角「当前估价」读数；未提供用
   `UNKNOWN_SYSTEM_ESTIMATE = -1`。只用于校验/下界，不重复计证据。
 
@@ -184,7 +193,7 @@ class GridItem:
 ```python
 EstimationModelInput(
     grid: list[GridItem],              # 当前完整网格观测（累计快照）
-    round: int,                          # 当前回合序号，范围 [1, 5]
+    round: int,                          # 当前回合序号，范围 [1, 6]；R6 沿用 R5 处理
     infos: list[InfoObservation] = [],   # 数值/计数/情报观测
     buff: FieldBuff = FieldBuff.STANDARD, # 场地 Buff（整场游戏级）
     system_estimate: int = UNKNOWN_SYSTEM_ESTIMATE,  # 可选；-1 表示未提供
@@ -193,6 +202,8 @@ EstimationModelInput(
 
 - **快照语义**：`forward` 每次接收截至当前回合的完整累计信息，不是只传本轮增量。
 - `round` 用于总格数先验等（例如回合越早，已观测比例通常越低）。
+- **R6**：全局回合范围统一为 `[1, 6]`（`MIN_ROUND`/`MAX_ROUND`）；单格均价模型的回合
+  观测权重为 `(0.30, 0.45, 0.60, 0.75, 0.90, 0.90)`，R6 沿用 R5。
 - **不包含** `reveal_events`/来源事件流；状态级观测模型仅使用最终累计状态。
 
 ### 3.4 输出 `EstimationModelOutput`
@@ -230,21 +241,32 @@ EstimationModelOutput(
 
 ### 4.2 模型接口
 
-模块：`nte_auction.models.base.BaseModel`、`nte_auction.models.valuation.model.EstimationModel`。
+模块：`nte_auction.models.base.ForwardModel` / `BaseModel`、
+`nte_auction.models.valuation.model.EstimationModel`、
+`nte_auction.models.bidding.base.BiddingModel`、
+`nte_auction.models.bidding.simple_linear.model.SimpleLinearBiddingModel`。
 
 ```python
-class BaseModel(ABC, Generic[ModelInputT, ModelOutputT]):
+class ForwardModel(ABC, Generic[ModelInputT, ModelOutputT]):
     def forward(self, model_input: ModelInputT) -> ModelOutputT: ...
+
+class BaseModel(ForwardModel[ModelInputT, ModelOutputT], ABC):
     def config_apply(self, config_name: str) -> None: ...
     def config_list(self) -> list[str]: ...
 
 class EstimationModel(BaseModel[EstimationModelInput, EstimationModelOutput], ABC):
     ...
+
+class BiddingModel(ForwardModel[BiddingModelInput, BiddingModelOutput], ABC):
+    ...
+
+class SimpleLinearBiddingModel(BiddingModel):
+    def forward(self, model_input: BiddingModelInput) -> BiddingModelOutput: ...
 ```
 
 框架约定：
 
-- **无参构造可用**：具体实现默认加载共用图鉴/权重与默认配置；为测试/打包允许可选注入
+- **无参构造可用**：估价模型默认加载共用图鉴/权重与默认配置；为测试/打包允许可选注入
   `catalog` / `weights` / `config_dir` / `config_name` / `parameters`。
 - **公平/纯函数**：`forward` 不修改隐藏对局状态；同一完整输入产生相同输出；
   模型持有只读图鉴/配置/权重。
@@ -253,8 +275,11 @@ class EstimationModel(BaseModel[EstimationModelInput, EstimationModelOutput], AB
 - **`config_list()`**：返回排序后的预制配置名；配置目录不可读/默认配置缺失导致没有
   可用配置时返回 `[]`，此时 `forward` 抛 `ConfigError`。
 - **线程安全**：配置切换与 `forward` 读取由锁保护，配置快照不可变。
-- **可扩展**：后续出价模型实现 `BaseModel[BiddingInput, BiddingOutput]` 即可，
-  不反向依赖估价模型内部。
+- **出价模型只实现 `forward`**：公共抽象基类 `BiddingModel` 继承 `ForwardModel`，
+  不提供 `config_apply` / `config_list`；共享契约、通用预算与价值视图见
+  [`bidding/README.md`](bidding/README.md)。具体模型在 `bidding/<model_name>/`，
+  当前 `simple_linear` 通过只读 `SimpleLinearSettings` 注入参数，详见
+  [`bidding/simple_linear/README.md`](bidding/simple_linear/README.md)。
 
 占位实现 `PlaceholderEstimationModel`：汇总已知身份藏品价值（金色 buff 由模型读取
 `buff` 后处理）；`distribution` 为已知价值退化分布，`unknown_expected_value=0`；
@@ -291,7 +316,10 @@ class EstimationModel(BaseModel[EstimationModelInput, EstimationModelOutput], AB
 公共日志与 `DebugTrace`（ContextVar 传递、JSONL 落盘）能力见
 [`../common/README.md`](../common/README.md)。模型约定：
 `valuation.forward.start/finish`、`model.config.apply` 以及具体模型的步骤类别
-（如单格均价 `valuation.sca.*`）；关键异常/矛盾使用 `WARNING/ERROR` 级别。
+（如单格均价 `valuation.sca.*`）；出价模型使用 `bidding.forward.start/finish`、
+`bidding.context`、`bidding.budget`、`bidding.opponent`、`bidding.candidates`、
+`bidding.select`、`bidding.exit`、`bidding.fallback`；关键异常/矛盾使用
+`WARNING/ERROR` 级别。
 
 ## 5. 后续结构化贝叶斯模型方向与抽样似然（待数据）
 
@@ -330,7 +358,11 @@ class EstimationModel(BaseModel[EstimationModelInput, EstimationModelOutput], AB
   占位模型/测试/文档同步。
 - **Phase B（单格均价模型，已完成）**：见
   [`valuation/single_cell_average/README.md`](valuation/single_cell_average/README.md)。
+- **第一版出价模型 `simple_linear`（已完成）**：预算/对手 H 三档场景/候选与
+  期望利润选择/黏人/装糖/观望/天黑了固定比例/退出建议/异常兜底，见
+  [`bidding/simple_linear/README.md`](bidding/simple_linear/README.md)；公共层见
+  [`bidding/README.md`](bidding/README.md)；对手先验为默认参数，待数据校准。
 - **Phase C（SQLite 对局数据库与真实数据校准，规划中）**：设计见
   [`../storage/README.md`](../storage/README.md)，**尚未实现 SQLite**。
-- **后续**：`models/bidding`（出价模型）、`perception`（眼睛）、`agent`（手）、`ui`
-  等模块按新契约后续重建。
+- **后续**：出价模型对手先验/阈值校准与回测；`perception`（眼睛）、`agent`（手）、
+  `ui` 等模块按新契约后续重建。

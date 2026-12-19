@@ -381,6 +381,8 @@ class ModelFrameworkTest(unittest.TestCase):
             payload = json.loads(lines[0])
             self.assertEqual(payload["message"], "json line")
             self.assertEqual(payload["level"], "INFO")
+            # 关闭仍指向临时目录的文件 handler，避免 Windows 上退出临时目录时文件被占用。
+            configure_logging(level="INFO")
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ from nte_auction.models.catalog import (
     ItemType,
     Quality,
 )
+from nte_auction.models.contracts import MAX_ROUND, MIN_ROUND, FieldBuff
 from nte_auction.models.geometry import (
     GRID_COLS,
     GRID_ROWS,
@@ -31,8 +32,6 @@ from nte_auction.models.geometry import (
 MIN_PRICE_ESTIMATE: int = 1314
 MAX_PRICE_ESTIMATE: int = 50_000_000
 MAX_WAREHOUSE_CELLS: int = GRID_ROWS * GRID_COLS
-MIN_ROUND: int = 1
-MAX_ROUND: int = 5
 
 # 缺省/未知值常量
 UNKNOWN_SYSTEM_ESTIMATE: int = -1
@@ -45,18 +44,6 @@ class Reliability(Enum):
     DEGRADED = "degraded"
     CONTRADICTORY = "contradictory"
     NOT_IMPLEMENTED = "not_implemented"
-
-
-class FieldBuff(Enum):
-    """场地 Buff 枚举（游戏内场地条件）。"""
-
-    STANDARD = "标准对局"
-    DARK = "天黑了"
-    ONE_INTEL = "一首情报"
-    PURPLE_DOUBLE = "加倍！"
-    GOLD_DOUBLE = "加倍！！！"
-    SHINING_HEART = "闪耀之心"
-    WELFARE = "福利多多"
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,7 +218,7 @@ def _ensure_known_quality(quality: Quality) -> None:
 class EstimationModelInput:
     """估计模型的完整输入快照（每次 forward 传入截至当前的全部信息）。
 
-    ``round`` 为当前回合序号，范围 ``[1, 5]``。
+    ``round`` 为当前回合序号，范围 ``[1, 6]``（R6 沿用第五回合的处理）。
     ``buff`` 是整场游戏的场地条件（不是单个藏品的属性），框架只收集该信息，
     具体如何影响价值由模型内部解释。
     ``system_estimate`` 为游戏右上角「当前估价」读数；未提供用

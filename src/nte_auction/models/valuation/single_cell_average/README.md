@@ -87,8 +87,8 @@ B_N  = Σ S(c)
   - 轮廓位置下界：对轮廓已知的 GridItem 取 `row*10 + col + shape.cells` 的最大值
     （1×1 出现在 (r,c) 时即严格下界 `r*10+c+1`）；
   - `B_N + special_cells + inferred_cells` 作为已观测格数下界；
-  - 回合观测权重（round 1..5 默认 `0.30, 0.45, 0.60, 0.75, 0.90`）在“中位先验”与
-    “当前位置下界”之间插值；空网格无观测时取先验中位 110；
+  - 回合观测权重（round 1..6 默认 `0.30, 0.45, 0.60, 0.75, 0.90, 0.90`；R6 沿用
+    R5）在“中位先验”与“当前位置下界”之间插值；空网格无观测时取先验中位 110；
   - 有 `TotalCount` 时用 `总件数 × 平均每件格数`（先验与已观测平均格数按回合权重混合）
     辅助估计，并校验总件数不小于已观测对象数。
 - `C_N = max(0, D - B_N - special_cells - inferred_cells)`；
@@ -174,7 +174,7 @@ B_N = 0:  F1 = special_value + prior_per_cell_density * C_N   # 先验每格均�
 | `explicit_special_item_ids` | `{1, 138}` |
 | `inference_rules` | `CellsAvg(9) > 260,423 ⇒ item_id=3 夜光杯` |
 | `prior_total_cells` / 范围 | 110 / [60, 140] |
-| `round_observation_weights` | `(0.30, 0.45, 0.60, 0.75, 0.90)` |
+| `round_observation_weights` | `(0.30, 0.45, 0.60, 0.75, 0.90, 0.90)`（R6 沿用 R5） |
 | `mc_samples` | 2000 |
 | `d_total_cells_std` | 15.0 |
 | `hidden_relative_std` | 0.35 |
