@@ -14,7 +14,7 @@ from nte_auction.models.bidding import (
     BudgetRule,
     Player,
 )
-from nte_auction.models.contracts import ROUND_FACTORS
+from nte_auction.models.contracts import ROUND_FACTORS, FieldBuff
 from nte_auction.models.total_cells import estimate_total_cells, select_last_grid_item
 from nte_auction.models.valuation.contracts import (
     UNKNOWN_ITEM_ID,
@@ -73,12 +73,18 @@ def build_bidding_input(
     valuation_output: EstimationModelOutput,
     budget_rule: BudgetRule,
     players: Sequence[Player],
+    *,
+    own_bidding_history: Sequence[int] | None = None,
 ) -> BiddingModelInput:
     """用同回合快照、估价输出与有效退出状态构造 ``BiddingModelInput``。
 
     ``budget_rule`` 来自 UI 公共预算；``high_value_item_ids`` 只来自已确认
     身份（``item_id`` 已知）的观测，重复出现按次数保留，不根据轮廓/品质
     猜测身份。
+
+    ``own_bidding_history`` 只在“天黑了”且已有完成回合时由调用方提供**本人
+    实际出价金额**；此时 ``Player.bidding_history`` 是天黑了的名次，绝不能再
+    当作金额塞进模型。没有真实本人金额来源时直接拒绝，不拿名次冒充出价。
     """
     if not isinstance(observation, RoundObservation):
         raise InputAssemblyError("observation 必须是 RoundObservation")
@@ -102,6 +108,19 @@ def build_bidding_input(
     if observation.buff is None:
         raise InputAssemblyError("最终快照缺少场地条件，不能构造出价输入")
 
+    resolved_own_history: tuple[int, ...]
+    if observation.buff is FieldBuff.DARK and observation.round_no > 1:
+        if own_bidding_history is None:
+            raise InputAssemblyError(
+                "天黑了第 2 回合起，Player.bidding_history 是名次，不能当作本人"
+                "实际出价；必须提供 own_bidding_history（本人历史实际出价金额）"
+            )
+        resolved_own_history = tuple(own_bidding_history)
+    elif own_bidding_history is not None:
+        resolved_own_history = tuple(own_bidding_history)
+    else:
+        resolved_own_history = myself.bidding_history
+
     high_value_item_ids: tuple[int, ...] = tuple(
         item.item_id
         for item in observation.grid
@@ -120,7 +139,7 @@ def build_bidding_input(
             buff=observation.buff,
             high_value_item_ids=high_value_item_ids,
             budget_rule=budget_rule,
-            own_bidding_history=myself.bidding_history,
+            own_bidding_history=resolved_own_history,
             grid_total_estimate=grid_total_estimate,
             known_value=valuation_output.known_value,
             unknown_expected_value=valuation_output.unknown_expected_value,

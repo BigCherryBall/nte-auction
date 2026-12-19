@@ -1,140 +1,533 @@
-# 感知层（眼睛，占位）与第三方识别资源
+# 感知层（眼睛）——P3 实现与使用说明
 
-> 状态：**旧的感知/自动化实现代码已清理**，当前仅保留 `vendor/` 第三方识别资源与
-> 历史实现经验；后续感知层将按新的 `EstimationModelInput` / `GridItem` /
-> `InfoObservation` 契约重建。本文档记录重建时仍需遵循/参考的关键信息。
+> 状态：**P3 已完成，等待验收（2026-12-19）**。只读获取并组装模型输入；不点击、
+> 不滚动、不激活窗口、不写对局历史库。真实手（输入）、存储与 UI 分别属于 P4/P5/P6。
+>
+> 相关文档：[领域对象](../domain/README.md)、[适配器](../adapter/README.md)、
+> [自动化中枢](../automation/README.md)、[模型契约](../models/README.md)、
+> [游戏规则](../../../docs/游戏规则.md)、[代码规范](../../../docs/代码规范.md)。
 
-相关文档：
+## 1. 边界与目录
 
-- 模型架构与输入契约：[`../models/README.md`](../models/README.md)
-- 公共基础设施：[`../common/README.md`](../common/README.md)
-- 游戏界面坐标与规则：[`../../../docs/游戏规则.md`](../../../docs/游戏规则.md)
+`perception` 把“当前版本游戏窗口/截图”变成有类型、有质量标记的观测：
 
-## 1. 当前目录内容
+- 归一化后的 1920×1080 帧、页面识别、OCR token、回合/准备/结算/举报 HUD；
+- 顶/中/底三页网格 → 25×10 整仓 → 轮廓/品质/揭盲/身份 → `GridItem`；
+- 与游戏“当前估价”对账；缺页/截断/矛盾显式表达；
+- 离线回放和只读观察 CLI。
+- 它**不**实现按钮点击、滚轮、数字输入、窗口激活，也不需要 SQLite/UI。
 
 ```text
 src/nte_auction/perception/
-├─ __init__.py                 # 占位包
-├─ README.md                   # 本文档
-└─ vendor/                     # 第三方识别代码隔离区（不按项目代码规范改写）
-   ├─ grid_recognizer.py       # 1920×1080 截图 -> 网格标定/分块/判色/模板匹配
-   ├─ ocr.py                   # RapidOCR 封装与文字区域解析
-   └─ assets/
-      ├─ items_cache.json      # 物品数据缓存
-      └─ templates/1080p/      # 227 张物品图标模板（游戏版权素材）
+├─ __init__.py             # 公开符号（见 §8）
+├─ frame.py                # Frame、FrameQuality、坐标变换、cover 归一化
+├─ window.py               # Win32 窗口定位（只读）
+├─ capture.py              # 只读客户区抓屏（前台守卫）
+├─ ocr.py                  # RapidOCR 封装：全图 token + 固定区域 rec-only
+├─ textutil.py / parsing.py# 文本清洗、金额/倒计时/历史/公示值等纯解析
+├─ page.py                 # 页面分类、主页弹层/回合弹层、回合号
+├─ observations.py         # RoundHud 等观测与中央情报 → InfoObservation
+├─ hud.py                  # ReadOnlyInterpreter；玩家、结算、举报、准备页解析
+├─ catalog_bridge.py       # 旧模板名 → 新图鉴、最低价索引
+├─ grid.py                 # 三页对齐/重建、GridItem 转换、覆盖与对账
+├─ observe.py              # 只读观察/回放 CLI 与文本记录
+├─ vendor/                 # 第三方旧识别器/模板/旧 items_cache（不改）
+├─ README.md               # 本文
 ```
 
-## 2. 开源与许可（重要）
+第三方许可见 §10。`vendor/grid_recognizer.py` 与 `vendor/ocr.py` 只作为被内部
+桥接的第三方算法/资源，不是本仓契约；新代码不通过 vendor 的类型/字典外泄。
 
-- `vendor/` 是**第三方代码**（网络下载的“达芙计算器 v4.7.5”，随包无 LICENSE）。
-  按默认著作权法属于“保留所有权利”。**当前为个人自用、私有仓库；对外分发前必须**：
-  1. 取得原作者许可；或
-  2. 用本仓自写实现替换 `vendor/` 目录（算法本身无专利性：网格分隔、HSV 判色、
-     模板 NCC 匹配均为常规做法）。
-- `vendor/assets/` 中的 227 张图标模板以及所有游戏截图属于**游戏版权素材**，
-  不应随仓库公开分发；开源版应在首次运行时由用户从自己的游戏画面抓取模板。
-- 本仓自己的项目代码可以正常开源；结构上已将第三方隔离在 `vendor/` 一个目录，
-  后续感知实现应只通过适配层调用，便于替换。
+## 2. 一帧与坐标（`frame.py` / `window.py` / `capture.py`）
 
-## 3. 感知层目标与数据契约
+### 2.1 `Frame` 与质量
 
-未来“眼睛”负责把游戏窗口画面转换为模型认识的结构化观测：
+`Frame(frame_id, batch_id, captured_at, image, transform, quality)`：
 
-- 网格观测 → `list[GridItem]`（见 `models/README.md`），每次提供截至当前回合的
-  **完整累计快照**（不是只传本轮增量）；
-- 画面文字/读数 → `InfoObservation` 子类、`round`、`buff`、`system_estimate`；
-  最终组装为 `EstimationModelInput` 供估价模型 `forward` 使用；
-- 模型不依赖感知实现；感知/适配层只能通过模型公开契约交互。
-- 仅支持 `FieldBuff.GOLD_DOUBLE`（金色 ×2）由模型解释；感知只负责读取并记录场地条件。
-- 游戏应使用**无边框窗口化 / 全屏窗口化**；独占全屏下截屏与置顶悬浮窗可能失效。
+- `image`：RGB 1920×1080（构造校验）；`captured_at` 为 timezone-aware UTC；
+- `transform`：`FrameTransform`，含 `source_size`、`content_rect`（客户区在原截
+  图的位置）、`view_rect`（实际参与归一化的裁剪）、`scale`（设计像素→截图/
+  屏幕像素）、`client_origin: PixelPoint | None`（客户区左上角屏幕坐标）；
+- `quality: FrameQuality(window_ok, foreground, stable, source, notes)`：
+  - `normalize_frame`/`load_frame_file` 的默认值为全 True（离线回放帧）；
+  - **`capture_client` 单次实时抓屏的默认 `stable=False`**（`window_ok=True`,
+    `foreground=window.foreground`）：单帧不能证明页面稳定，调用方必须重复确认；
+  - 只读观察 CLI `observe_live` 已做两次抓屏（间隔 0.15 秒）：平均绝对像素差
+    ≤0.75/255 才置 `stable=True`，否则保留 False 并在 notes 说明；
+  - P4/P7 的真实 `EyePort.sample_page` 也必须用重复稳定确认（可复用这两条规则），
+    不能只信一次抓屏。离线截图 `source=FILE`，实机 `source=SCREEN`。
 
-### 3.1 画面状态 → `GridItem` 映射
+### 2.2 归一化（1920×1080，标准 cover）
 
-| 画面所见 | `GridItem` 表达 |
-|---|---|
-| 画出具体图标（模板匹配成功） | `item_id` 已知（可由图鉴带出形状/品质/类型）；若同时有轮廓则 `pos+shape`，否则用 `display` 展示格 |
-| 灰色矩形轮廓（尺寸已知、品质未知） | `pos + shape`，`quality`/`item_id` 未知 |
-| 彩色矩形轮廓（尺寸+品质已知） | `pos + shape + quality` |
-| 孤立 1×1 彩格（未知大件内部的一格） | `display + quality`（**不能当作 1×1 藏品**；展示格只是真实轮廓内均匀随机的一格） |
-| 分块/判色兜底补出的彩格 | `display + quality`（保守输出） |
-| 被屏幕/页缝截断的块 | **不输出**，等待完整可见或合并完整页 |
-| 同一藏品重复揭示 | 同一 `GridItem`（轮廓未知时保持同一 `display` 展示格），不产生多个展示格 |
-
-- 黑羽价值标签：适配器读取格子价格填入 `GridItem.value`（未知 `UNKNOWN_VALUE=0`），
-  由模型统一通过 `filter_collection` 按价值筛选；不要自行按名称/价值反查身份。
-- `InfoObservation` 需要按 `contracts.py` 子类输出（`TotalCells`、`TierCells`、
-  `TotalCount`、`TierCount`、`TierSetCount`、`TierSum`、`TierAvg`、`CellsAvg`），
-  新道具/新情报通过新增子类扩展；`is_public` 表示公开性。
-- 游戏「当前估价」读数填入 `EstimationModelInput.system_estimate`；未提供用 `0`
-  （`UNKNOWN_SYSTEM_ESTIMATE`）。
-
-## 4. 关键历史实现经验（重建时参考）
-
-### 4.1 分辨率无关：统一归一化到 1920×1080
-
-- 先按 `s = min(宽/1920, 高/1080)` 求内容区 → 居中裁剪黑边 →
-  resize 到 `1920×1080`，同时记录 `(s, tx, ty)` 把 1080p 基准坐标映射回原屏幕像素
-  （整仓滚轮落点等需要）。
-- 好处：模板固定 1:1 不缩放不插值；网格格宽固定；OCR 区域精确命中；
-  16:9 恒等、16:10/超宽屏自动裁剪；一次 resize 约 10~15ms。
-- `calibration.json` 的网格标定必须同时记录标定时的画面尺寸 `grid_res`：
-  尺寸相同直接复用；宽高比相同可等比缩放复用；比例不同或缩放后越界则丢弃重标；
-  使用前校验标定网格是否落在画面内。
-- 网格为 **25 行 × 10 列**，但画面可视区只有 **10 行**，整仓至少需要 2.5 屏。
-
-### 4.2 整仓采集与页面对齐
-
-- 需覆盖顶/中/底多页（如 3 次滚动），滚动落点必须在货仓面板内；
-- 页间偏移不要靠固定滚动量猜，推荐用两页的逐格判色图对齐实测
-  （历史样例第 2 页真实偏移为 5 行，而非直觉的 8 行）；
-- 合并后与游戏「当前估价」自检对账（历史样例可完全一致，差 0）。
-
-### 4.3 自检对账（用 `system_estimate` 校验识别）
-
-游戏「当前估价」是已知信息下的**最低**价值总和：
+对内容区居中裁剪成 16:9 再缩放，不拉伸：
 
 ```text
-估价 = Σ 已揭盲藏品：真实价值（含场地 buff 倍率）
-     + Σ 尺寸已知、品质未知：该形状所有藏品最低价
-     + Σ 只有品质彩格：该品质所有藏品最低价
+scale = min(content_w / 1920, content_h / 1080)
+view_w = round(1920 * scale)（向上取整并夹在 content 内）
+view_h = round(1080 * scale)
+view_rect 在 content_rect 中居中
 ```
 
-- 可视区只有 10 行而游戏估价覆盖整仓 25 行；只截单页时复算值小于屏幕读数是正常现象
-  （标记“未整仓对账”），整仓合并后再精确对账。
-- 场地 buff「加倍！！！」，金色相关金额/估价按倍率结算。
+- 1920×1080 客户区：恒等；
+- 当前 QQ 截图 1922×1112：边框 1px、标题栏 31px → **content_rect=(1, 31, 1920, 1080)**；
+- 旧全屏 2560×1440 → content=(0,0,2560,1440)，缩放为 1920×1080（对应 scale=4/3）；
+- 16:10/超宽：裁掉多余左右/上下边（标准 cover，不拉伸），`view_rect` 必在
+  `content_rect` 内；其它非 16:9 尺寸由 `cover_view_rect` 取整到整数像素。
 
-### 4.4 OCR 与识别流水线要点
+`FrameTransform` 提供双向映射：
 
-- 需要读取：回合号、场地条件、货箱、当前估价、我的资产、中央情报窗口、
-  左侧玩家列表（昵称/每回合出价或名次/谁是我）、结算画面（最终成交价/实际价值/收益等）。
-- 场地条件「加倍！」与「加倍！！！」感叹号个数 OCR 容易丢失，需像素数量辅助判别；
-  出价显示是 `700K`/`1.25M` 缩写有 ±1K 级误差，名次精确。
-- 历史识别经验：图标模板匹配未必能认出所有物品，认不出时降级为“品质+轮廓”观测，
-  不输出虚假身份；被截断/不完整块丢弃；整块被判空但实际为暗边/残影的误报需用逐格
-  判色校验剔除；若逐帧微调会丢最上面一行，可关闭/开启两遍识别合并结果。
+- `design_to_image` / `image_to_design`：1080p 设计坐标 ↔ 原始截图像素；
+- `design_to_screen` / `screen_to_design`：1080p ↔ 桌面屏幕像素；
+- `image_to_screen` / `screen_to_image`：截图 ↔ 屏幕；
+- `screen = client_origin + (image - content_rect.origin)`；`client_origin=None`
+  时屏幕换算抛 `FrameCoordinateError`，不猜窗口位置。取整误差不超过 0.5 屏幕像素。
 
-### 4.5 性能与健壮性经验
+当前 `PixelPoint/PixelRect` 要求非负整数坐标，因此左侧副屏/负屏幕原点暂不支持
+（见 §9）。
 
-- **onnxruntime/RapidOCR 使用单线程**：避免多线程同步开销（历史实测多线程 CPU 时间
-  远高于单线程，空闲也会高 CPU）；新版 rapidocr 参数通过 `RapidOCR(params=...)` 传入，
-  并注意关闭内置竖向 padding（避免与外部 padding 叠加导致识别错误）。
-- **固定区域 OCR 可关闭文字检测 `use_det=False`** 大幅降低 CPU；但若引擎会写回/保留
-  参数，调用后必须恢复，避免后续完整 OCR 一直关着检测。
-- **轮询不要直接 OCR**：只截回合区域并先比较像素指纹，变化达到阈值且满足最小间隔后
-  才 OCR，定期全量兜底；历史实测可把空闲 CPU 降到很低。
-- **悬浮窗从截图中排除**（如 Windows `SetWindowDisplayAffinity(..., WDA_EXCLUDEFROMCAPTURE)`），
-  否则截到悬浮窗自身像素；老系统不支持时退化摆放位置并提示。
-- **找窗口与画面闸门**：过滤浏览器/编辑器等黑名单标题、优先前台窗口、裁剪回合区域快速
-  OCR 验证「竞拍第N回合/竞拍结束」后才采集；抓不到游戏画面时观测数为 0，绝不喂垃圾画面。
-- 管理员权限运行的游戏可能屏蔽全局热键（Windows UIPI）；应同时提供 UI 按钮触发方式。
+### 2.3 窗口定位与只读抓屏
 
-## 5. 已知限制与后续
+`window.find_game_window()` 用 ctypes 调 Win32：进程名可读时要求
+`HTGame.exe`，并在标题命中“异环”时也以进程名为准；只有进程名查询不到时才退回
+标题匹配（避免浏览器/同名标题误命中）。`client_rect` 严格来自 `GetClientRect` +
+`ClientToScreen`（不是用 `GetWindowRect` 推算，`GetWindowRect` 含不可见边框）。
+`LocatedWindow` 带 `foreground`、`minimized`、`process_name` 等。会尝试启用
+per-monitor DPI awareness；不激活窗口。
 
-- 图标模板目前为 1080p；高分辨率下从 1080p 上采样模板识别率下降，可用真实高分辨率
-  截图补充模板；认不出时退化为“品质+轮廓”。
-- 环形框线“尺寸已知/未知”判别目前偏近似；感叹号个数、橙色名牌判断 `my_seat`、
-  玩家出价缩写精度等均有误差风险，需要人工补录/配置兜底。
-- 游戏 UI 版本变化、窗口移出屏幕、独占全屏会使旧标定失效，需要重新标定/调整区域。
-- 下一步：按新契约实现感知层（网格识别 → `list[GridItem]`；OCR → `InfoObservation` /
-  `round` / `buff` / `system_estimate`；完整累计快照组装），继续隔离 `vendor/`，
-  用离线截图做回归测试，再接入 `EstimationModelInput` 与后续 UI/自动化。
+`capture.capture_client(window, ...)`：
+
+- 默认 `require_foreground=True`：窗口不在前台 / 最小化 / 客户区非法时**在抓屏
+  前**返回 `CaptureOutcome(ok=False, error=...)`，绝不拿可能被遮挡的桌面画面冒充
+  游戏画面；
+- 正常时仅用 `PIL.ImageGrab.grab(bbox=客户区, all_screens=True)` 只读抓客户区，
+  转 RGB 后以 `(0,0,client_w,client_h)` 归一化；返回 `Frame` 与 `client_origin`；
+- 不激活、不移动、不发输入。`find_and_capture_game()` 是“定位+抓一帧”的便利入口。
+- 实机 1920×1080 窗口化验证时 `client_rect` 为 1920×1080；抓屏失败时 `error` 带
+  明确原因（窗口未开、后退前台、最小化、尺寸不一致、抓屏异常）。
+
+## 3. 页面识别与 HUD（`page.py` / `ocr.py` / `hud.py` / `observations.py`）
+
+### 3.1 OCR 封装
+
+`RapidOcrReader`：
+
+- `read_image(image) -> tuple[OcrToken,...]`：全图检测+识别；坐标转为 1080p
+  设计像素，按 y/x 排序，外部弱类型（None/缺字段/长度不一致）在入口校验。
+- `read_region(image, OcrRegion) -> str`：固定区域**关闭检测**的 rec-only，实测约
+  20ms/区域，用于读金额/等级/小槽位等。
+- **RapidOCR 3.x 会记住上次调用参数**：`use_det=False` 后不显式传参会让下一次
+  全图漏检。本封装每次调用都显式传 `use_det/use_cls/use_rec`，并用锁串行化。
+- 全图约 3~4 秒/张（CPU）；P3 的轮询接口尚未做像素指纹/局部检测优化，实机实时性
+  属于后续工作；P3 只读观察单帧可接受。
+
+### 3.2 页面分类（`classify_page(tokens)`）
+
+按优先级：`EXIT_CONFIRM` → `REPORT` → `AUCTION_SETTLEMENT` → `AUCTION_ROUND` →
+`AUCTION_HOME` → `GAME_MAIN` → `UNKNOWN`。主要依据：
+
+| 页面 | 关键标记 |
+|---|---|
+| `EXIT_CONFIRM` | “确认退出” / “是否退出当前竞拍…退出将视为放弃竞拍” |
+| `REPORT` | “玩家列表” 或 ≥2 个“举报”+≥2 个 `UID:` |
+| `AUCTION_SETTLEMENT` | “竞拍结束” / “最终成交价”+“实际价值” |
+| `AUCTION_ROUND` | `竞拍第[1-6]回合`（中文数字也接受）；出价面板/公示动画仍是本页 |
+| `AUCTION_HOME` | “开始匹配”“请选择一个拍卖场”“仪器组合”“一键补全”“当前：X场”等；确认弹窗仍归本页 |
+| `GAME_MAIN` | “都市闲趣”“新赫兰德区/足迹点”“进入慢走模式”“异象委托”“大亨计划激励金”等；**不因没匹配到拍卖词就归此页**，其余为 UNKNOWN |
+
+`HomeOverlay`：`NONE / VENUE_SELECT / INSTRUMENT_GROUP / REFILL_CONFIRM /
+START_CONFIRM`。`RoundOverlay`：`NONE / BID_ENTRY`（“确认出价”+“请输入你愿意出的价格”）。
+`PageMatch(page, round_no, confidence, signals)` 的 `round_no` 仅回合页为 1..6。
+
+### 3.3 `ReadOnlyInterpreter`
+
+`interpret(image: RGB 1920×1080) -> ScreenRead`：输入是**已归一化客户区图**，
+不做缩放/抓屏/输入；缓存最近一张相同字节图的全图 token。`ScreenRead` 包含
+`page`、`tokens`、按页面填充的 `round_hud/setup_hud/settlement_hud/report_hud`
+（对应页面之外为 `None`）与汇总 `issues`。`issues` 是“未读到/不一致”的诚实说明，
+不代表一定阻断（例如局内画面无法映射官方角色名时 assistant=UNKNOWN 是已知边界）。
+
+### 3.4 回合 HUD（`RoundHudObservation`）
+
+| 字段 | 口径 |
+|---|---|
+| `round_no` | “竞拍第N回合” |
+| `buff` | 标准对局 / 天黑了 / 一首情报 / 加倍！/加倍！！！/ 闪耀之心 / 福利多多；感叹号优先 NFKC 后数，无法判定不猜 |
+| `box` / `venue` | 16 个 `BoxType` 完整名匹配；由盒子容器字推导会场（保险箱→真珠场，宝箱→珊瑚场，包裹→海贝场）；box 读不到 venue=None |
+| `system_estimate` | 右上“当前估价”；0=未读到；兼容旧截图拆行重复首位（如“当前估价：1”+“108,307”） |
+| `assets` | 右上“我的资产” |
+| `countdown_seconds` | 顶部 `mm:ss`；0=未读到 |
+| `infos` | 中央情报窗口 → 现有 `InfoObservation` 子类（见下） |
+| `players` | 固定 4 人、按 1~4 楼；`Player(name, assistant, is_myself, has_exited, bidding_history[6], instrument_history[6])` |
+| `display_mode` | `NORMAL` / `BID_REVEAL_PARTIAL` / `BID_REVEAL_COMPLETE` |
+| `history_complete` | 正常槽位布局且已完成回合的 `bidding_history` 全读到= True；公示动画=False |
+| `revealed_bids` | 长度 4 的 `RevealedBid | None`（`kind=AMOUNT/RANK`，0 金额是合法值，None 才是未揭示） |
+| `overlay` | `RoundOverlay` |
+| `issues` | 读取缺失/不一致等 |
+
+**玩家识别与历史**：
+
+- 自己是**橙色名牌**像素判定（x130..430，各行 y 带；橙色占比阈值 0.05；实测自己
+  19~26%、其他人 0%），不按固定行；找不到时 `RoundHudObservation` 仍有 4 人但
+  无 `is_myself=True`，adapter 会拒绝组装。
+- 昵称可含数字（如 `614`）、长数字昵称和徽章（`218022109070#39`）、全角括号；
+  逐行 rec-only + 全图 token 兜底。OCR 漏半边括号等只影响显示名，不参与模型。
+- 普通布局：每行 1~5 个槽位，只有 `round_no-1` 之前的已完成回合写进
+  `bidding_history`；当前/未来保持 0。普通局读金额（`700K`/`1.25M`/`888.89K` →
+  整数近似；旧规则：缩写有 ±1K 级误差，不伪称精确）；`天黑了` 时历史是名次
+  `第1名`→1…，0=已退出。**当前版本未观察到天黑了下一回合的普通槽位历史**，
+  已实现容错解析但无该截图夹具；P4/P7 实机需留意。
+- 槽位完整读取失败、或全图/局部历史读数冲突时 `history_complete=False` 并记
+  issue；不伪造历史。全图与局部数值不一致时全图优先仅用于诊断，**adapter 不
+  放行带此类 issue 的 HUD**（见 §5）。
+- **天黑了第 2 回合起**：`Player.bidding_history` 是名次，不能用来填
+  `BiddingModelInput.own_bidding_history`（契约要求它始终是本人实际出价金额）。
+  感知可构造 `RoundObservation` 供估价，但 `bidding_input_from_read` 必须收到
+  调用方另行给出的 `own_bidding_history`（来自本人出价记录/动作上下文），否则
+  拒绝——绝不把“第 1 名”当 1 金贝铢。
+- `instrument_history` 当前只置占位 0（现行模型不参与计算）；`assistant` 局内
+  无法映射 → UNKNOWN（见 §9）。`has_exited`：已完成历史出现 0，或公示金额 0。
+- 当前/未来回合历史占位非 0 会被 adapter 拒绝。
+
+**公示动画（出价/名次展示）**：用户确认 1~4 楼依次动画展示；只接受完整展示帧。
+
+- 有槽位数字 → `NORMAL`；无槽位且为居中大号金额/`第N名` → 公示模式；
+- 四个玩家都有效 → `BID_REVEAL_COMPLETE`；不足 → `BID_REVEAL_PARTIAL` 并记 issue；
+- 公示布局**没有历史槽**，`history_complete=False`，`bidding_history` 保持 0，
+  当前回合值只放 `revealed_bids`；**partial/complete 公示都不能当完整回合快照**。
+- 实测：`出价完全展示` = [888888, 320000, 890000, 0]；`出价展示中` = [1350000,
+  590000, None, None]；`天黑了-名次完全展示` = [1,4,2,3]（第1/第4/第2/第3名）；
+  `天黑了-名次展示中` = [3,4,2,None]。
+- 出价输入面板（`BID_ENTRY`）会遮住底部 buff/box/venue，故这些字段=None 并记
+  issue；其历史槽仍可读（用于观察，不能组装完整回合观测/模型输入）。
+
+**中央情报 → `InfoObservation`**：按现有子类：`TotalCount`（总件数）、
+`TotalCells`（总格数）、`TierCount`（紫色/金色等总数量）、`TierAvg`、`TierSum`、
+`TierCells`、`TierSetCount`（紫/金/红合计）、`CellsAvg`（9 格/2 格平均）。
+“本局内…”拍卖师公开情报 `is_public=True`，角色/仪器私有 `False`；只输出当前
+可见条目，可重复/可合并（`merge_info_observations` 供跨回合累积）。OCR 漏标点
+的容错在 `parse_info_statement`；不认识的“本局内…”句不冒充某类情报，记 issue。
+
+### 3.5 准备页、结算页、举报页
+
+- **准备页**（`SetupHudObservation`）：`overlay`、`venue`、`assistant`、
+  `instrument_group`、`assets`。主页实测：真珠场 / 小吱 / 至尊仪器组 /
+  228,251,331。`选择会场` 弹层只判 overlay 与资产（当前选中项无可靠标记→None）。
+  `仪器栏` 弹层：未使用版顶部是 `初级泛用仪器组`（不在现有 4 个枚举→None）；已使用
+  版顶部 `至尊仪器组`→SUPREME。两个确认弹层（一键补全/开始匹配）背景被模糊，只
+  判 overlay。**可用仪器清单**需要仪器栏“已使用”语义；P3 没有从弹层可靠读取
+  `available_instrument_ids`，`adapter.setup_observation_from_read` 要求调用方
+  显式传入，不从 group 猜（P4 处理）。
+- **结算页**（`SettlementHudObservation`）：`winner_name`、`deal_price`、
+  `actual_value`、`profit_loss`（可负）、`bonus`、`system_estimate`、`assets`、
+  `assistant`、`issues`。会校核 `actual-deal == profit` 以及
+  `actual == system_estimate`。实测：我拿下 1,170,000/628,180/-541,820/bonus 0；
+  别人拿下 2,888,888/1,773,092/-1,115,796/bonus 111,579；结算大图
+  5,200,000/12,984,511/7,784,511/bonus 0。**`result` 必须由 adapter 用
+  `self_name` 判定**（本项目截图/上下文中读取；不猜），当前版本没有流拍截图。
+  adapter 会再校验利润等式、实际价值=估价、拒绝任何“不一致/矛盾”告警，并按
+  标点/空白归一化后**精确**比较 winner 与 self_name（不靠子串模糊猜）。
+- **举报页**（`ReportHudObservation`）：当前版本**只有 3 行对手，不含自己**，
+  每行 `uid/name/level/level_read_ok`。实测三行：(入,216003401031,59)、
+  (再睡一觉,215029475034,59)、(愿卿顺遂无忧,215087316011,0)。全图 OCR 会漏等级
+  和昵称，必须逐行 rec-only；`level_read_ok` 区分“真 0（退出）”与“没读到”，
+  adapter 任一行未读成功就拒绝映射为退出证据。等级只接受纯数字：`O/o/〇/○`
+  不猜成 0；数字 0 还需同一框独立重读仍为 0。`ReportObservation` 的
+  `player_index` 由 adapter 用上一回合**非自己玩家昵称唯一匹配**（见 §5）。
+
+## 4. 完整网格采集（`grid.py` / `catalog_bridge.py`）
+
+### 4.1 输入协议（采集责任在调用方）
+
+`merge_grid_pages(pages, *, system_estimate, buff, layout=DEFAULT_GRID,
+frame_ids=(), round_no=0, bridge=None) -> GridCaptureResult`
+
+- 输入必须恰好 3 张 **1920×1080 RGB**：依次为**滚到最顶、中间、滚到最底**，同一
+  回合、无弹窗；感知层不滚动/不点击。P4 负责把滚动条/滚轮准确滚到这些位置；P3
+  只接受已是该协议的画面。
+- 采集协议假设首张是顶（绝对偏移 0）、末张是底（绝对偏移 15×56.29=844.35px）。
+  中间页偏移在 5~10 行内逐像素对齐（允许子行偏移、允许与顶页零重叠而只靠底页
+  对齐）；中间页重复/无重叠/偏移不合法 → `complete=False`，issues 列出缺行。
+- 只支持 10 列×25 行、可视 10 行、基准网格 `origin=(1313.86,212.25)`、
+  `cell_size=56.29`（1080p，旧截图先归一化后同样适用）。布局不符合时报
+  `GridCaptureError`。
+- 对齐用网格区灰度平均绝对差（子行偏移双线性/逐行重建；`refine=False`，防长图
+  累计漂移）。原型和测试验证的中间/底偏移：旧三页 `[0, 289.0, 844.35]`（5.134 行）、
+  新网格三页 `[0, 563.0, 844.35]`（10.002 行）、结算三页 `[0, 559.0, 844.35]`
+  （9.931 行）。
+
+### 4.2 覆盖、截断、转换
+
+- 重建 25 行长画布（网格区外留黑）：对每一整行，选“完整包含该行且距该页视口
+  上下边缘最远”的页，按该页绝对偏移采样；不能用被视口截断的半行补洞。
+- `evaluate_grid_coverage(offsets_px, layout, valid_pages)`：每页完整可见行、总覆盖、
+  缺失行；`complete` 只表示行覆盖/结构完整。
+- vendor 识别 → `RecognizedBlock` → `grid_items_from_recognized`：
+  - 已知身份：`pos + shape + item_id + value + quality + item_type`（shape 用实际
+    检测 w/h = cols/rows）；
+  - 灰色轮廓（品质未知）：`pos + shape`；
+  - 彩色但身份未知：`pos + shape + quality`；
+  - 1×1 彩色无图标（`no_shape=True`）：`display + quality`（不冒充 1×1 藏品）；
+- 被截断块（`truncated=True`）不输出，计 issue。`partial=True` 是 vendor 的局部
+  匹配（只露出一部分时凑出的低可信结果），不是完整块；仍输出但计 issue。低
+  置信度阈值 `score<0.65`、partial、图鉴 shape mismatch 都只记 issue、不令
+  `complete=False`，但会令 `verified=False`，adapter 默认不放行。越界/重叠/
+  `no_shape` 非 1×1/未知颜色 → conservative issues，可能令 `complete=False`。
+  输出按位置稳定排序，任何 `GridItem` 不重叠。
+- `catalog_bridge`：旧 227 个模板名全部映到新图鉴（214 归一化同名 + 11 品质/价值/
+  形状 + 2 名称包含）。**`自由数据线` 旧模板/旧缓存为 3 宽×1 高，新图鉴
+  `shape=[3,1]`（rows=3,cols=1），方向不一致**；bridge 返回 `shape_matches=False`
+  并记 issue，身份仍按同名——需在图鉴/模板数据上最终裁定。最低价用返回结果对象
+  `MinValueResult(found,value,item_ids)`（非 `int|None`）。
+
+### 4.3 与“当前估价”对账
+
+`reconcile_grid(items, system_estimate, buff, *, bridge, grid_complete, ...)`；对每件：
+- 已确认身份 → 图鉴 `value`；
+- 有 shape+quality → 同品质同形状图鉴最低价；
+- 只有 shape（灰轮廓）→ 同形状任意品质最低价；
+- 只有 quality（display）→ 该品质全图鉴最低价；
+- 无值可算 → 计入 `uncounted`，状态 `INCOMPLETE`。
+`PURPLE_DOUBLE` 紫色 ×2、`GOLD_DOUBLE` 金色 ×2，其它 buff 不加成。
+`lower_bound=known_value+unknown_value`；`delta=system_estimate-lower_bound`（有符号）。
+
+| `GridReconciliationStatus` | 含义 |
+|---|---|
+| `EXACT` | system_estimate>0 且 lower_bound 完全相等 |
+| `MISMATCH` | 两者不等，detail 给 delta 与原因 |
+| `NO_ESTIMATE` | system_estimate==0（未读到），不强行对账 |
+| `INCOMPLETE` | 网格覆盖/结构不完整；或结构完整、estimate>0 但有不可计价件 |
+| `NO_ESTIMATE` | 结构完整且 estimate==0（未读到）；即使有不可计价件也先归此状态 |
+
+`GridCaptureResult.verified = complete and status is EXACT and not conversion.issues`；
+**`NO_ESTIMATE`/`MISMATCH`/`INCOMPLETE` 永不 verified**。`complete` 仅结构与覆盖；
+低置信身份、`partial=True` 局部匹配、图鉴 shape 冲突等会进入 `conversion.issues`，
+即使总和对上也令 `verified=False`（不再仅凭总和相等放行）。`verified` 是
+adapter 默认放行条件。`GridCaptureResult` 含 `items/pages/
+complete/verified/reconciliation/issues/round_no/system_estimate/buff/layout/
+canvas`；`GridPageObservation` 含 `page_index/role/abs_offset_px/abs_start_row/
+fully_visible_rows/frame_id/has_frame_id/valid/alignment_diff/alignment_pieces/
+sampled_rows/issues`。`recognize_single_grid_page` 仅诊断，恒 `complete=False`。
+
+### 4.4 三组真实图实测（2026-12-19）
+
+| 组 | 中间/底 offset | 件数 | known + unknown = lower_bound | 估价 | delta | 状态 | complete/verified |
+|---|---|---:|---|---:|---:|---|---|
+| 旧三页（对局2，2560×1440→1080p） | 289.0 / 844.35 | 12 | 107,395 + 912 = **108,307** | 108,307 | 0 | EXACT | True/True |
+| 新网格三页（R1 天黑了） | 563.0 / 844.35 | 17 | 162,545 + 3,451 = **165,996** | 165,996 | 0 | EXACT | True/True |
+| 结算三页（全揭盲 R1，S 评级） | 559.0 / 844.35 | 57 | 12,982,926 + 6,063 = **12,988,989** | 12,984,511 | **-4,478** | MISMATCH | True/False |
+
+- 旧/新三页 `issues=()`、无重叠/越界/截断，可放行到模型输入（新三页已实跑真实
+  `single_cell_average` + `simple_linear`）。
+- **结算全揭盲网格 1×1 被粉色勾选遮罩覆盖**，有 4 件无身份 1×1（3 紫 + 1 白，最低价
+  合计 6,063）和 4 件低置信身份（score 0.600~0.632）；下界反而高于实际价值
+  4,478。`complete=True`（行覆盖/结构正确）但 **`verified=False`**；按规则如实报
+  `MISMATCH`，未用估价反推身份、未硬凑。**该网格不得用于出价/自动写入真值**；
+  后续可在结算勾选态下做更稳的 1×1 识别，或由人工复核。
+- `出现大红` 等单页只能用于页面/HUD/单页诊断，不是完整整仓（`merge_grid_pages`
+  要求三页；单页 `recognize_single_grid_page` 恒不完整）。
+
+## 5. 适配器（`adapter/perception.py`）
+
+- `round_observation_from_read(read, grid, *, assistant=None, require_verified=True,
+  used_instrument_this_round=None)` → `RoundObservation`。拒绝：非回合页、页面/
+  HUD 回合不一致、任何弹层（含 `BID_ENTRY`）、**除已知无害
+  `assistant: …（置 UNKNOWN）` 外的所有 HUD issue**（历史/全图局部冲突、多行
+  橙名牌、情报解析失败、字段未读等一律 fail-closed）、公示模式/历史不完整、
+  round 不一致、网格 incomplete/（默认）未 EXACT 或 `verified=False`、buff/venue
+  缺失、页面估价与网格估价/buff 冲突、玩家 4/自己数不对、当前/未来历史占位
+  非 0、instrument_history 非 0。可选 `assistant` 由上一帧 Setup 的 `小吱` 等
+  补齐本人角色；`used_instrument_this_round` P3 默认 None（画面无可靠字段，
+  P4/P7 可由本人动作回执显式提供；不猜）。
+- `estimation_input_from_read` / `bidding_input_from_read`：复用 `adapter.inputs`
+  的 `build_estimation_input`/`build_bidding_input`（预算/总格数/高价值身份规则
+  不重写；`players` 可传经过举报/退出合并后的玩家）。**天黑了 R2+** 时
+  `bidding_input_from_read` 必须传 `own_bidding_history=本人实际出价金额`；
+  P2 的 `build_bidding_input` 同样拒绝缺失该参数，绝不把名次当金额。
+- `report_observation_from_read(report_read, round_read)` → `ReportObservation`：
+  3 行必须全有 `level_read_ok=True`；**每行昵称必须唯一匹配到上一回合的非自己
+  玩家**；匹配不了、有歧义、行数不符或等级未读一律拒绝，**不再按位置/顺序猜**。
+  实测 4 楼局→`[(1,59),(2,59),(3,0)]`。当前版本 UI 只显示 3 名对手；若以后
+  昵称被修改/重名/UI 变更，需要复核（不会静默误挂退出）。
+- `settlement_observation_from_read(settlement_read, grid, *, self_name,
+  require_verified_grid=True, expected_round=0)`：必须给 `self_name` 才判
+  `SELF_WON/OTHER_WON`（归一化后精确相等）；要求必需字段全部读到、利润=
+  实际-成交、实际=当前估价、无一致性告警；`actual_value` 与网格估价一致；
+  默认要求网格 complete+verified+EXACT+delta=0（`require_verified_grid=False`
+  仍要求 complete，仅用于人工复核）；空胜者（无法区分流拍/漏读）拒绝、不猜
+  NO_SALE。`self_name` 来自上一回合/运行上下文。
+- `setup_observation_from_read(read, *, available_instrument_ids)`：P3 只备接口，
+  可用仪器必须显式传入（见 §3.5）。
+- `page_observation_from_read(read, quality)` → 中枢 `PageObservation`（把
+  FrameQuality 的 stable/foreground/window_ok 传过去）。
+- 所有拒绝用 `PerceptionAssemblyError`，带具体原因，不静默修值。
+
+## 6. 只读观察模式与离线回放（`observe.py`）
+
+```powershell
+$env:PYTHONPATH='src'
+# 单张截图 → 页面/HUD 文本报告（自动识别 QQ 1922×1112 客户区或 16:9 全屏截图）
+python -m nte_auction.perception.observe --image tests/fixtures/new_shot/拍卖局内-4楼退出-出价为0.png
+# 实机只读一帧：要求异环窗口在前台；不在前台/未打开时拒绝抓屏，不激活、不输入
+python -m nte_auction.perception.observe --live --record-dir data/p3_live
+# 同回合三页网格回放（三张图都先做页面/回合校验，必须同一回合）
+python -m nte_auction.perception.observe --grid 网格-顶.png 网格-中.png 网格-底.png
+# 网格 + 真实模型重放：RoundObservation → EstimationModelInput → single_cell_average
+# → BiddingModelInput → simple_linear
+python -m nte_auction.perception.observe --grid 网格-顶.png 网格-中.png 网格-底.png --replay-models --record-dir data/p3_grid
+```
+
+- `--content-rect X,Y,W,H`：自动判断不了客户区时显式指定；
+- `--record-dir DIR`：写 `*_frame.png`（归一化 1920×1080）、`*_report.txt`；网格另写
+  `*_grid_canvas.png`（1920×1622 重建图，网格外留黑）；
+- 输出只读文本：帧号/批次/UTC 时间、缩放、质量、页面/回合/置信度、HUD、对账、
+  items/issue。`--live` 失败时退出码 1 并打印窗口状态；无游戏/不在前台不抓屏。
+- `--live` 会连续抓两次（间隔 0.15s，前后按句柄重查前台/最小化/客户区几何）：
+  平均像素差 ≤0.75/255 才置 `stable=True`，否则保留 `stable=False` 并在 notes
+  说明；单次 `capture_client` 默认 `stable=False`。`--grid` 对三帧要求同
+  `batch_id`、质量可信且来源一致（库入口校验），并额外逐页 OCR 校验同一回合。
+- 本模块不 import 任何输入/点击模块；“能看、能记录、绝不输入”。
+- `--grid` 会对三张图逐张 OCR 校验页面/回合，因此约 3 次全图 OCR + 网格识别；
+  `--replay-models` 使用当前版本真实模型和默认 `BudgetRule()`（仅供回放验证；
+  正式运行由 P7 装配配置预算）。
+
+## 7. 离线夹具与测试（`tests/`）
+
+- 当前版本夹具：`tests/fixtures/new_shot/` 共 **28 张 1922×1112** 截图（含首页/
+  弹层、回合、出价/名次公示、举报、退出确认、结算、三页网格、大红、天黑了、
+  大世界/地图/都市闲趣）。均以 `(1,31,1921,1111)` 裁出 1920×1080 客户区。
+- 旧夹具：`tests/fixtures/screenshots/真实全屏截图/` 7 张 2560×1440 全屏截图
+  （缩放 1920×1080 后回放）。`对局网格采样/1~3.png` 是 375×976 的 JPEG 旧调试
+  截片（扩展名*.png、带手写数值），不是完整窗口，不纳入整屏回放。
+- `tests/perception_fixture_support.py`：加载/裁图/归一化的测试辅助；不用于生产。
+- 测试（unittest）：
+
+```powershell
+$env:PYTHONPATH='src'; $env:PYTHONDONTWRITEBYTECODE='1'; $env:PYTHONIOENCODING='utf-8'
+python -m unittest tests.test_perception_frames tests.test_perception_hud `
+  tests.test_perception_grid tests.test_perception_adapter tests.test_perception_live_guard `
+  tests.test_perception_replay tests.test_perception_cli -q
+# 全量 28+7 张真实 OCR 页面分类（约 1.5~2 分钟）
+$env:NTE_PERCEPTION_FULL_REPLAY='1'
+python -m unittest tests.test_perception_replay.FullFixtureGalleryTest -v
+```
+
+P1–P3 默认套件共 **368 项**：P1 69 + P2 94 + P3 205（帧/坐标 48、OCR/HUD 65、
+网格/对账 33、感知适配器 33、实时抓屏守卫 12、真实夹具回放 11、CLI 3）。默认
+跳过 2 项（游戏未运行时实机窗口定位；需显式开启的全量页面分类）。全部通过时
+约为 100~120 秒（OCR 真实图测试为主）。
+
+- `test_perception_frames`：坐标往返/裁剪/缩放/窗口定位/只读抓屏守卫。
+- `test_perception_hud`：页面分类、金额/历史/公示/情报纯解析 + 代表图真实 OCR。
+- `test_perception_grid`：对齐/覆盖/转换/227 旧名桥/最低价/对账/三组真实图 +
+  缺页/重复/错误估价/截断/重叠/低置信等。
+- `test_perception_adapter`：同回合、完整性、对账、公示、HUD issue fail-closed、
+  DARK 本人出价历史、举报昵称唯一匹配、结算等式/self_name 等安全校验。
+- `test_perception_replay`：真实新三页→真实模型输入/输出、旧三页、举报映射、结算
+  值；`FullFixtureGalleryTest` 可选全量页面分类。
+- `test_perception_live_guard`：抓屏前后 TOCTOU 复检/窗口变化丢弃帧/稳定差值；
+  `test_perception_cli`：内容区自动判断、`--image` 记录与 `--live` 失败路径。
+- **实机只读核对**（2026-12-19，当前版本窗口化 1920×1080；最终版守卫复测时间
+  21:32 本地）：
+  - 21:12 拍卖主界面：`AUCTION_HOME / 真珠场 / 小吱 / 至尊仪器组 / 资产
+    223,146,173`；
+  - 21:13 R1：`AUCTION_ROUND 第1回合 / 天黑了 / 奇趣的保险箱 / 真珠场 / 当前
+    估价 306,245 / 资产 223,116,173 / 倒计时 34 / 自己=第1行爱愿妖精 / 对手
+    愧时、星阳、魂`；
+  - 21:32 最终版（新增逐帧前台/几何复检与两帧稳定性后）：第一次连续抓屏因画面
+    差异超阈值保持 `stable=False`，随即重试得到 `source=screen`,
+    `[window_ok,foreground,stable]` 的 R1：`标准对局 / 古典的保险箱 / 真珠场 /
+    当前估价 153,223 / 资产 223,076,173 / 倒计时 26 / 自己=第1行爱愿妖精 /
+    对手 纺希、梭哈的时崎狂包、空灵`。
+  - 全部只读：未点击、未按键、未滚动、未激活窗口。`--live` 只抓当前单帧（顶部
+    网格可见）；完整三页网格、对账与模型重放来自本轮实机拍摄的
+    `网格-顶/中/底.png` 离线回放（P3 无滚动输入）。
+
+## 8. 公开入口速查
+
+- `frame`: `Frame`, `FrameQuality`, `FrameTransform`, `PixelPoint/PixelRect/
+  PixelSize/DesignPoint`, `normalize_frame`, `load_frame_file`。
+- `window`/`capture`: `find_game_window`, `find_game_windows`, `LocatedWindow`,
+  `recheck_located_window`, `capture_client`, `find_and_capture_game`, `CaptureOutcome`。
+- `ocr`: `OcrToken`, `OcrRegion`, `OcrReader`, `RapidOcrReader`。
+- `page`: `classify_page`, `classify_home_overlay`, `classify_round_overlay`,
+  `PageMatch`, `HomeOverlay`, `RoundOverlay`, `find_round_number`.
+- `hud`: `ReadOnlyInterpreter`, `ScreenRead`, `RoundHudObservation`,
+  `RoundDisplayMode`, `RevealedBid`, `RevealedBidKind`, `SetupHudObservation`,
+  `SettlementHudObservation`, `ReportHudObservation`, `ReportRowObservation`,
+  `detect_self_player`.
+- `grid`: `merge_grid_pages`, `recognize_single_grid_page`, `reconcile_grid`,
+  `grid_items_from_recognized`, `evaluate_grid_coverage`, `GridCaptureResult`,
+  `GridReconciliationStatus`, `GridGeometry`, `DEFAULT_GRID`.
+- `catalog_bridge`: `LegacyCatalogBridge`, `CatalogLookup`, `MinValueResult`.
+- `observe`: `observe_image`, `observe_frame`, `observe_live`, `merge_observed_grid`,
+  `describe_screen`, `describe_grid`, CLI `main`。
+- `adapter.perception`: 见 §5。
+
+## 9. 已知限制与后续（P3 验收边界）
+
+1. **只读；无输入手**。不点击/滚动/激活，`--live` 窗口不在前台直接拒绝。网格三页
+   采集需要 P4 把滚动条准确滚到顶/中/底；当前 P3 只接受符合协议的 3 张图。
+2. **实机只读核对的覆盖范围**：`--live` 已成功只读当前拍卖主界面和 R1 回合
+   单帧（公开情报面板可见，但该两局只显示“随机展示…”提示，未解析到
+   `InfoObservation` 数值条目；顶部网格可见），全程无输入。P3 不滚动，因此**没有**在同一次
+   实机进程里连续抓取三页；完整三页网格、对账和模型重放来自本轮在真实游戏里
+   拍下的 `网格-顶/中/底.png` 离线回放。若验收要求“同一轮实机三次滚动抓屏”，
+   需要 P4 的滚动动作/滚动条落点能力配合后再做（当前不属于 P3）。
+3. **完整网格协议的边界**：首=顶、末=底是采集协议假设；若底页未真正滚到底，
+   coverage/对账可能错判，需 P4 点击/滚动校验或人工确认。中间页必须与至少一页
+   有足够重叠，否则无法对齐。`merge_observed_grid` 只校验同一 batch、质量可信、
+   来源一致；三页回合号由 CLI 逐页 OCR 校验。库调用方直接使用 `merge_grid_pages`
+   时 round/estimate/buff 是声明值，必须自行保证同回合。
+4. **结算全揭盲网格的 1×1 勾选覆盖**导致低置信身份、`MISMATCH`（见 §4.4）；
+   P3 不放行其作为真值。需要后续在勾选态提高识别，或人工复核。旧三页/新三页
+   已精确对账。
+5. **角色/可用于模型字段**：局内画面不提供与本项目 `AssistantRole` 一一对应的
+   官方角色名（截图显示“下午茶”等技能名），局内 `assistant=UNKNOWN`；Setup/结算
+   可读“小吱”等。adapter 允许由上一帧 Setup 提供本人 assistant。其它玩家的
+   assistant 未解析；`instrument_history` 仅占位 0（现行模型不参与计算）。
+   **`used_instrument_this_round` 在 P3 没有可靠画面来源，默认 None**；P4/P7 需
+   由“刚发出的仪器动作/回执”确认（adapter 已预留显式参数），否则道具效果确认
+   无法从真实适配器升级为 CONFIRMED。
+6. **天黑了历史槽**：只验证了公示动画里的“第N名”（complete/partial）与正常局
+   金额槽；下一回合正常槽位显示“第N名”的历史读取按容错逻辑实现，但没有本轮
+   截图夹具，P4/P7 实机需确认。更重要的是：**DARK R2+ 的 `bidding_history` 是
+   名次而非金额**，`BiddingModelInput.own_bidding_history` 必须由调用方另行提供
+   本人实际出价金额（本人自己的出价记录）；未提供时 `bidding_input_from_read` /
+   `build_bidding_input` 直接拒绝，不拿名次冒充金额。估价输入/回归不受影响。
+   **集成缺口**：P2 的 `round_flow` 目前仍按原四参调用 `build_bidding_input`，
+   尚无实际金额生产者；P7 接线前 DARK R2+ 会安全失败为 `BIDDING_FAILED`，不能
+   视为可端到端运行。P2 的 DARK 集成测试只覆盖 R1。P4/P7 应从本人出价计划/
+   动作记录建立实际金额列表并传入（不能继续用名次）。
+7. **举报映射**：当前举报页只列 3 名对手、不含自己；要求昵称唯一匹配，匹配失败
+   或重名一律拒绝（不再按位置猜）。若 UI 调换顺序/允许4行/昵称重复，需要重新
+   提供夹具与映射规则。等级 `0` 必须数字且同一框二次重读仍为 0；`O/o/〇/○`
+   等歧义字形不猜成 0。
+8. **出价面板输入框回读**：P3 不实现 `read_bid_amount`（P3 任务未要求金额回读，
+   现有截图只有弹层打开状态）；只有 `BID_ENTRY` 标记与玩家历史读取。P4 接入
+   输入/回读时需补。
+9. **性能**：全图 OCR ~3~4s/张；三页网格 ~1s（旧/新）/4.2s（结算密集勾选图）。
+   没有像素指纹轮询、检测区域裁剪优化；实时轮询需 P4/P7 前优化，P3 只读观察
+   和离线回放不承诺帧率。
+10. **窗口/多屏**：`PixelPoint` 非负，负屏幕坐标（左侧副屏/最大化的不可见边框）
+   不支持；只验证了 1920×1080 窗口化 + DPI aware 的当前游戏。独占全屏/其它
+   分辨率/UI 改版未验证；窗口匹配在进程名可读时要求 `HTGame.exe`（只有读不到
+   进程名时才退回标题“异环”），防浏览器等同名标题误命中。实时抓屏启用前后
+   句柄复核；`--live` 会抓两帧确认 stable。
+11. **模型训练/校准**不在 P3；结算/名次等真实数据后续用于 P5 存储与校准。
+12. **旧调试截片** `对局网格采样` 是 375×976 JPEG-in-.png，带手写数字，不作为
+    当前 UI 输入。
+13. **图鉴形状** `自由数据线` 的旧模板/旧缓存与新图鉴方向不一致（§4.2），需要
+    最终裁定；P3 仅显式记录 issue，不静默改数据。
+14. **OCR 依赖**：需要 `rapidocr`/`onnxruntime`（项目依赖）；缺失时
+    `OcrUnavailableError`，不退回假读数。结果有 OCR 固有误差（数字缩写 ±1K、
+    漏字、昵称括号等），关键位由 rec-only 补读并先做格式校验，不把猜测当精确值。
+15. **页面置信度**：`PageMatch.confidence` 是当前规则先验（0.90~0.99），不是
+    OCR 统计置信度，也不作为独立安全门；`PageObservation` 仍以 stable/
+    foreground/window_ok 为准。P4/P7 必须用连续多帧同页确认（`observe_live`
+    的两帧 stable 只是起点），不要因单帧低/固定置信度把安全页判为可信动作依据。
+16. **适配器同回合的证明范围**：`round_observation_from_read` 复核对账 EXACT/
+    delta=0/页面回合一致/页面质量；但三页原始像素的“同一回合”由 CLI OCR 或
+    调用方保证。未接入高层入口的库调用/伪造 `GridCaptureResult` 不在威胁模型内。
+17. **历史/资产等冲突**：历史槽全图与局部冲突已 fail-closed；其它字段优先
+    rec-only，全图仅兜底，未逐项记录“两者同时可读但冲突”。adapter 只接受
+    HUD 报告的 issues；若未来增强区域 OCR，应为 buff/估价/资产等补冲突规则。

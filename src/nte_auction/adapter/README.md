@@ -1,12 +1,13 @@
 # 适配器（adapter）
 
-> 状态：P2 已实现**纯输入装配**（`inputs.py`）。真实感知适配、翻页合并、覆盖检查与
-> 页面质量判断属于 P3；本目录目前不读图、不点击、不写库。
+> 状态：P2 纯输入装配（`inputs.py`）已完成；**P3 真实感知适配（`perception.py`）已完成**。
+> 本目录不读图、不抓屏、不点击、不写库；读图/OCR/网格在 `perception/`，这里只做
+> “已读到的观测 → 领域对象/模型输入”的严格校验与组装。
 
-相关文档：[神经中枢](../automation/README.md)、[领域对象](../domain/README.md)、
-[模型契约](../models/README.md)。
+相关文档：[感知层](../perception/README.md)、[神经中枢](../automation/README.md)、
+[领域对象](../domain/README.md)、[模型契约](../models/README.md)。
 
-## 1. 当前接口（`inputs.py`）
+## 1. 同回合观测 → 模型输入（`inputs.py`，P2）
 
 - `resolve_total_cells(grid, infos) -> int`
   - 精确 `TotalCells` 情报优先；多条相等可用，多条不一致拒绝（`InputAssemblyError`）；
@@ -27,15 +28,71 @@
 `players` 中的退出状态由 `automation.policies.players.effective_players` 合并：
 已完成回合出价 0、屏幕已标退出、举报等级 0 三者取 OR；适配器只接收合并后的玩家。
 
-## 2. 与后续 P3 的边界
+## 2. 真实感知 → 领域观测 / 模型输入（`perception.py`，P3）
 
-P3 的感知/适配器需要先把页面帧、滚动页、OCR 与网格块处理成**已验证完整的**
-`RoundObservation`，再调用这里的纯函数。以下事情不在本文件：
+本模块只消费 `perception.hud.ScreenRead` 与 `perception.grid.GridCaptureResult`
+（见 [perception/README.md](../perception/README.md)），统一抛
+`PerceptionAssemblyError` 说明拒绝原因；**不重写** `inputs.py` 的预算、总格数或
+高价值身份规则。
 
-- 翻页/重叠对齐/覆盖检查、截断块丢弃、与当前估价对账；
-- 识别质量、冲突观测的等待/重采决策（属于中枢）；
-- 高价值身份猜测、从轮廓猜 item_id、从缩写 OCR 读数伪造精确金额；
-- 道具/退出/预算策略。
+- `page_observation_from_read(read, quality) -> PageObservation`：把帧的
+  `stable/foreground/window_ok` 传给中枢页面观测。
+- `round_observation_from_read(read, grid, *, assistant=None, require_verified=True,
+  used_instrument_this_round=None) -> RoundObservation`：
+  - 页面必须是 `AUCTION_ROUND`、页面/HUD 回合一致、`overlay=NONE`、
+    `display_mode=NORMAL` 且 `history_complete=True`（公示动画中间/完整帧都没有
+    历史槽，不能当完整快照）；
+  - **HUD issue fail-closed**：只允许已知无害的 `assistant: …（置 UNKNOWN）`；
+    历史全图/局部冲突、多行橙名牌、情报解析失败、字段未读等任何其余 issue 都拒绝；
+  - `grid.round_no` 必须等于 HUD 回合号（0 视为未校验，拒绝）；
+  - 网格必须 `complete`，默认还必须 `verified`（`complete and EXACT`）；不完整
+    即使 `require_verified=False` 也拒绝；adapter 还复核状态必须 EXACT、delta=0
+    （即使调用方伪造 `verified=True` 的 MISMATCH 对象也不放行）；
+  - `buff`、`venue` 必须已知；`system_estimate` 必须与网格 `system_estimate`
+    相等；若网格带 `buff` 也必须与页面相同；
+  - 玩家 4 人且恰好一名自己；当前/未来回合历史占位必须 0；`instrument_history`
+    目前只支持占位 0；
+  - `assistant=` 可由上一帧 Setup 读到的本人帮手补齐（只影响本人/顶层
+    `assistant`，其它玩家仍 UNKNOWN）；不传则保持 UNKNOWN。
+  - `used_instrument_this_round` P3 默认 None（局内画面无法可靠分离当前回合已用
+    仪器）；P4/P7 可由本人动作回执显式传入，不猜。
+  - `estimation_input_from_read` / `bidding_input_from_read` 直接调用
+    `build_estimation_input` / `build_bidding_input`；`bidding_input_from_read`
+    可传经 `effective_players` 合并后的 `players`，并可传 `own_bidding_history`。
+  - **天黑了 R2+**：`Player.bidding_history` 是名次；`build_bidding_input` 与
+    `bidding_input_from_read` 都需要 `own_bidding_history`（本人实际出价金额），
+    不提供直接拒绝；`estimation_input_from_read` 不受影响。绝不把名次当金额。
+    P2 `round_flow` 尚未接入实际金额生产者；P7 前 DARK R2+ 会安全失败
+    `BIDDING_FAILED`（不是错误出价），需在接线时用本人出价计划/动作记录补齐。
+- `report_observation_from_read(report_read, round_read) -> ReportObservation`：
+  - 当前版本举报页只有 **3 行对手、不含自己**；等级必须 `level_read_ok=True`，
+    任一行未读到/有“等级未读到”issue 即拒绝（绝不把读取失败当 0=已退出）；
+  - **每行昵称必须唯一匹配到上一回合的非自己玩家**；重名/OCR 不匹配/行数不符
+    一律拒绝，不再按玩家位置顺序猜。实测 4 楼局 → `[(1,59),(2,59),(3,0)]`。
+- `settlement_observation_from_read(read, grid, *, self_name,
+  require_verified_grid=True, expected_round=0) -> SettlementObservation`：
+  - 必须给 `self_name` 才判定 `SELF_WON/OTHER_WON`；空胜者不区分“流拍”与漏读，
+    拒绝不猜；`self_name` 与 winner 归一化标点/空白后**精确**比较；
+  - 关键字段读取 issue 拒绝；重算并校验 `profit_loss == actual_value - deal_price`、
+    `actual_value == system_estimate`（如有），任何“不一致/矛盾”issue 拒绝；
+    `actual_value` 必须等于网格估价；默认要求网格 `complete and verified and
+    EXACT and delta==0`；`require_verified_grid=False` 仍要求 `complete`，仅供
+    人工复核/调试，不应放行入历史库；
+  - **本仓新截图“结算-网格”三页**对账 `MISMATCH`（见 perception README §4.4），
+    默认会被拒绝作为真值。
+- `setup_observation_from_read(read, *, available_instrument_ids)`：P3 不猜可用
+  仪器，必须由 P4 从仪器栏“已使用”语义读到后显式传入；主页/弹层字段来自
+  `SetupHudObservation`。
 
-在补齐真实眼睛与手之前，`automation` 的测试使用 `tests/automation_test_helpers.py`
-的脚本化假观测和假手。
+## 3. 与后续 P4/P5/P7 的边界
+
+- 翻页/重叠对齐/覆盖检查、截断块丢弃、与当前估价对账在 `perception.grid`；
+- 识别质量、冲突观测的等待/重采决策属于中枢；
+- 高价值身份猜测、从轮廓猜 item_id、从缩写 OCR 读数伪造精确金额：不做；
+- 同回合/同批次：库入口的 `merge_grid_pages` 只信调用方给的 round/estimate/buff；
+  `observe.merge_observed_grid` 校验三帧同一 batch、质量可信、来源一致；CLI 再
+  逐页 OCR 校验页面/回合。P4/P7 必须走这些高层入口，不能把三张任意图配同参数。
+- 道具/退出/预算策略仍在 `automation`；
+- 真实 `EyePort` 的完整接线（尤其 `read_bid_amount`、`read_setup` 可用仪器、
+  跨回合上下文与 `EyePort` 的稳定轮询）属于 P4/P7；P3 的 `ReadOnlyInterpreter` /
+  `observe` 是只读观察与回放入口。

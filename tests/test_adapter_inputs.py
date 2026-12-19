@@ -12,7 +12,7 @@ from nte_auction.adapter.inputs import (
     resolve_total_cells,
 )
 from nte_auction.models.bidding import BudgetRule
-from nte_auction.models.contracts import ROUND_FACTORS
+from nte_auction.models.contracts import ROUND_FACTORS, FieldBuff
 from nte_auction.models.geometry import GridPos, GridShape
 from nte_auction.models.valuation.contracts import (
     GridItem,
@@ -215,6 +215,36 @@ class InputAssemblyTest(unittest.TestCase):
                 BudgetRule(),
                 bad_round1.players,
             )
+
+    def test_dark_multi_round_never_treats_rank_as_own_bid_amount(self) -> None:
+        observation = make_round_observation(
+            2,
+            buff=FieldBuff.DARK,
+            players=make_players(
+                own_history=(1,),
+                opponent_histories=((4,), (3,), (2,)),
+            ),
+        )
+        # 天黑了 R2：Player.bidding_history 是名次，不是金额。没有独立金额来源必须拒绝。
+        with self.assertRaisesRegex(InputAssemblyError, "own_bidding_history"):
+            build_bidding_input(
+                observation,
+                make_valuation_output(),
+                BudgetRule(),
+                observation.players,
+            )
+        # 调用方明确给出本人实际金额后，名次仍留在 players，金额只进 own_bidding_history。
+        actual: tuple[int, ...] = (700_000, 0, 0, 0, 0, 0)
+        model_input = build_bidding_input(
+            observation,
+            make_valuation_output(),
+            BudgetRule(),
+            observation.players,
+            own_bidding_history=actual,
+        )
+        self.assertEqual(model_input.own_bidding_history, actual)
+        self.assertEqual(model_input.players[0].bidding_history, (1, 0, 0, 0, 0, 0))
+        self.assertIs(model_input.players[0].is_myself, True)
 
 
 if __name__ == "__main__":

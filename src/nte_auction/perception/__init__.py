@@ -1,5 +1,198 @@
-"""眼睛（截图/OCR/网格识别）占位包：旧实现已清理，后续按新契约重建。
+"""感知层“眼睛”：窗口定位/只读抓屏、OCR/HUD、三页网格采集与只读观察模式。
 
-第三方识别代码、模板与物品缓存保留在 ``perception/vendor/``，来源与许可说明见
-``src/nte_auction/perception/README.md``。
+P3 已完成。主要入口：
+- 归一化与坐标：``frame`` 的 ``Frame`` / ``normalize_frame`` / ``load_frame_file``；
+- 窗口与截图：``window.find_game_window``、``capture.find_and_capture_game``；
+- 页面/HUD：``hud.ReadOnlyInterpreter``（输入 1920×1080 RGB 客户区图）；
+- 网格：``grid.merge_grid_pages``（顶/中/底三页 → 整仓 → 对账）；
+- 只读观察 CLI：``python -m nte_auction.perception.observe``；
+- 详细边界与实机约定见本目录 ``README.md``。
+
+本包不导入键鼠输入实现；``vendor/`` 为第三方旧识别器，仅通过内部桥接调用。
 """
+
+from __future__ import annotations
+
+from .capture import (
+    CaptureOutcome,
+    CurrentWindowCheck,
+    PillowScreenSource,
+    ScreenSource,
+    capture_client,
+    find_and_capture_game,
+)
+from .catalog_bridge import (
+    CatalogLookup,
+    LegacyCatalogBridge,
+    MinValueResult,
+    create_vendor_database,
+)
+from .frame import (
+    DESIGN_HEIGHT,
+    DESIGN_WIDTH,
+    DesignPoint,
+    Frame,
+    FrameCoordinateError,
+    FrameQuality,
+    FrameSource,
+    FrameTransform,
+    PixelPoint,
+    PixelRect,
+    PixelSize,
+    cover_view_rect,
+    load_frame_file,
+    normalize_frame,
+)
+from .grid import (
+    DEFAULT_GRID,
+    GridCaptureError,
+    GridCaptureResult,
+    GridCoverage,
+    GridGeometry,
+    GridItemConversion,
+    GridPageObservation,
+    GridPageRole,
+    GridReconciliation,
+    GridReconciliationStatus,
+    RecognizedBlock,
+    evaluate_grid_coverage,
+    grid_items_from_recognized,
+    merge_grid_pages,
+    reconcile_grid,
+    recognize_single_grid_page,
+)
+from .hud import (
+    ReadOnlyInterpreter,
+    ReportHudObservation,
+    ReportRowObservation,
+    ScreenRead,
+    SelfDetection,
+    SettlementHudObservation,
+    SetupHudObservation,
+    detect_self_player,
+    measure_nameplate_orange_ratios,
+)
+from .observations import (
+    InfoParseResult,
+    RevealedBid,
+    RevealedBidKind,
+    RoundDisplayMode,
+    RoundHudObservation,
+    merge_info_observations,
+    parse_info_observations,
+    parse_info_statement,
+    parse_info_window,
+)
+from .ocr import (
+    OcrError,
+    OcrExecutionError,
+    OcrReader,
+    OcrRegion,
+    OcrToken,
+    OcrUnavailableError,
+    RapidOcrReader,
+)
+from .page import (
+    HomeOverlay,
+    PageMatch,
+    RoundOverlay,
+    classify_home_overlay,
+    classify_page,
+    classify_round_overlay,
+    find_round_number,
+    match_round_number,
+)
+from .window import (
+    GAME_PROCESS_NAME,
+    GAME_TITLE_KEYWORD,
+    LocatedWindow,
+    PerceptionPlatformError,
+    ensure_dpi_awareness,
+    find_game_window,
+    find_game_windows,
+    recheck_located_window,
+)
+
+__all__: list[str] = [
+    "CaptureOutcome",
+    "CatalogLookup",
+    "CurrentWindowCheck",
+    "DEFAULT_GRID",
+    "DESIGN_HEIGHT",
+    "DESIGN_WIDTH",
+    "DesignPoint",
+    "Frame",
+    "FrameCoordinateError",
+    "FrameQuality",
+    "FrameSource",
+    "FrameTransform",
+    "GAME_PROCESS_NAME",
+    "GAME_TITLE_KEYWORD",
+    "GridCaptureError",
+    "GridCaptureResult",
+    "GridCoverage",
+    "GridGeometry",
+    "GridItemConversion",
+    "GridPageObservation",
+    "GridPageRole",
+    "GridReconciliation",
+    "GridReconciliationStatus",
+    "HomeOverlay",
+    "InfoParseResult",
+    "LegacyCatalogBridge",
+    "LocatedWindow",
+    "MinValueResult",
+    "OcrError",
+    "OcrExecutionError",
+    "OcrReader",
+    "OcrRegion",
+    "OcrToken",
+    "OcrUnavailableError",
+    "PageMatch",
+    "PerceptionPlatformError",
+    "PillowScreenSource",
+    "PixelPoint",
+    "PixelRect",
+    "PixelSize",
+    "RapidOcrReader",
+    "ReadOnlyInterpreter",
+    "RecognizedBlock",
+    "ReportHudObservation",
+    "ReportRowObservation",
+    "RevealedBid",
+    "RevealedBidKind",
+    "RoundDisplayMode",
+    "RoundHudObservation",
+    "RoundOverlay",
+    "ScreenRead",
+    "ScreenSource",
+    "SelfDetection",
+    "SettlementHudObservation",
+    "SetupHudObservation",
+    "capture_client",
+    "classify_home_overlay",
+    "classify_page",
+    "classify_round_overlay",
+    "cover_view_rect",
+    "create_vendor_database",
+    "detect_self_player",
+    "ensure_dpi_awareness",
+    "evaluate_grid_coverage",
+    "find_and_capture_game",
+    "find_game_window",
+    "find_game_windows",
+    "find_round_number",
+    "grid_items_from_recognized",
+    "load_frame_file",
+    "match_round_number",
+    "measure_nameplate_orange_ratios",
+    "merge_grid_pages",
+    "merge_info_observations",
+    "normalize_frame",
+    "parse_info_observations",
+    "parse_info_statement",
+    "parse_info_window",
+    "reconcile_grid",
+    "recognize_single_grid_page",
+    "recheck_located_window",
+]

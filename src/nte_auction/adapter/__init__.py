@@ -1,9 +1,4 @@
-"""感知/记录 → 模型输入的适配层。
-
-当前实现纯函数装配器 ``adapter.inputs``：从已确认完整的回合观测构造
-``EstimationModelInput`` / ``BiddingModelInput``。真实感知的翻页合并、
-覆盖检查与质量判断属于 P3。
-"""
+"""感知/记录 → 模型输入与领域观测的适配层。"""
 
 from .inputs import (
     InputAssemblyError,
@@ -11,10 +6,28 @@ from .inputs import (
     build_estimation_input,
     resolve_total_cells,
 )
+from .perception import (
+    PerceptionAssemblyError,
+    bidding_input_from_read,
+    estimation_input_from_read,
+    page_observation_from_read,
+    report_observation_from_read,
+    round_observation_from_read,
+    settlement_observation_from_read,
+    setup_observation_from_read,
+)
 
 __all__: list[str] = [
     "InputAssemblyError",
+    "PerceptionAssemblyError",
+    "bidding_input_from_read",
     "build_bidding_input",
     "build_estimation_input",
+    "estimation_input_from_read",
+    "page_observation_from_read",
+    "report_observation_from_read",
     "resolve_total_cells",
+    "round_observation_from_read",
+    "settlement_observation_from_read",
+    "setup_observation_from_read",
 ]
