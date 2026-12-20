@@ -17,7 +17,7 @@ from nte_auction.perception.frame import (
     FrameQuality,
     FrameSource,
     PixelRect,
-    normalize_frame,
+    frame_from_image,
 )
 from nte_auction.perception.hud import ReadOnlyInterpreter
 from nte_auction.perception.ocr import OcrReader, OcrRegion, OcrToken
@@ -77,6 +77,22 @@ class LiveCaptureRecheckTest(unittest.TestCase):
         self.assertEqual(source.calls, 1)
         self.assertEqual(recheck.call_count, 2)
 
+    def test_non_1920x1080_window_is_rejected_before_grab_or_recheck(self) -> None:
+        window = _window(client_rect=PixelRect(100, 100, 1280, 720))
+        source = _CountingSource(Image.new("RGB", (1280, 720), (3, 4, 5)))
+        with mock.patch(
+            "nte_auction.perception.capture.recheck_located_window"
+        ) as recheck:
+            outcome = capture_client(
+                window, source=source, validate_current=CurrentWindowCheck.ALWAYS
+            )
+        self.assertFalse(outcome.ok)
+        self.assertIsNone(outcome.frame)
+        self.assertEqual(source.calls, 0)
+        recheck.assert_not_called()
+        self.assertIn("1920×1080", outcome.error or "")
+        self.assertIn("1280×720", outcome.error or "")
+
     def test_window_lost_before_capture_refuses_to_grab(self) -> None:
         window = _window()
         source = _CountingSource(Image.new("RGB", (1920, 1080), (3, 4, 5)))
@@ -106,6 +122,22 @@ class LiveCaptureRecheckTest(unittest.TestCase):
         self.assertIsNone(outcome.frame)
         self.assertEqual(source.calls, 1)
         self.assertIn("窗口状态变化", outcome.error or "")
+
+    def test_client_geometry_change_before_capture_refuses_to_grab(self) -> None:
+        window = _window()
+        moved = _window(client_rect=PixelRect(100, 100, 1280, 720))
+        source = _CountingSource(Image.new("RGB", (1920, 1080), (3, 4, 5)))
+        with mock.patch(
+            "nte_auction.perception.capture.recheck_located_window",
+            side_effect=[moved],
+        ):
+            outcome = capture_client(
+                window, source=source, validate_current=CurrentWindowCheck.ALWAYS
+            )
+        self.assertFalse(outcome.ok)
+        self.assertIsNone(outcome.frame)
+        self.assertEqual(source.calls, 0)
+        self.assertIn("客户区已变化", outcome.error or "")
 
     def test_client_geometry_change_during_capture_is_rejected(self) -> None:
         window = _window()
@@ -199,9 +231,8 @@ class _EmptyReader(OcrReader):
 
 
 def _capture_frame(image: Image.Image) -> Frame:
-    return normalize_frame(
+    return frame_from_image(
         image,
-        PixelRect(0, 0, 1920, 1080),
         frame_id=7,
         batch_id=8,
         quality=FrameQuality(

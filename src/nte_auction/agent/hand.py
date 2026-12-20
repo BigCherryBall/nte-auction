@@ -550,7 +550,12 @@ class GameHand:
     def use_instrument(
         self, attempt_id: str, instrument_id: InstrumentId
     ) -> InputReceipt:
-        """回合页 → 「仪器」→ 选择当前配置组的指定仪器行 → 「使用」。"""
+        """回合页 → 「仪器」→ 选择当前配置组的指定仪器行 → 「使用」。
+
+        只有 6 件组的局内仪器列表带滚动条：第 6 行先滚到底，前 5 行先滚到顶
+        （游戏会记住上次滚动位置）。3 件/5 件组直接可见、没有滚动条，不能点
+        滚动条列——点在列表空白会被游戏当作点弹层外面而直接关闭仪器窗口。
+        """
         if not isinstance(instrument_id, InstrumentId):
             return self._refused(
                 attempt_id,
@@ -594,10 +599,12 @@ class GameHand:
             # 第 6 行位于列表底部以下；先点滚动条底部箭头把列表滚到底再点该行。
             self._click_target(run, UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_BOTTOM)
             run.pause(0.7)
-        else:
+        elif self._calibration.round_instrument_uses_scrollbar(
+            self._instrument_group
+        ):
             # 游戏会记住仪器列表上次的滚动位置（P4 实机曾滚到底用第 6 行）；若
             # 不归零，第 2 行坐标会命中滚动后上移的列表行。先点顶部箭头到顶，
-            # 再按固定标定行点击；已在顶部时该点击无副作用。
+            # 再按固定标定行点击。只有 6 件组有滚动条，3/5 件组绝不能点这一列。
             self._click_target(run, UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_TOP)
             run.pause(0.45)
         run.click(row_point)
@@ -842,6 +849,26 @@ class GameHand:
             run.pause(0.55)
             self._click_target(run, UiTarget.GRID_SCROLL_MIDDLE_TRACK)
             run.pause(0.75)
+        return run.finish()
+
+    def flush_grid_scrollbar(self, attempt_id: str) -> InputReceipt:
+        """网格开拍前的快速预滚：中部→底部→顶部，消掉首见藏品动画。
+
+        用户 2026-12-20 口径：三次点击须在约 1 秒内完成，只用于让本局藏品
+        第一次进入视野的过场动画先播完；不是正式采样，不抓图。预滚结束后
+        仍由正式的顶→中→底三页采样重新点击并抓屏，采样完成后还会点顶部收尾。
+        每次点击实际约 0.15s（移动 0.09 + 按住 0.06），加两次 0.12s 间隔与
+        最后 0.24s 等待，总计约 0.93s。
+        """
+        run: ActionRun = self._begin(
+            attempt_id, ActionKind.SCROLL_GRID, "grid_flush"
+        )
+        self._click_target(run, UiTarget.GRID_SCROLL_MIDDLE_TRACK)
+        run.pause(0.12)
+        self._click_target(run, UiTarget.GRID_SCROLL_BOTTOM_ARROW)
+        run.pause(0.12)
+        self._click_target(run, UiTarget.GRID_SCROLL_TOP_ARROW)
+        run.pause(0.24)
         return run.finish()
 
 

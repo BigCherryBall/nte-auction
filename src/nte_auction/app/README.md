@@ -285,8 +285,27 @@ $env:PYTHONPATH='src'
   回执 `SENT` 时登记道具证据；`LiveRoundContext.used_instrument_for()` 供适配器。
 - `live_eye.py`：真实 `EyePort`（见 `live_eye` 细节）；`read_setup` 按用户
   bug1 口径**始终点开仪器栏一次**，按“一键补全”区分情况2，再返回当前组/可用
-  或完整状态；完整回合采用“单次全图 HUD + 三页稳定抓屏 + 模板合并”，带快速
-  页面/金额区域探针与 1.5s 回合观察缓存。
+  或完整状态；完整回合采用“单次全图 HUD + 预滚/顶中底/回顶采样 + 固定切片合并”，
+  三页稳定抓屏只比较纯网格 ROI（`GRID_VIEW_BOX`，10×10/566×564），带快速页面/
+  金额区域探针与 1.5s 回合观察缓存。抓屏/帧只接受恰好 1920×1080 客户区（不缩放/
+  不裁剪；非该尺寸抓屏前失败）。用仪器确认前先等效果动画落地（`instrument_flow.py`
+  的 3.5s settle，防止初始 HUD 仍是旧估价）。`天黑了` R2+ 的彩色名次药丸读取见
+  perception §11.2。
+- **全局调试模式**：`data/debug_mode` 文件存在（或 `NTE_AUCTION_DEBUG=1`）时，
+  `RealRunSessionFactory` 把 `data/debug_grid` 传给 `GameEye`；每次回合/结算网格
+  完成（无论对账是否通过）都会保存纯网格三页采样（每页 `GRID_VIEW_BOX` 10 行裁切）、
+  25 行 `stitched.png`（`GRID_STITCHED_BOX` 566×1410）与 `meta.json`（`pages` 只含
+  `index/role/sampled_rows/frame_id`，另含识别/对账）；保存失败只记日志，不影响运行。
+  删除标记文件即关闭。手动采样可用独立脚本 `scripts/grid_sample_debug.py`（直接调用
+  `merge_grid_pages` 做固定切片直拼 566×1410，无偏移自检/numpy/重复识别；见 P7 报告
+  §5.9）。
+- 网格合并（2026-12-20 23:xx 简化）：`read_round`/`read_settlement` 调
+  `merge_observed_grid(frames, system_estimate=..., buff=..., round_no=...)`（无
+  `fixed_slices`/`layout` 参数）→ 固定切片 `grid.merge_grid_pages`：顶 R1–R8、中
+  R9–R18、底 R19–R25 无重叠直拼 566×1410，仅此一条路径。**不做**中页自动对齐、
+  coverage/重复页/空页拦截，**没有旧自动对齐 fallback**；小仓/空仓同样信任抓图。
+  `GRID_VIEW_BOX`=566×564、`GRID_STITCHED_BOX`=566×1410；简化记录与小仓/空仓回归
+  见 P7 报告 §5.9（旧 `fixed_slices`/`merge_fixed_grid_pages` 等 API 已删除）。
 - `live_setup.py`：`LiveSetupController`（`SetupPreparationPort`）；真实会话
   工厂默认注入。它先完整 OCR 读一次主页，再以**单面板 + 固定小区域 rec-only
   只读轮询**完成准备：先补全当前组（即使当前是未录入的旧组，也先补全再切走）

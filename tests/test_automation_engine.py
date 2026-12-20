@@ -553,6 +553,24 @@ class InstrumentPolicyIntegrationTest(unittest.TestCase):
             trace.index("read_round"),
         )
 
+    def test_instrument_confirmation_waits_for_effect_settle(self) -> None:
+        # 实机确认帧滞后约 1.7~2.9s：SENT 后先等效果动画（默认 3.5s；
+        # 测试 action_timeout=1s 时按 1/4 上限缩放为 0.25s），再读确认帧，
+        # 避免初始 HUD 还是旧估价、三页却已是新状态。
+        policies = (
+            direct_instrument((InstrumentId.LARGE_APPRAISAL,)),
+            no_instrument(),
+            no_instrument(),
+            no_instrument(),
+            no_instrument(),
+            no_instrument(),
+        )
+        config = make_config(policies=policies)
+        world = FakeAuctionWorld(config)
+        outcome = make_engine(world, self.ledger).run()
+        self.assertEqual(outcome.status, RunStatus.COMPLETED)
+        self.assertIn(0.25, world.clock.sleeps)
+
 
 class ExitAndBidGateTest(unittest.TestCase):
     def setUp(self) -> None:

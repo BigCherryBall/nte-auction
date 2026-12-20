@@ -506,6 +506,30 @@ class _ReadContext:
         return tuple(token.text for token in tokens_in_region(self.tokens, region))
 
 
+@dataclass(frozen=True, slots=True)
+class _DarkRankPillRead:
+    """“天黑了”R2+ 历史槽里的彩色名次药丸读取结果。
+
+    ``found=True`` 表示已经在槽位下半部找到足够宽的彩色药丸；此后即使数字
+    没识别出来，调用方也不得退回 rec-only 猜值（会把红底「1」误读成 0）。
+    """
+
+    found: bool
+    value: HistoryValue = HistoryValue(ok=False)
+
+
+_RANK_PILL_MIN_SATURATION: int = 45
+_RANK_PILL_MIN_CHANNEL: int = 70
+_RANK_PILL_ROW_FRACTION: float = 0.30
+_RANK_PILL_MIN_HEIGHT: int = 8
+_RANK_PILL_MAX_HEIGHT: int = 28
+_RANK_PILL_MIN_WIDTH: int = 20
+_RANK_PILL_MIN_ASPECT: float = 2.5
+_RANK_PILL_WHITE_MIN: int = 130
+_RANK_PILL_WHITE_MAX_SATURATION: int = 50
+_RANK_PILL_MIN_GLYPH_PIXELS: int = 12
+
+
 def _read_estimate(ctx: _ReadContext) -> _IntRead:
     """rec-only 优先；失败再用全图 token（兼容“当前估价：1”+“108,307”拆行）。"""
     rec_text: str = ctx.rec(ESTIMATE_REGION)
@@ -671,6 +695,121 @@ def _history_region(row_index: int, col_index: int) -> OcrRegion:
     row_band: tuple[int, int] = HISTORY_ROW_BANDS[row_index]
     col_band: tuple[int, int] = HISTORY_COL_BANDS[col_index]
     return OcrRegion(col_band[0], row_band[0], col_band[1], row_band[1])
+
+
+def _read_dark_rank_pill(
+    image: Image.Image, region: OcrRegion, ocr: OcrReader
+) -> _DarkRankPillRead:
+    """读取“天黑了”R2+ 槽位下方的彩色名次药丸（蓝3/橙2/红1/绿4）。
+
+    P7 实机 2026-12-20：DARK 的 R2+ 正常槽位不是 ``第N名``，而是
+    **彩色圆角药丸 + 白字单个名次**。全图 det 会漏掉青/红等对比度较低的药丸，
+    rec-only 又把红底「1」读成 0、把绿底「4」读成 6；旧的“黑底白字”小字形
+    兜底也因药丸底色不是黑色而失败。这里只按已观察到的稳定视觉结构：
+    高饱和填充行（连续 8..28px）、药丸宽高比 >=2.5、内部清晰白字，
+    重建为黑字白底放大 48px 后 rec-only。只接受 1..4 的名次；
+    找不到药丸时让调用方保留原有标准/退出槽读取路径。
+    """
+    if image.size != (DESIGN_WIDTH, DESIGN_HEIGHT):
+        return _DarkRankPillRead(found=False)
+    crop: Image.Image = image.crop(
+        (region.x0, region.y0, region.x1, region.y1)
+    ).convert("RGB")
+    arr: np.ndarray = np.asarray(crop, dtype=np.int16)
+    height, width = arr.shape[:2]
+    if height < 20 or width < 20:
+        return _DarkRankPillRead(found=False)
+
+    high: np.ndarray = arr.max(axis=2)
+    low: np.ndarray = arr.min(axis=2)
+    colored: np.ndarray = ((high - low) >= _RANK_PILL_MIN_SATURATION) & (
+        high >= _RANK_PILL_MIN_CHANNEL
+    )
+    row_fraction: np.ndarray = colored.mean(axis=1)
+    colored_rows: np.ndarray = np.where(row_fraction >= _RANK_PILL_ROW_FRACTION)[0]
+    if colored_rows.size < _RANK_PILL_MIN_HEIGHT:
+        return _DarkRankPillRead(found=False)
+
+    groups: list[tuple[int, int]] = []
+    start: int = int(colored_rows[0])
+    previous: int = start
+    for raw_y in colored_rows[1:]:
+        y: int = int(raw_y)
+        if y != previous + 1:
+            groups.append((start, previous + 1))
+            start = y
+        previous = y
+    groups.append((start, previous + 1))
+
+    best: tuple[int, int, int, int, int] | None = None
+    for group_y0, group_y1 in groups:
+        pill_height: int = group_y1 - group_y0
+        if not _RANK_PILL_MIN_HEIGHT <= pill_height <= _RANK_PILL_MAX_HEIGHT:
+            continue
+        band: np.ndarray = colored[group_y0:group_y1]
+        col_fraction: np.ndarray = band.mean(axis=0)
+        xs: np.ndarray = np.where(col_fraction >= 0.5)[0]
+        if xs.size == 0:
+            continue
+        pill_x0: int = int(xs[0])
+        pill_x1: int = int(xs[-1]) + 1
+        pill_width: int = pill_x1 - pill_x0
+        if pill_width < _RANK_PILL_MIN_WIDTH:
+            continue
+        if pill_width < pill_height * _RANK_PILL_MIN_ASPECT:
+            continue
+        area: int = pill_width * pill_height
+        if best is None or area > best[0]:
+            best = (area, pill_x0, group_y0, pill_x1, group_y1)
+    if best is None:
+        return _DarkRankPillRead(found=False)
+
+    _, pill_x0, pill_y0, pill_x1, pill_y1 = best
+    inner: np.ndarray = arr[
+        pill_y0 + 2 : pill_y1 - 2,
+        pill_x0 + 3 : pill_x1 - 3,
+    ]
+    if inner.shape[0] < 6 or inner.shape[1] < 8:
+        return _DarkRankPillRead(found=True)
+    inner_sat: np.ndarray = inner.max(axis=2) - inner.min(axis=2)
+    white: np.ndarray = (inner.min(axis=2) >= _RANK_PILL_WHITE_MIN) & (
+        inner_sat <= _RANK_PILL_WHITE_MAX_SATURATION
+    )
+    glyph_ys, glyph_xs = np.where(white)
+    if glyph_xs.size < _RANK_PILL_MIN_GLYPH_PIXELS:
+        return _DarkRankPillRead(found=True)
+    glyph: np.ndarray = white[
+        int(glyph_ys.min()) : int(glyph_ys.max()) + 1,
+        int(glyph_xs.min()) : int(glyph_xs.max()) + 1,
+    ]
+    if glyph.shape[0] < 8 or glyph.shape[1] < 2:
+        return _DarkRankPillRead(found=True)
+
+    glyph_img: Image.Image = Image.fromarray(
+        np.where(glyph, 0, 255).astype("uint8")
+    )
+    target_height: int = 48
+    target_width: int = max(
+        1, int(round(glyph_img.width * target_height / glyph_img.height))
+    )
+    resized: Image.Image = glyph_img.resize(
+        (target_width, target_height), Image.Resampling.LANCZOS
+    )
+    pad: int = 8
+    canvas: Image.Image = Image.new(
+        "L", (target_width + 2 * pad, target_height + 2 * pad), 255
+    )
+    canvas.paste(resized, (pad, pad))
+    text: str = ocr.read_region(
+        canvas.convert("RGB"), OcrRegion(0, 0, canvas.width, canvas.height)
+    )
+    parsed: HistoryValue = parse_history_value(text, allow_small_int=True)
+    if not parsed.ok or not 1 <= parsed.value <= 4:
+        return _DarkRankPillRead(found=True)
+    return _DarkRankPillRead(
+        found=True,
+        value=HistoryValue(ok=True, value=parsed.value, is_rank=True),
+    )
 
 
 def _read_history_glyph_value(
@@ -875,38 +1014,69 @@ def read_round_hud(
                     rec_text, allow_small_int=True
                 )
                 chosen: HistoryValue = full_value
-                if not full_value.ok:
-                    # 全图漏掉的极小数字：先尝试像素隔离字形；失败才退回局部读出。
-                    glyph_value: HistoryValue = _read_history_glyph_value(
+                handled_by_rank_pill: bool = False
+                if buff is FieldBuff.DARK:
+                    # “天黑了”R2+ 的历史槽是彩色名次药丸（不是金额）。药丸上的
+                    # 单个数字全图 det 经常漏检，rec-only 又会把 1 读成 0/6；
+                    # 找到药丸后只信药丸取出的名次，不再退回 rec-only 猜。
+                    rank_read: _DarkRankPillRead = _read_dark_rank_pill(
                         ctx.image, region, ctx.ocr
                     )
-                    if glyph_value.ok:
-                        chosen = glyph_value
-                    elif rec_value.ok:
-                        chosen = rec_value
-                elif full_value.ok and rec_value.ok:
-                    same: bool = (
-                        full_value.value == rec_value.value
-                        and full_value.is_rank == rec_value.is_rank
-                    )
-                    if not same:
-                        # K/M 缩写是游戏对历史出价的正式展示（如 1.01M / 888.89K），
-                        # 本身只保留有限精度；rec-only 小区域常丢前导数字（P7 实机：
-                        # 全图 1.01M、888.89K；局部 1.0M、88.89K）。全图 token 对这类
-                        # 小字明显更可信，且 P2 模型只把历史金额当“近似出价”使用；
-                        # 因此全图成功解析为 K/M 缩写时，不因局部不一致否掉历史完整。
-                        if _is_abbreviated_history_text(full_text):
-                            pass
+                    if rank_read.found:
+                        handled_by_rank_pill = True
+                        if rank_read.value.ok:
+                            if (
+                                full_value.ok
+                                and full_value.value != rank_read.value.value
+                            ):
+                                history_complete = False
+                                issues.append(
+                                    f"history[{row_index + 1}][{col_index + 1}]: "
+                                    f"全图({full_value.value})与彩色名次药丸"
+                                    f"({rank_read.value.value})不一致，"
+                                    "采用彩色名次药丸"
+                                )
+                            chosen = rank_read.value
                         else:
-                            history_complete: bool = False
+                            history_complete = False
                             issues.append(
                                 f"history[{row_index + 1}][{col_index + 1}]: "
-                                f"全图({full_value.value})与局部({rec_value.value})不一致，采用全图"
+                                "彩色名次药丸未读到合法名次"
                             )
+                            chosen = HistoryValue(ok=False)
+                if not handled_by_rank_pill:
+                    if not full_value.ok:
+                        # 全图漏掉的极小数字：先尝试像素隔离字形；失败才退回局部读出。
+                        glyph_value: HistoryValue = _read_history_glyph_value(
+                            ctx.image, region, ctx.ocr
+                        )
+                        if glyph_value.ok:
+                            chosen = glyph_value
+                        elif rec_value.ok:
+                            chosen = rec_value
+                    elif full_value.ok and rec_value.ok:
+                        same: bool = (
+                            full_value.value == rec_value.value
+                            and full_value.is_rank == rec_value.is_rank
+                        )
+                        if not same:
+                            # K/M 缩写是游戏对历史出价的正式展示（如 1.01M / 888.89K），
+                            # 本身只保留有限精度；rec-only 小区域常丢前导数字（P7 实机：
+                            # 全图 1.01M、888.89K；局部 1.0M、88.89K）。全图 token 对这类
+                            # 小字明显更可信，且 P2 模型只把历史金额当“近似出价”使用；
+                            # 因此全图成功解析为 K/M 缩写时，不因局部不一致否掉历史完整。
+                            if _is_abbreviated_history_text(full_text):
+                                pass
+                            else:
+                                history_complete = False
+                                issues.append(
+                                    f"history[{row_index + 1}][{col_index + 1}]: "
+                                    f"全图({full_value.value})与局部({rec_value.value})不一致，采用全图"
+                                )
                 if chosen.ok:
                     histories[row_index][col_index] = chosen.value
-                else:
-                    history_complete: bool = False
+                elif not handled_by_rank_pill:
+                    history_complete = False
                     issues.append(f"history[{row_index + 1}][{col_index + 1}]: 未读到合法值")
     elif display_mode is RoundDisplayMode.BID_REVEAL_PARTIAL:
         valid_count: int = 0

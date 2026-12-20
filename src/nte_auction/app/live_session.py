@@ -316,6 +316,11 @@ class RealRunSessionFactory:
         context: LiveRoundContext = LiveRoundContext()
         observer: ScreenObserver = self._build_observer()
         environment: EnvironmentPort = self._build_environment(observer)
+        grid_debug_dir: Path | None = (
+            self._paths.grid_debug_dir
+            if self._paths.debug_mode_enabled()
+            else None
+        )
         eye: GameEye = GameEye(
             hand=hand_obj,
             clock=clock,
@@ -324,6 +329,7 @@ class RealRunSessionFactory:
             observer=observer,
             run_id=request.run_id,
             failure_capture_dir=self._paths.data_dir / "logs" / "failures",
+            grid_debug_dir=grid_debug_dir,
         )
         setup_preparer: SetupPreparationPort | None = None
         if (

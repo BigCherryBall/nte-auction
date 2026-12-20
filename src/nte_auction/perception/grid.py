@@ -1,22 +1,17 @@
-"""完整网格采集：三页对齐、整仓重建、旧识别结果转换与当前估价对账。
+"""固定 1920×1080 网格：三页固定切片直拼、模板识别与当前估价对账。
 
-输入约定（本模块只处理已归一化图像，不负责截图/滚动/点击/OCR）：
+输入约定（本模块只处理图像，不负责截图/滚动/点击/OCR）：
 - 恰好 3 张 1920×1080 RGB 页面，顺序固定为「滚到顶 / 中 / 底」；
-- 首张绝对偏移 0；末张绝对偏移 ``(rows - view_rows) * cell_size``（滚动到底）；
-- 中间页在 ``[5*cell_size, 10*cell_size]`` 内用上下两页重叠区的灰度平均绝对差
-  在整像素候选上搜索，允许任意小数行、允许顶页与中页完全不重叠；
-- 对齐后按 25 行画布逐行选取「完整包含该行且距视口上下边最远」的页做纵向
-  亚像素重采样，再调用旧 ``vendor.grid_recognizer.recognize_frame(..., rows=25,
-  refine=False)``，避免长图累计漂移。
+- 顶页取 R1–R8、中页取 R9–R18、底页取 R19–R25，三片无重叠直拼成
+  566×1410，再贴回 1920×1622 画布调用 ``vendor.grid_recognizer``；
+- 不搜索中页偏移、不做重复页/空页/覆盖率推断：三页由固定滚动点击产生，
+  小仓/空仓的中页与底页可以几乎相同甚至全空，仍按固定切片信任它们。
 
-结果语义（重要）：
-- ``complete``：覆盖/结构完整——所有 25 行都被至少一页完整覆盖、三页有效、
-  无截断/越界/轮廓重叠等结构问题。它**不等于**“识别全对”。
-- ``reconciliation.status``：图鉴最低价下界与 ``system_estimate`` 的对账状态。
+结果语义：
+- ``complete``：识别转换结构完整（无页边缘截断、越界、轮廓重叠等）；
+- ``reconciliation.status``：图鉴最低价下界与 ``system_estimate`` 的对账状态；
 - ``verified``：仅当 ``complete=True``、``status == EXACT`` 且没有任何
-  ``conversion.issues``（低置信/partial/shape 冲突等）时为 True。未读到当前估价
-  （``system_estimate == 0``）不算 verified；结算画面那种 1×1 勾选遮罩导致的
-  MISMATCH 也不能放行。
+  ``conversion.issues``（低置信/partial/shape 冲突等）时为 True。
 
 对账下界（沿用 perception/README §4.3）：
 - 已知身份：图鉴 ``value``；``GOLD_DOUBLE`` 时金色 ×2，``PURPLE_DOUBLE`` 时紫色 ×2；
@@ -35,9 +30,7 @@ from enum import Enum
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
-import numpy as np
 from PIL import Image
-from numpy.typing import NDArray
 
 from nte_auction.models.catalog import (
     UNKNOWN_ITEM_ID,
@@ -72,86 +65,42 @@ if TYPE_CHECKING:
         RecognizedItem,
     )
 
-# ── 1920×1080 基准网格（已在新旧 1080p 截图上验证） ────────────────────────
-DEFAULT_ORIGIN_X: float = 1313.86
-DEFAULT_ORIGIN_Y: float = 212.25
-DEFAULT_CELL_SIZE: float = 56.29
-DEFAULT_COLS: int = GRID_COLS
-DEFAULT_ROWS: int = GRID_ROWS
-DEFAULT_VIEW_ROWS: int = 10
+# ── 1920×1080 固定网格标定（与 agent/layout.py 的 1080p 点击坐标配套） ─────
+GRID_ORIGIN_X: float = 1313.86
+GRID_ORIGIN_Y: float = 212.25
+GRID_CELL_SIZE: float = 56.29
 
 EXPECTED_PAGE_COUNT: int = 3
 PAGE_WIDTH: int = 1920
 PAGE_HEIGHT: int = 1080
 PAGE_MODE: str = "RGB"
 
-# 对齐/覆盖阈值（像素；均以 1920×1080 网格区域为基准）
-EDGE_MARGIN_RATIO: float = 0.45          # 重叠区两端各让开约 0.45 格，避开视口边缘残行
-MIN_OVERLAP_SPAN_RATIO: float = 0.5      # 修剪后不足半格的重叠段不修剪，直接整段参与加权
-ALIGNMENT_MAX_MEAN_ABS_DIFF: float = 12.0  # 中间页最佳对齐的平均灰度差上限（旧≈3.2 新≈7.5 结算≈4.6）
-DUPLICATE_PAGE_MAX_MEAN_ABS_DIFF: float = 2.0  # 两页灰度平均差低于此值视为重复页（未滚动）
-COVERAGE_TOLERANCE_PX: float = 1.0       # 行完整可见的边界容差（抵消亚像素取整/截图抖动）
-CANVAS_X_PAD_PX: int = 8                 # 画布只画网格列区域，左右各留少量模板匹配 ROI 余量
+# 固定滚动点击后三页的取图框（1920×1080 原图坐标，左闭右开）。
+# 顶 R1–R8（566×451）、中 R9–R18（566×564）、底 R19–R25（566×395），
+# 无重叠直拼 566×1410；右边框 +2px，下边框 +2px。
+GRID_SLICE_BOXES: tuple[tuple[int, int, int, int], ...] = (
+    (1313, 212, 1879, 663),
+    (1313, 212, 1879, 776),
+    (1313, 381, 1879, 776),
+)
+GRID_SLICE_ROW_RANGES: tuple[tuple[int, int], ...] = (
+    (0, 8),
+    (8, 18),
+    (18, 25),
+)
+# 10 行可视网格（抓图稳定比较 / debug 单页）；25 行整仓裁切框与画布尺寸。
+GRID_VIEW_BOX: tuple[int, int, int, int] = (1313, 212, 1879, 776)
+GRID_STITCHED_BOX: tuple[int, int, int, int] = (1313, 212, 1879, 1622)
+GRID_CANVAS_SIZE: tuple[int, int] = (1920, 1622)
+
 LOW_CONFIDENCE_IDENTITY_SCORE: float = 0.65  # 低于此分的已匹配身份只记 issue，不静默丢弃
 
 
-# ── 错误/几何 ────────────────────────────────────────────────────────────────
+# ── 错误、枚举与数据模型 ──────────────────────────────────────────────────────
 
 
 class GridCaptureError(ValueError):
     """网格采集输入/结构错误（可被调用方捕获后转成结果型失败）。"""
-
-
-@dataclass(frozen=True, slots=True)
-class GridGeometry:
-    """1920×1080 基准下的整仓网格几何。"""
-
-    origin_x: float = DEFAULT_ORIGIN_X
-    origin_y: float = DEFAULT_ORIGIN_Y
-    cell_size: float = DEFAULT_CELL_SIZE
-    cols: int = DEFAULT_COLS
-    rows: int = DEFAULT_ROWS
-    view_rows: int = DEFAULT_VIEW_ROWS
-
-    def __post_init__(self) -> None:
-        for label, value in (
-            ("origin_x", self.origin_x),
-            ("origin_y", self.origin_y),
-            ("cell_size", self.cell_size),
-        ):
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise GridCaptureError(f"GridGeometry.{label} 必须是数字：{value!r}")
-            if not math.isfinite(float(value)) or float(value) < 0.0:
-                raise GridCaptureError(f"GridGeometry.{label} 必须是非负有限数：{value!r}")
-        if self.cell_size <= 0.0:
-            raise GridCaptureError("GridGeometry.cell_size 必须大于 0")
-        for label, value in (
-            ("cols", self.cols),
-            ("rows", self.rows),
-            ("view_rows", self.view_rows),
-        ):
-            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-                raise GridCaptureError(f"GridGeometry.{label} 必须是正整数：{value!r}")
-        if self.view_rows > self.rows:
-            raise GridCaptureError("GridGeometry.view_rows 不能大于 rows")
-
-    @property
-    def view_height_px(self) -> float:
-        return self.view_rows * self.cell_size
-
-    @property
-    def bottom_offset_px(self) -> float:
-        return (self.rows - self.view_rows) * self.cell_size
-
-    @property
-    def canvas_height_px(self) -> int:
-        return int(math.ceil(self.origin_y + self.rows * self.cell_size)) + 2
-
-
-DEFAULT_GRID: GridGeometry = GridGeometry()
-
-
-# ── 枚举 ─────────────────────────────────────────────────────────────────────
 
 
 class GridPageRole(Enum):
@@ -174,66 +123,32 @@ class GridReconciliationStatus(Enum):
 _PAGE_ROLES = (GridPageRole.TOP, GridPageRole.MIDDLE, GridPageRole.BOTTOM)
 
 
-# ── 数据模型 ─────────────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True, slots=True)
 class GridPageObservation:
-    """单页观测：来源、对齐偏移、覆盖/取样行与统计。
-
-    ``valid=False`` 时（重复页/对齐失败/锚点冲突）偏移字段固定为 0 且无意义，
-    应以 ``issues`` 与 ``fully_visible_rows=()`` 为准，不应信任其页面内容。
-    """
+    """单页采样记录：角色、来源帧与固定切片对应的行。"""
 
     page_index: int
     role: GridPageRole
-    abs_offset_px: float
-    abs_start_row: float
-    fully_visible_rows: tuple[int, ...]
+    sampled_rows: tuple[int, ...]
     frame_id: int = 0
     has_frame_id: bool = False
-    valid: bool = True
-    alignment_diff: float = 0.0
-    alignment_pieces: int = 0
-    sampled_rows: tuple[int, ...] = ()
-    issues: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.page_index, int) or isinstance(self.page_index, bool):
             raise GridCaptureError(f"GridPageObservation.page_index 必须是 int：{self.page_index!r}")
         if not isinstance(self.role, GridPageRole):
             raise GridCaptureError(f"GridPageObservation.role 非法：{self.role!r}")
-        if not isinstance(self.abs_offset_px, (int, float)) or isinstance(self.abs_offset_px, bool):
-            raise GridCaptureError("GridPageObservation.abs_offset_px 必须是数字")
-        if not math.isfinite(float(self.abs_offset_px)) or float(self.abs_offset_px) < 0.0:
-            raise GridCaptureError("GridPageObservation.abs_offset_px 必须是非负有限数")
-        if not isinstance(self.abs_start_row, (int, float)) or isinstance(self.abs_start_row, bool):
-            raise GridCaptureError("GridPageObservation.abs_start_row 必须是数字")
-        if not math.isfinite(float(self.abs_start_row)) or float(self.abs_start_row) < 0.0:
-            raise GridCaptureError("GridPageObservation.abs_start_row 必须是非负有限数")
-        for label, rows in (
-            ("fully_visible_rows", self.fully_visible_rows),
-            ("sampled_rows", self.sampled_rows),
-        ):
-            if not isinstance(rows, tuple):
-                raise GridCaptureError(f"GridPageObservation.{label} 必须是 tuple")
-            for row in rows:
-                if not isinstance(row, int) or isinstance(row, bool) or row < 0:
-                    raise GridCaptureError(f"GridPageObservation.{label} 含非法行号：{row!r}")
-            if list(rows) != sorted(set(rows)):
-                raise GridCaptureError(f"GridPageObservation.{label} 必须升序且不重复")
+        if not isinstance(self.sampled_rows, tuple):
+            raise GridCaptureError("GridPageObservation.sampled_rows 必须是 tuple")
+        for row in self.sampled_rows:
+            if not isinstance(row, int) or isinstance(row, bool) or not 0 <= row < GRID_ROWS:
+                raise GridCaptureError(f"GridPageObservation.sampled_rows 含非法行号：{row!r}")
+        if list(self.sampled_rows) != sorted(set(self.sampled_rows)):
+            raise GridCaptureError("GridPageObservation.sampled_rows 必须升序且不重复")
         if not isinstance(self.frame_id, int) or isinstance(self.frame_id, bool):
             raise GridCaptureError("GridPageObservation.frame_id 必须是 int")
-        if not isinstance(self.has_frame_id, bool) or not isinstance(self.valid, bool):
-            raise GridCaptureError("GridPageObservation 的 bool 字段类型非法")
-        if not isinstance(self.alignment_diff, (int, float)) or isinstance(self.alignment_diff, bool):
-            raise GridCaptureError("GridPageObservation.alignment_diff 必须是数字")
-        if not math.isfinite(float(self.alignment_diff)) or float(self.alignment_diff) < 0.0:
-            raise GridCaptureError("GridPageObservation.alignment_diff 必须是非负有限数")
-        if not isinstance(self.alignment_pieces, int) or isinstance(self.alignment_pieces, bool):
-            raise GridCaptureError("GridPageObservation.alignment_pieces 必须是 int")
-        if not isinstance(self.issues, tuple):
-            raise GridCaptureError("GridPageObservation.issues 必须是 tuple")
+        if not isinstance(self.has_frame_id, bool):
+            raise GridCaptureError("GridPageObservation.has_frame_id 必须是 bool")
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,12 +204,12 @@ class GridReconciliation:
 class GridCaptureResult:
     """一次完整网格采集的结果（可直接交给适配器做是否放行的判断）。
 
-    - ``complete``：覆盖/结构完整（25 行全覆盖、三页有效、无截断/越界/重叠）；
+    - ``complete``：识别转换结构完整（无截断/越界/轮廓重叠）；
       不等于识别全对（低置信度匹配仍可能出现在完整结果里并记 issue）；
     - ``verified``：仅 ``complete=True``、``reconciliation.status is EXACT`` 且
       ``conversion.issues`` 为空时为 True（低置信/partial/shape 冲突不放行）。
       NO_ESTIMATE / MISMATCH / INCOMPLETE 一律不 verified，适配器默认不得放行；
-    - ``canvas``：重建的 25 行调试画布，不参与相等比较；``layout`` 为所用网格几何。
+    - ``canvas``：固定切片拼出的 1920×1622 识别/调试画布，不参与相等比较。
     """
 
     items: tuple[GridItem, ...]
@@ -306,21 +221,7 @@ class GridCaptureResult:
     round_no: int = 0
     system_estimate: int = 0
     buff: FieldBuff | None = None
-    layout: GridGeometry = DEFAULT_GRID
     canvas: Image.Image | None = field(default=None, compare=False, repr=False)
-
-
-@dataclass(frozen=True, slots=True)
-class GridCoverage:
-    """行覆盖检查结果：每页完整可见行、总覆盖行、缺失行。"""
-
-    covered_rows: tuple[int, ...]
-    missing_rows: tuple[int, ...]
-    per_page_rows: tuple[tuple[int, ...], ...]
-
-    @property
-    def complete(self) -> bool:
-        return not self.missing_rows
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,18 +288,6 @@ class GridItemConversion:
 
 
 @dataclass(frozen=True, slots=True)
-class _MiddleAlignment:
-    """中间页对齐诊断（内部）。"""
-
-    valid: bool
-    offset_px: float
-    mean_abs_diff: float
-    pieces: int
-    total_weight: int
-    issues: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class _ItemValuation:
     """单件藏品的最低价值判定（内部）。"""
 
@@ -430,25 +319,6 @@ def _validate_bridge(bridge: LegacyCatalogBridge | None) -> LegacyCatalogBridge:
     if not isinstance(bridge, LegacyCatalogBridge):
         raise GridCaptureError(f"bridge 必须是 LegacyCatalogBridge：{bridge!r}")
     return bridge
-
-
-def _validate_layout(layout: GridGeometry) -> None:
-    if not isinstance(layout, GridGeometry):
-        raise GridCaptureError(f"layout 必须是 GridGeometry：{layout!r}")
-    if layout.cols != GRID_COLS or layout.rows != GRID_ROWS:
-        raise GridCaptureError(
-            f"仅支持 {GRID_COLS} 列×{GRID_ROWS} 行的整仓网格，实际 cols={layout.cols},rows={layout.rows}"
-        )
-    if layout.view_rows != DEFAULT_VIEW_ROWS:
-        raise GridCaptureError(
-            f"完整网格采集要求每次可视 {DEFAULT_VIEW_ROWS} 行，实际 view_rows={layout.view_rows}"
-        )
-    right: float = layout.origin_x + layout.cols * layout.cell_size
-    bottom: float = layout.origin_y + layout.view_rows * layout.cell_size
-    if right > float(PAGE_WIDTH) + 1e-6 or bottom > float(PAGE_HEIGHT) + 1e-6:
-        raise GridCaptureError(
-            f"网格几何超出 {PAGE_WIDTH}×{PAGE_HEIGHT} 画面：right={right:.2f},bottom={bottom:.2f}"
-        )
 
 
 def _validate_system_estimate(system_estimate: int) -> None:
@@ -497,7 +367,7 @@ def _validate_pages(pages: Sequence[Image.Image]) -> tuple[Image.Image, ...]:
     if page_count != EXPECTED_PAGE_COUNT:
         raise GridCaptureError(
             f"完整网格采集需要恰好 {EXPECTED_PAGE_COUNT} 页（顶/中/底），实际 {page_count} 张；"
-            "缺页无法保证覆盖完整，不做猜测"
+            "缺页不能拼出 25 行，不做猜测"
         )
     validated: list[Image.Image] = []
     for index, page in enumerate(pages):
@@ -510,84 +380,10 @@ def _validate_pages(pages: Sequence[Image.Image]) -> tuple[Image.Image, ...]:
         if page.size != (PAGE_WIDTH, PAGE_HEIGHT):
             raise GridCaptureError(
                 f"第 {index + 1} 页必须是 {PAGE_WIDTH}×{PAGE_HEIGHT}，实际 {page.width}×{page.height}；"
-                "请先按 1920×1080 归一化/裁剪"
+                "本程序只支持 1920×1080 游戏客户区"
             )
         validated.append(page)
     return tuple(validated)
-
-
-def _validate_single_page(page: Image.Image) -> Image.Image:
-    if not isinstance(page, Image.Image):
-        raise GridCaptureError(f"page 不是 PIL.Image：{type(page).__name__}")
-    if page.mode != PAGE_MODE:
-        raise GridCaptureError(f"page 必须是 {PAGE_MODE} 模式，实际 {page.mode}；请先显式 convert('RGB')")
-    if page.size != (PAGE_WIDTH, PAGE_HEIGHT):
-        raise GridCaptureError(
-            f"page 必须是 {PAGE_WIDTH}×{PAGE_HEIGHT}，实际 {page.width}×{page.height}"
-        )
-    return page
-
-
-# ── 覆盖检查 ─────────────────────────────────────────────────────────────────
-
-
-def _fully_visible_rows(offset_px: float, layout: GridGeometry) -> tuple[int, ...]:
-    """该页（给定绝对偏移）完整覆盖的行号；边缘允许 ``COVERAGE_TOLERANCE_PX`` 误差。"""
-    rows: list[int] = []
-    view_end: float = offset_px + layout.view_height_px
-    for row in range(layout.rows):
-        row_top: float = row * layout.cell_size
-        row_bottom: float = (row + 1) * layout.cell_size
-        if row_top >= offset_px - COVERAGE_TOLERANCE_PX and row_bottom <= view_end + COVERAGE_TOLERANCE_PX:
-            rows.append(row)
-    return tuple(rows)
-
-
-def evaluate_grid_coverage(
-    offsets_px: Sequence[float],
-    layout: GridGeometry = DEFAULT_GRID,
-    valid_pages: Sequence[bool] | None = None,
-) -> GridCoverage:
-    """纯覆盖检查：给定各页绝对偏移（像素）与有效标记，返回缺失行。
-
-    无页面/无效页的行即为缺失行；调用方不得把 ``complete=False`` 当完整网格。
-    """
-    if not isinstance(layout, GridGeometry):
-        raise GridCaptureError(f"layout 必须是 GridGeometry：{layout!r}")
-    offsets: list[float] = []
-    for offset in offsets_px:
-        if isinstance(offset, bool) or not isinstance(offset, (int, float)):
-            raise GridCaptureError(f"offsets_px 元素必须是数字：{offset!r}")
-        if not math.isfinite(float(offset)) or float(offset) < 0.0:
-            raise GridCaptureError(f"offsets_px 元素必须是非负有限数：{offset!r}")
-        offsets.append(float(offset))
-    flags: list[bool]
-    if valid_pages is None:
-        flags = [True] * len(offsets)
-    else:
-        flags = list(valid_pages)
-        if len(flags) != len(offsets):
-            raise GridCaptureError("valid_pages 长度必须与 offsets_px 一致")
-        for flag in flags:
-            if not isinstance(flag, bool):
-                raise GridCaptureError(f"valid_pages 元素必须是 bool：{flag!r}")
-    per_page_rows: list[tuple[int, ...]] = []
-    covered: set[int] = set()
-    for index, offset in enumerate(offsets):
-        rows: tuple[int, ...] = _fully_visible_rows(offset, layout) if flags[index] else ()
-        per_page_rows.append(rows)
-        covered.update(rows)
-    covered_rows: tuple[int, ...] = tuple(r for r in range(layout.rows) if r in covered)
-    missing_rows: tuple[int, ...] = tuple(r for r in range(layout.rows) if r not in covered)
-    return GridCoverage(
-        covered_rows=covered_rows,
-        missing_rows=missing_rows,
-        per_page_rows=tuple(per_page_rows),
-    )
-
-
-def _format_rows(rows: Sequence[int]) -> str:
-    return ", ".join(str(row) for row in rows)
 
 
 # ── 转换：RecognizedBlock → GridItem ─────────────────────────────────────────
@@ -617,7 +413,6 @@ def _item_position_label(item: GridItem) -> str:
 def grid_items_from_recognized(
     blocks: Sequence[RecognizedBlock],
     bridge: LegacyCatalogBridge | None = None,
-    layout: GridGeometry = DEFAULT_GRID,
     *,
     low_confidence_threshold: float = LOW_CONFIDENCE_IDENTITY_SCORE,
 ) -> GridItemConversion:
@@ -631,8 +426,6 @@ def grid_items_from_recognized(
       w/h（rows=h, cols=w），与图鉴方向不一致时记 issue 但不覆盖占格；
     - 输出按 (row, col) 稳定排序；轮廓重叠/越界/非法 no_shape 令 complete=False。
     """
-    if not isinstance(layout, GridGeometry):
-        raise GridCaptureError(f"layout 必须是 GridGeometry：{layout!r}")
     if isinstance(low_confidence_threshold, bool) or not isinstance(
         low_confidence_threshold, (int, float)
     ):
@@ -667,8 +460,8 @@ def grid_items_from_recognized(
             or block.y < 0
             or block.w > MAX_SHAPE_SIZE
             or block.h > MAX_SHAPE_SIZE
-            or block.x + block.w > layout.cols
-            or block.y + block.h > layout.rows
+            or block.x + block.w > GRID_COLS
+            or block.y + block.h > GRID_ROWS
         ):
             skipped_count += 1
             structural_ok = False
@@ -919,7 +712,7 @@ def reconcile_grid(
 ) -> GridReconciliation:
     """按 README §4.3 计算最低价下界并与当前估价对账（纯函数，可独立单测）。
 
-    - ``grid_complete=False``（覆盖/结构不完整）→ 始终 ``INCOMPLETE``；
+    - ``grid_complete=False``（识别转换结构不完整）→ 始终 ``INCOMPLETE``；
     - ``system_estimate == 0`` → ``NO_ESTIMATE``（不强行对账，verified 也不为 True）；
     - 有藏品无法算最低价 → ``INCOMPLETE``（lower_bound 仅为可计价部分）；
     - 否则与 ``lower_bound`` 完全相等 → ``EXACT``，不等 → ``MISMATCH``。
@@ -974,9 +767,9 @@ def reconcile_grid(
     detail: str
     if not grid_complete:
         status = GridReconciliationStatus.INCOMPLETE
-        reason_text: str = incomplete_detail.strip() if incomplete_detail.strip() else "覆盖/结构不完整"
+        reason_text: str = incomplete_detail.strip() if incomplete_detail.strip() else "识别转换结构不完整"
         detail = (
-            f"对账状态 INCOMPLETE：网格覆盖/结构不完整，不进行可信对账；"
+            f"对账状态 INCOMPLETE：识别转换结构不完整，不进行可信对账；"
             f"{counts_note}，system_estimate={system_estimate}，delta={delta}（仅供参考）；"
             f"原因：{reason_text}；{buff_note}。"
         )
@@ -1035,230 +828,47 @@ def reconcile_grid(
     )
 
 
-# ── 对齐 / 拼图 / 识别 ────────────────────────────────────────────────────────
+# ── 拼图 / 识别 ──────────────────────────────────────────────────────────────
 
 
-def _grid_view_gray(page: Image.Image, layout: GridGeometry) -> NDArray[np.float32]:
-    gray: NDArray[np.float32] = np.asarray(page.convert("L"), dtype=np.float32)
-    x0: int = int(round(layout.origin_x))
-    x1: int = int(round(layout.origin_x + layout.cols * layout.cell_size))
-    y0: int = int(round(layout.origin_y))
-    y1: int = int(round(layout.origin_y + layout.view_rows * layout.cell_size))
-    return gray[y0:y1, x0:x1]
-
-
-def _trimmed_mean_abs_diff(
-    first: NDArray[np.float32],
-    second: NDArray[np.float32],
-    margin: int,
-    min_span: int,
-) -> float:
-    length: int = int(first.shape[0])
-    diff: NDArray[np.float32]
-    if length >= 2 * margin + min_span:
-        diff = np.abs(first[margin:length - margin] - second[margin:length - margin])
-    else:
-        diff = np.abs(first - second)
-    return float(diff.mean())
-
-
-def _align_middle_page(
-    top_view: NDArray[np.float32],
-    middle_view: NDArray[np.float32],
-    bottom_view: NDArray[np.float32],
-    layout: GridGeometry,
-) -> _MiddleAlignment:
-    """在 [5 行, 10 行] 整像素偏移里，用与上/下页全部重叠区的加权平均灰度差选最优。
-
-    每个候选的上下重叠合计约 5 行（重叠总像素恒定），按重叠高度加权，因此
-    “顶页只留 1 行 + 底页 4 行”的错误候选会被那一行的高差惩罚，不会因为总差
-    看起来接近而胜出（对局2 中页 512px 假峰即如此被 289px 真峰击败）。
-    """
-    height: int = int(top_view.shape[0])
-    cell_size: float = layout.cell_size
-    margin: int = int(round(cell_size * EDGE_MARGIN_RATIO))
-    min_span: int = int(round(cell_size * MIN_OVERLAP_SPAN_RATIO))
-    low_rows: int = max(1, layout.rows - 2 * layout.view_rows)  # 25-20=5
-    high_rows: int = layout.view_rows                            # 10
-    low_px: int = int(round(low_rows * cell_size))
-    high_px: int = int(round(high_rows * cell_size))
-    bottom_int: int = int(round(layout.bottom_offset_px))
-
-    best_offset: int = -1
-    best_score: float = float("inf")
-    best_pieces: int = 0
-    best_weight: int = 0
-    for offset in range(low_px, high_px + 1):
-        top_overlap: int = height - offset
-        bottom_overlap: int = offset + height - bottom_int
-        if top_overlap <= 0 and bottom_overlap <= 0:
-            continue
-        weighted_sum: float = 0.0
-        weight_total: int = 0
-        pieces: int = 0
-        if top_overlap > 0:
-            top_diff: float = _trimmed_mean_abs_diff(
-                top_view[offset:height],
-                middle_view[0:top_overlap],
-                margin,
-                min_span,
-            )
-            weighted_sum += top_diff * top_overlap
-            weight_total += top_overlap
-            pieces += 1
-        if bottom_overlap > 0:
-            bottom_diff: float = _trimmed_mean_abs_diff(
-                middle_view[height - bottom_overlap:height],
-                bottom_view[0:bottom_overlap],
-                margin,
-                min_span,
-            )
-            weighted_sum += bottom_diff * bottom_overlap
-            weight_total += bottom_overlap
-            pieces += 1
-        if weight_total <= 0:
-            continue
-        score: float = weighted_sum / weight_total
-        if score < best_score - 1e-12:
-            best_offset = offset
-            best_score = score
-            best_pieces = pieces
-            best_weight = weight_total
-
-    if best_offset < 0:
-        return _MiddleAlignment(
-            valid=False,
-            offset_px=0.0,
-            mean_abs_diff=0.0,
-            pieces=0,
-            total_weight=0,
-            issues=("中间页对齐失败：候选偏移范围内没有任何可用重叠区",),
-        )
-    min_weight: int = int(round(layout.view_height_px * 0.25))
-    if best_weight < min_weight:
-        return _MiddleAlignment(
-            valid=False,
-            offset_px=0.0,
-            mean_abs_diff=best_score,
-            pieces=best_pieces,
-            total_weight=best_weight,
-            issues=(
-                f"中间页对齐失败：最佳候选 offset={best_offset}px 的有效重叠仅 {best_weight}px，"
-                f"低于所需 {min_weight}px",
-            ),
-        )
-    if best_score > ALIGNMENT_MAX_MEAN_ABS_DIFF:
-        return _MiddleAlignment(
-            valid=False,
-            offset_px=0.0,
-            mean_abs_diff=best_score,
-            pieces=best_pieces,
-            total_weight=best_weight,
-            issues=(
-                f"中间页对齐失败：最佳候选 offset={best_offset}px 的平均灰度差 "
-                f"{best_score:.3f} > 阈值 {ALIGNMENT_MAX_MEAN_ABS_DIFF:.2f}；"
-                "中间页可能未滚动/重复、偏移越界或不是同一回合的仓库页",
-            ),
-        )
-    return _MiddleAlignment(
-        valid=True,
-        offset_px=float(best_offset),
-        mean_abs_diff=best_score,
-        pieces=best_pieces,
-        total_weight=best_weight,
-        issues=(),
+def _build_fixed_canvas(pages: tuple[Image.Image, ...]) -> Image.Image:
+    """顶 R1–R8 + 中 R9–R18 + 底 R19–R25 → 566×1410 → 贴近 1920×1622 画布。"""
+    slices: tuple[Image.Image, ...] = tuple(
+        page.crop(box) for page, box in zip(pages, GRID_SLICE_BOXES, strict=True)
     )
+    width: int = GRID_STITCHED_BOX[2] - GRID_STITCHED_BOX[0]
+    height: int = GRID_STITCHED_BOX[3] - GRID_STITCHED_BOX[1]
+    stitched: Image.Image = Image.new("RGB", (width, height), (0, 0, 0))
+    y: int = 0
+    for slice_image in slices:
+        stitched.paste(slice_image, (0, y))
+        y += slice_image.height
+    if y != height:
+        raise GridCaptureError(f"固定切片总高 {y} != {height}")
+    canvas: Image.Image = Image.new("RGB", GRID_CANVAS_SIZE, (0, 0, 0))
+    canvas.paste(stitched, (GRID_STITCHED_BOX[0], GRID_STITCHED_BOX[1]))
+    return canvas
 
 
-def _duplicate_pairs(
-    views: Sequence[NDArray[np.float32]],
-) -> tuple[tuple[int, int, float], ...]:
-    pairs: list[tuple[int, int, float]] = []
-    for left in range(len(views)):
-        for right in range(left + 1, len(views)):
-            diff: float = float(np.abs(views[left] - views[right]).mean())
-            if diff <= DUPLICATE_PAGE_MAX_MEAN_ABS_DIFF:
-                pairs.append((left, right, diff))
-    return tuple(pairs)
-
-
-def _choose_page_for_row(
-    row: int,
-    offsets_px: Sequence[float],
-    valid_pages: Sequence[bool],
-    layout: GridGeometry,
-) -> int:
-    """选「完整包含该行且距视口上下边最远」的页；无机可用返回 -1。"""
-    best_index: int = -1
-    best_margin: float = -float("inf")
-    for index in range(len(offsets_px)):
-        if not valid_pages[index]:
-            continue
-        offset: float = float(offsets_px[index])
-        top_margin: float = row * layout.cell_size - offset
-        bottom_margin: float = offset + layout.view_height_px - (row + 1) * layout.cell_size
-        margin: float = min(top_margin, bottom_margin)
-        if margin >= -COVERAGE_TOLERANCE_PX and margin > best_margin:
-            best_margin = margin
-            best_index = index
-    return best_index
-
-
-def _build_grid_canvas(
-    pages: Sequence[Image.Image],
-    offsets_px: Sequence[float],
-    valid_pages: Sequence[bool],
-    layout: GridGeometry,
-) -> tuple[Image.Image, tuple[tuple[int, ...], ...]]:
-    """只按对齐偏移重建 25 行网格列区域（其余留黑），返回画布与每页取样的行。"""
-    page_arrays: list[NDArray[np.float32]] = [
-        np.asarray(page.convert("RGB"), dtype=np.float32) for page in pages
-    ]
-    width: int = pages[0].width
-    page_height: int = pages[0].height
-    canvas_height: int = layout.canvas_height_px
-    canvas: NDArray[np.float32] = np.zeros((canvas_height, width, 3), dtype=np.float32)
-    x0: int = max(0, int(math.floor(layout.origin_x)) - CANVAS_X_PAD_PX)
-    x1: int = min(
-        width,
-        int(math.ceil(layout.origin_x + layout.cols * layout.cell_size)) + CANVAS_X_PAD_PX,
-    )
-    page_rows: list[list[int]] = [[], [], []]
-
-    for row in range(layout.rows):
-        chosen: int = _choose_page_for_row(row, offsets_px, valid_pages, layout)
-        if chosen < 0:
-            continue
-        page_rows[chosen].append(row)
-        offset: float = float(offsets_px[chosen])
-        y0: int = int(round(layout.origin_y + row * layout.cell_size))
-        y1: int = int(round(layout.origin_y + (row + 1) * layout.cell_size))
-        y0 = max(0, min(y0, canvas_height))
-        y1 = max(0, min(y1, canvas_height))
-        if y1 <= y0:
-            continue
-        # canvas 像素 cy 对应页面像素 cy - offset（页面网格顶端 oy 已包含在 cy 内）。
-        source_ys: NDArray[np.float64] = np.arange(y0, y1, dtype=np.float64) - offset
-        lower_y: NDArray[np.int64] = np.floor(source_ys).astype(np.int64)
-        frac: NDArray[np.float32] = (source_ys - lower_y).astype(np.float32)[:, None, None]
-        lower_y = np.clip(lower_y, 0, page_height - 2)
-        upper_y: NDArray[np.int64] = lower_y + 1
-        block: NDArray[np.float32] = (
-            page_arrays[chosen][lower_y, x0:x1] * (1.0 - frac)
-            + page_arrays[chosen][upper_y, x0:x1] * frac
+def _page_observations(
+    frame_ids: tuple[int, ...],
+    has_frame_ids: bool,
+) -> tuple[GridPageObservation, ...]:
+    return tuple(
+        GridPageObservation(
+            page_index=index,
+            role=_PAGE_ROLES[index],
+            sampled_rows=tuple(range(start, stop)),
+            frame_id=frame_ids[index] if has_frame_ids else 0,
+            has_frame_id=has_frame_ids,
         )
-        canvas[y0:y1, x0:x1] = block
-
-    canvas_uint8: NDArray[np.uint8] = np.clip(np.rint(canvas), 0, 255).astype(np.uint8)
-    canvas_image: Image.Image = Image.fromarray(canvas_uint8)
-    page_row_tuple: tuple[tuple[int, ...], ...] = tuple(tuple(rows) for rows in page_rows)
-    return (canvas_image, page_row_tuple)
+        for index, (start, stop) in enumerate(GRID_SLICE_ROW_RANGES)
+    )
 
 
 def _run_vendor_recognizer(
     image: Image.Image,
     database: ItemDatabase,
-    layout: GridGeometry,
     rows: int,
 ) -> tuple[RecognizedItem, ...]:
     from nte_auction.perception.vendor import grid_recognizer as vendor
@@ -1266,7 +876,7 @@ def _run_vendor_recognizer(
     results, _scroll_rows = vendor.recognize_frame(
         image,
         database,
-        grid=(layout.origin_x, layout.origin_y, layout.cell_size),
+        grid=(GRID_ORIGIN_X, GRID_ORIGIN_Y, GRID_CELL_SIZE),
         row_offset=0,
         check_phase=False,
         refine=False,
@@ -1314,185 +924,22 @@ def _recognized_block_from_vendor(raw: RecognizedItem) -> RecognizedBlock:
 
 
 def _blocks_from_vendor(raw_items: Sequence[RecognizedItem]) -> tuple[RecognizedBlock, ...]:
-    blocks: list[RecognizedBlock] = []
-    for raw in raw_items:
-        blocks.append(_recognized_block_from_vendor(raw))
-    return tuple(blocks)
+    return tuple(_recognized_block_from_vendor(raw) for raw in raw_items)
 
 
-def _observation(
-    index: int,
-    layout: GridGeometry,
-    offset_px: float,
-    valid: bool,
-    fully_visible_rows: tuple[int, ...],
-    sampled_rows: tuple[int, ...],
-    frame_ids: tuple[int, ...],
-    has_frame_id: bool,
-    alignment_diff: float,
-    alignment_pieces: int,
-    issues: tuple[str, ...],
-) -> GridPageObservation:
-    frame_id: int = frame_ids[index] if has_frame_id else 0
-    effective_offset: float = offset_px if valid else 0.0
-    return GridPageObservation(
-        page_index=index,
-        role=_PAGE_ROLES[index],
-        abs_offset_px=effective_offset,
-        abs_start_row=effective_offset / layout.cell_size,
-        fully_visible_rows=fully_visible_rows,
-        frame_id=frame_id,
-        has_frame_id=has_frame_id,
-        valid=valid,
-        alignment_diff=alignment_diff,
-        alignment_pieces=alignment_pieces,
-        sampled_rows=sampled_rows,
-        issues=issues,
-    )
-
-
-# ── 主入口 ───────────────────────────────────────────────────────────────────
-
-
-def merge_grid_pages(
-    pages: Sequence[Image.Image],
+def _reconciliation_issues(
+    conversion: GridItemConversion,
+    reconciliation: GridReconciliation,
     *,
     system_estimate: int,
-    buff: FieldBuff | None,
-    layout: GridGeometry = DEFAULT_GRID,
-    frame_ids: Sequence[int] = (),
-    round_no: int = 0,
-    bridge: LegacyCatalogBridge | None = None,
-) -> GridCaptureResult:
-    """三页（顶/中/底）→ 对齐、整仓重建、识别转换、覆盖检查与当前估价对账。
-
-    输入画像必须是已归一化 1920×1080 RGB（``crop/resize`` 由调用方负责）；
-    不点击、不滚动、不 OCR。校验失败抛 ``GridCaptureError``（带清晰原因）。
-    输入合法但中间页无效/重复/对齐失败时返回 ``complete=False`` 的结果，
-    ``issues`` 会列出缺失的具体行，不会把不完整网格当完整。
-
-    ``frame_ids`` 长度须为 0 或 3，分别对应三页；缺省时页面观测的
-    ``has_frame_id=False``。``round_no`` 允许 0..6（0=未提供）。
-    """
-    validated_pages: tuple[Image.Image, ...] = _validate_pages(pages)
-    _validate_layout(layout)
-    _validate_system_estimate(system_estimate)
-    _validate_buff(buff)
-    _validate_round_no(round_no)
-    frame_id_values: tuple[int, ...] = _validate_frame_ids(frame_ids)
-    effective_bridge: LegacyCatalogBridge = _validate_bridge(bridge)
-
-    views: tuple[NDArray[np.float32], ...] = tuple(
-        _grid_view_gray(page, layout) for page in validated_pages
-    )
-    duplicates: tuple[tuple[int, int, float], ...] = _duplicate_pairs(views)
-    top_mid_duplicate: bool = any(left == 0 and right == 1 for left, right, _ in duplicates)
-    middle_bottom_duplicate: bool = any(left == 1 and right == 2 for left, right, _ in duplicates)
-    top_bottom_duplicate: bool = any(left == 0 and right == 2 for left, right, _ in duplicates)
-
-    page_issue_lists: list[list[str]] = [[], [], []]
-    top_valid: bool = True
-    middle_valid: bool = True
-    bottom_valid: bool = True
-    middle_offset: float = 0.0
-    alignment_diff: float = 0.0
-    alignment_pieces: int = 0
-
-    if top_bottom_duplicate:
-        top_valid = False
-        middle_valid = False
-        bottom_valid = False
-        anchor_message: str = (
-            "顶页与底页几乎相同（重复采集/未滚动），无法作为整仓上下锚点，整次采集判为无效"
-        )
-        page_issue_lists[0].append(anchor_message)
-        page_issue_lists[1].append("顶/底锚点冲突，中间页偏移不可信，已判无效")
-        page_issue_lists[2].append(anchor_message)
-    elif top_mid_duplicate or middle_bottom_duplicate:
-        middle_valid = False
-        duplicate_target: str = "顶页" if top_mid_duplicate else "底页"
-        page_issue_lists[1].append(
-            f"中间页与{duplicate_target}几乎相同（重复采集/未滚动），中间页无效；"
-            "不会把重复页当作可见的 10..14 行"
-        )
-    else:
-        alignment: _MiddleAlignment = _align_middle_page(views[0], views[1], views[2], layout)
-        alignment_diff = alignment.mean_abs_diff
-        alignment_pieces = alignment.pieces
-        if alignment.valid:
-            middle_offset = alignment.offset_px
-        else:
-            middle_valid = False
-            page_issue_lists[1].extend(alignment.issues)
-
-    valid_flags: tuple[bool, bool, bool] = (top_valid, middle_valid, bottom_valid)
-    offsets: tuple[float, float, float] = (
-        0.0,
-        middle_offset if middle_valid else 0.0,
-        layout.bottom_offset_px if bottom_valid else 0.0,
-    )
-    coverage: GridCoverage = evaluate_grid_coverage(offsets, layout, valid_flags)
-    coverage_issues: list[str] = []
-    if coverage.missing_rows:
-        coverage_issues.append(
-            f"覆盖不完整：缺少完整可见行 {_format_rows(coverage.missing_rows)}"
-            f"（共 {len(coverage.missing_rows)} 行）；未把不完整网格当完整，complete=False"
-        )
-
-    canvas: Image.Image
-    sampled_rows: tuple[tuple[int, ...], ...]
-    canvas, sampled_rows = _build_grid_canvas(validated_pages, offsets, valid_flags, layout)
-
-    database: ItemDatabase = _cached_vendor_database()
-    vendor_items: tuple[RecognizedItem, ...] = _run_vendor_recognizer(
-        canvas, database, layout, layout.rows
-    )
-    blocks: tuple[RecognizedBlock, ...] = _blocks_from_vendor(vendor_items)
-    conversion: GridItemConversion = grid_items_from_recognized(
-        blocks, effective_bridge, layout
-    )
-
-    page_issues: list[str] = (
-        list(page_issue_lists[0]) + list(page_issue_lists[1]) + list(page_issue_lists[2])
-    )
-    structural_notes: list[str] = []
-    structural_notes.extend(page_issues)
-    structural_notes.extend(coverage_issues)
-    structural_notes.extend(conversion.issues)
-    structural_complete: bool = (
-        top_valid
-        and middle_valid
-        and bottom_valid
-        and coverage.complete
-        and conversion.complete
-    )
-    incomplete_detail: str = "；".join(structural_notes)
-
-    reconciliation: GridReconciliation = reconcile_grid(
-        conversion.items,
-        system_estimate,
-        buff,
-        bridge=effective_bridge,
-        grid_complete=structural_complete,
-        incomplete_detail=incomplete_detail,
-    )
-    verified: bool = (
-        structural_complete
-        and reconciliation.status is GridReconciliationStatus.EXACT
-        # 结构/对账只是必要条件：低置信身份、partial 局部匹配或图鉴 shape
-        # 冲突都会进入 conversion.issues，此时即使总和对上也不得自动放行。
-        and not conversion.issues
-    )
-
-    issues: list[str] = []
-    issues.extend(page_issues)
-    issues.extend(coverage_issues)
-    issues.extend(conversion.issues)
+    structural_complete: bool,
+) -> tuple[str, ...]:
+    issues: list[str] = list(conversion.issues)
     if reconciliation.status is GridReconciliationStatus.MISMATCH:
         issues.append(
             f"对账不一致：system_estimate={system_estimate}，"
-            f"lower_bound={reconciliation.lower_bound}，delta={reconciliation.delta}"
-            "（详见 reconciliation.detail）"
+            f"lower_bound={reconciliation.lower_bound}，"
+            f"delta={reconciliation.delta}（详见 reconciliation.detail）"
         )
     elif reconciliation.status is GridReconciliationStatus.NO_ESTIMATE:
         issues.append("未读取当前估价（system_estimate=0），未对账，verified=False")
@@ -1504,121 +951,74 @@ def merge_grid_pages(
             f"对账无法完成：有 {reconciliation.uncounted_items} 件藏品无法估算最低价"
             "（详见 reconciliation.detail）"
         )
-
-    observations: tuple[GridPageObservation, ...] = tuple(
-        _observation(
-            index=index,
-            layout=layout,
-            offset_px=offsets[index],
-            valid=valid_flags[index],
-            fully_visible_rows=coverage.per_page_rows[index],
-            sampled_rows=sampled_rows[index],
-            frame_ids=frame_id_values,
-            has_frame_id=len(frame_id_values) == EXPECTED_PAGE_COUNT,
-            alignment_diff=alignment_diff if index == 1 else 0.0,
-            alignment_pieces=alignment_pieces if index == 1 else 0,
-            issues=tuple(page_issue_lists[index]),
-        )
-        for index in range(EXPECTED_PAGE_COUNT)
-    )
-
-    return GridCaptureResult(
-        items=conversion.items,
-        pages=observations,
-        complete=structural_complete,
-        verified=verified,
-        reconciliation=reconciliation,
-        issues=tuple(issues),
-        round_no=round_no,
-        system_estimate=system_estimate,
-        buff=buff,
-        layout=layout,
-        canvas=canvas,
-    )
+    return tuple(issues)
 
 
-def recognize_single_grid_page(
-    page: Image.Image,
+# ── 主入口 ───────────────────────────────────────────────────────────────────
+
+
+def merge_grid_pages(
+    pages: Sequence[Image.Image],
     *,
-    system_estimate: int = 0,
-    buff: FieldBuff | None = None,
-    layout: GridGeometry = DEFAULT_GRID,
-    frame_id: int = 0,
+    system_estimate: int,
+    buff: FieldBuff | None,
+    frame_ids: Sequence[int] = (),
     round_no: int = 0,
     bridge: LegacyCatalogBridge | None = None,
 ) -> GridCaptureResult:
-    """单页诊断（明确非完整）：只识别当前可见行，``complete`` 恒为 False。
+    """三张 1920×1080 顶/中/底页面 → 固定切片直拼 → 识别/转换 → 对账。
 
-    仅用于调试/截屏诊断，不能当作整仓输入放行。缺失行会写入 issues 与
-    ``reconciliation.status=INCOMPLETE``。
+    固定取顶页 R1–R8、中页 R9–R18、底页 R19–R25，无重叠直拼 566×1410。
+    不搜索偏移、不因重复/全空页面中止：小仓和空仓同样按这三片拼接识别。
+    ``complete`` 只表示识别转换结构完整（无截断/越界/重叠），``verified``
+    仍严格要求 ``EXACT`` 且无任何 conversion issue。
     """
-    validated_page: Image.Image = _validate_single_page(page)
-    _validate_layout(layout)
+    validated_pages: tuple[Image.Image, ...] = _validate_pages(pages)
     _validate_system_estimate(system_estimate)
     _validate_buff(buff)
     _validate_round_no(round_no)
-    if not isinstance(frame_id, int) or isinstance(frame_id, bool):
-        raise GridCaptureError(f"frame_id 必须是 int：{frame_id!r}")
+    frame_id_values: tuple[int, ...] = _validate_frame_ids(frame_ids)
     effective_bridge: LegacyCatalogBridge = _validate_bridge(bridge)
 
-    offsets: tuple[float, ...] = (0.0,)
-    coverage: GridCoverage = evaluate_grid_coverage(offsets, layout, (True,))
-    coverage_issues: list[str] = [
-        "单页诊断：仅识别当前页可视行，不是完整整仓，complete=False"
-    ]
-    if coverage.missing_rows:
-        coverage_issues.append(
-            f"覆盖不完整：缺少完整可见行 {_format_rows(coverage.missing_rows)}"
-            f"（共 {len(coverage.missing_rows)} 行）"
-        )
-
+    canvas: Image.Image = _build_fixed_canvas(validated_pages)
     database: ItemDatabase = _cached_vendor_database()
     vendor_items: tuple[RecognizedItem, ...] = _run_vendor_recognizer(
-        validated_page, database, layout, layout.view_rows
+        canvas, database, GRID_ROWS
     )
     blocks: tuple[RecognizedBlock, ...] = _blocks_from_vendor(vendor_items)
     conversion: GridItemConversion = grid_items_from_recognized(
-        blocks, effective_bridge, layout
+        blocks, effective_bridge
     )
-
-    structural_notes: list[str] = list(coverage_issues)
-    structural_notes.extend(conversion.issues)
+    structural_complete: bool = bool(conversion.complete)
     reconciliation: GridReconciliation = reconcile_grid(
         conversion.items,
         system_estimate,
         buff,
         bridge=effective_bridge,
-        grid_complete=False,
-        incomplete_detail="；".join(structural_notes),
+        grid_complete=structural_complete,
+        incomplete_detail="；".join(conversion.issues),
     )
-    observation: GridPageObservation = _observation(
-        index=0,
-        layout=layout,
-        offset_px=0.0,
-        valid=True,
-        fully_visible_rows=coverage.per_page_rows[0],
-        sampled_rows=coverage.per_page_rows[0],
-        frame_ids=(frame_id,),
-        has_frame_id=True,
-        alignment_diff=0.0,
-        alignment_pieces=0,
-        issues=(),
+    verified: bool = (
+        structural_complete
+        and reconciliation.status is GridReconciliationStatus.EXACT
+        and not conversion.issues
     )
-    issues: list[str] = []
-    issues.extend(coverage_issues)
-    issues.extend(conversion.issues)
-    if reconciliation.status is GridReconciliationStatus.NO_ESTIMATE:
-        issues.append("未读取当前估价（system_estimate=0），未对账，verified=False")
+    issues: tuple[str, ...] = _reconciliation_issues(
+        conversion,
+        reconciliation,
+        system_estimate=system_estimate,
+        structural_complete=structural_complete,
+    )
+    has_frame_ids: bool = len(frame_id_values) == EXPECTED_PAGE_COUNT
     return GridCaptureResult(
         items=conversion.items,
-        pages=(observation,),
-        complete=False,
-        verified=False,
+        pages=_page_observations(frame_id_values, has_frame_ids),
+        complete=structural_complete,
+        verified=verified,
         reconciliation=reconciliation,
-        issues=tuple(issues),
+        issues=issues,
         round_no=round_no,
         system_estimate=system_estimate,
         buff=buff,
-        layout=layout,
-        canvas=validated_page,
+        canvas=canvas,
     )

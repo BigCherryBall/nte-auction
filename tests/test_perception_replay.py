@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 from nte_auction.adapter.inputs import (
     build_bidding_input,
@@ -33,12 +34,14 @@ from nte_auction.perception.observe import FrameObservation
 from tests.perception_fixture_support import (
     list_new_shots,
     list_old_shots,
+    load_fixture_frame,
     load_new_shot,
     load_new_shot_frame,
     load_old_shot,
-    load_old_shot_frame,
 )
 from nte_auction.perception.observe import observe_frame, merge_observed_grid
+
+FIXTURES_DIR: Path = Path(__file__).resolve().parent / "fixtures"
 
 
 class CurrentGridRoundReplayTest(unittest.TestCase):
@@ -51,10 +54,14 @@ class CurrentGridRoundReplayTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        names: tuple[str, ...] = ("网格-顶.png", "网格-中.png", "网格-底.png")
         cls.frames = [
-            load_new_shot_frame(name, frame_id=index, batch_id=7)
-            for index, name in enumerate(names)
+            load_new_shot_frame("网格-顶.png", frame_id=0, batch_id=7),
+            load_fixture_frame(
+                FIXTURES_DIR / "p7_extra" / "固定切片-回合-中.png",
+                frame_id=1,
+                batch_id=7,
+            ),
+            load_new_shot_frame("网格-底.png", frame_id=2, batch_id=7),
         ]
         interpreter = ReadOnlyInterpreter()
         cls.observation = observe_frame(cls.frames[0], interpreter)
@@ -91,7 +98,7 @@ class CurrentGridRoundReplayTest(unittest.TestCase):
         )
         self.assertEqual([p.is_myself for p in hud.players], [True, False, False, False])
 
-    def test_three_pages_align_cover_and_reconcile_exactly(self) -> None:
+    def test_fixed_three_pages_reconcile_exactly(self) -> None:
         result = self.grid
         self.assertTrue(result.complete)
         self.assertTrue(result.verified)
@@ -102,9 +109,10 @@ class CurrentGridRoundReplayTest(unittest.TestCase):
         self.assertEqual(result.round_no, 1)
         self.assertEqual(result.system_estimate, 165_996)
         self.assertIs(result.buff, FieldBuff.DARK)
-        offsets = [round(page.abs_offset_px, 1) for page in result.pages]
-        self.assertEqual(offsets[:2], [0.0, 563.0])
-        self.assertAlmostEqual(result.pages[2].abs_offset_px, 844.35, places=2)
+        self.assertEqual(
+            tuple(page.sampled_rows for page in result.pages),
+            (tuple(range(0, 8)), tuple(range(8, 18)), tuple(range(18, 25))),
+        )
         self.assertEqual(result.issues, ())
 
     def test_items_keep_geometry_identity_quality_and_value(self) -> None:
@@ -189,79 +197,6 @@ class CurrentGridRoundReplayTest(unittest.TestCase):
                 buff=FieldBuff.DARK,
                 round_no=1,
             )
-
-
-class OldGridRoundReplayTest(unittest.TestCase):
-    """旧 2560×1440 三页（画面旧 UI/旧命名）仍可对齐、对账并读 HUD。"""
-
-    frames: list[Frame]
-    observation: FrameObservation
-    grid: GridCaptureResult
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        names: tuple[str, ...] = (
-            "对局2-第二回合.png",
-            "对局2-第二回合仓库拉到中.png",
-            "对局2-第二回合仓库拉到底.png",
-        )
-        cls.frames = [
-            load_old_shot_frame(name, frame_id=index, batch_id=8)
-            for index, name in enumerate(names)
-        ]
-        cls.observation = observe_frame(cls.frames[0], ReadOnlyInterpreter())
-        hud = cls.observation.read.round_hud
-        if hud is None:
-            raise AssertionError("旧三页顶页未解析出回合 HUD")
-        cls.grid = merge_observed_grid(
-            cls.frames,
-            system_estimate=hud.system_estimate,
-            buff=hud.buff,
-            round_no=hud.round_no,
-        )
-
-    def test_old_screen_hud_and_old_names_are_supported(self) -> None:
-        read = self.observation.read
-        hud = read.round_hud
-        assert hud is not None
-        self.assertIs(read.page.page, PageKind.AUCTION_ROUND)
-        self.assertEqual(hud.round_no, 2)
-        self.assertIs(hud.buff, FieldBuff.GOLD_DOUBLE)
-        self.assertIs(hud.box, BoxType.PEARL_RUSTED)
-        self.assertEqual(hud.system_estimate, 108_307)
-        self.assertEqual(hud.assets, 229_841_303)
-        self.assertEqual(
-            [player.bidding_history[:1] for player in hud.players],
-            [(700_000,), (690_000,), (667_000,), (1_250_000,)],
-        )
-        self.assertEqual([p.is_myself for p in hud.players], [False, True, False, False])
-        self.assertIs(read.page.page, PageKind.AUCTION_ROUND)
-
-    def test_old_three_page_grid_still_reconciles_exact(self) -> None:
-        result = self.grid
-        self.assertTrue(result.complete)
-        self.assertTrue(result.verified)
-        self.assertIs(result.reconciliation.status, GridReconciliationStatus.EXACT)
-        self.assertEqual(result.reconciliation.lower_bound, 108_307)
-        self.assertEqual(result.reconciliation.delta, 0)
-        self.assertEqual(len(result.items), 12)
-        self.assertEqual(
-            [round(page.abs_offset_px, 1) for page in result.pages[:2]],
-            [0.0, 289.0],
-        )
-        self.assertAlmostEqual(result.pages[2].abs_offset_px, 844.35, places=2)
-        by_position = {
-            (item.pos.row, item.pos.col): item
-            for item in result.items
-            if item.pos is not None
-        }
-        self.assertEqual(by_position[(0, 9)].item_id, 167)  # 蓝釉瓶
-        self.assertEqual(by_position[(5, 5)].item_id, 90)  # 寻星者望远镜
-        observation = round_observation_from_read(self.observation.read, result)
-        self.assertEqual(observation.round_no, 2)
-        self.assertIs(observation.buff, FieldBuff.GOLD_DOUBLE)
-        self.assertEqual(len(observation.grid), 12)
-
 
 class ReportMappingActualTest(unittest.TestCase):
     """4 楼/举报界面来自同一局：举报 3 行不含自己，映射到 1,2,3。"""

@@ -1,4 +1,4 @@
-"""P3 感知层基础测试：Frame / 坐标归一化 / Windows 窗口定位 / 只读抓屏。
+"""P3 感知层基础测试：Frame 固定 1920×1080 校验 / Windows 窗口定位 / 只读抓屏。
 
 所有抓屏测试都注入假来源或假 grab 函数，不读取真实桌面；Windows 窗口定位测试
 只调用只读 Win32 API，找不到游戏窗口时 skip，绝不激活窗口或发送输入。
@@ -6,8 +6,9 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -23,20 +24,15 @@ from nte_auction.perception.capture import (
     find_and_capture_game,
 )
 from nte_auction.perception.frame import (
-    DESIGN_HEIGHT,
-    DESIGN_WIDTH,
-    DesignPoint,
+    FRAME_HEIGHT,
+    FRAME_WIDTH,
     Frame,
-    FrameCoordinateError,
     FrameQuality,
     FrameSource,
-    FrameTransform,
     PixelPoint,
     PixelRect,
     PixelSize,
-    cover_view_rect,
-    load_frame_file,
-    normalize_frame,
+    frame_from_image,
 )
 from nte_auction.perception.window import (
     GAME_PROCESS_NAME,
@@ -46,6 +42,12 @@ from nte_auction.perception.window import (
     ensure_dpi_awareness,
     find_game_window,
     find_game_windows,
+)
+from tests.perception_fixture_support import (
+    load_fixture_frame,
+    load_fixture_image,
+    load_new_shot_frame,
+    load_old_shot_frame,
 )
 
 REPO_ROOT: Path = Path(__file__).resolve().parents[1]
@@ -60,144 +62,9 @@ OLD_SHOT_PATH: Path = (
 )
 
 
-@dataclass(frozen=True, slots=True)
-class _TransformCase:
-    label: str
-    source_size: PixelSize
-    content_rect: PixelRect
-    expected_view: PixelRect
-    expected_scale: float
-    client_origin: PixelPoint
-
-
-_TRANSFORM_CASES: tuple[_TransformCase, ...] = (
-    _TransformCase(
-        "1920x1080-identity",
-        PixelSize(1920, 1080),
-        PixelRect(0, 0, 1920, 1080),
-        PixelRect(0, 0, 1920, 1080),
-        1.0,
-        PixelPoint(100, 50),
-    ),
-    _TransformCase(
-        "1922x1112-bordered-client",
-        PixelSize(1922, 1112),
-        PixelRect(1, 31, 1920, 1080),
-        PixelRect(1, 31, 1920, 1080),
-        1.0,
-        PixelPoint(349, 53),
-    ),
-    _TransformCase(
-        "2560x1440-downscale",
-        PixelSize(2560, 1440),
-        PixelRect(0, 0, 2560, 1440),
-        PixelRect(0, 0, 2560, 1440),
-        2560 / 1920,
-        PixelPoint(100, 80),
-    ),
-    _TransformCase(
-        "16:10-1920x1200",
-        PixelSize(1920, 1200),
-        PixelRect(0, 0, 1920, 1200),
-        PixelRect(0, 60, 1920, 1080),
-        1.0,
-        PixelPoint(20, 40),
-    ),
-    _TransformCase(
-        "16:10-2560x1600",
-        PixelSize(2560, 1600),
-        PixelRect(0, 0, 2560, 1600),
-        PixelRect(0, 80, 2560, 1440),
-        2560 / 1920,
-        PixelPoint(30, 20),
-    ),
-    _TransformCase(
-        "ultrawide-3440x1440",
-        PixelSize(3440, 1440),
-        PixelRect(0, 0, 3440, 1440),
-        PixelRect(440, 0, 2560, 1440),
-        2560 / 1920,
-        PixelPoint(60, 10),
-    ),
-    _TransformCase(
-        "ultrawide-2560x1080",
-        PixelSize(2560, 1080),
-        PixelRect(0, 0, 2560, 1080),
-        PixelRect(320, 0, 1920, 1080),
-        1.0,
-        PixelPoint(12, 24),
-    ),
-    _TransformCase(
-        "small-1280x720-upscale",
-        PixelSize(1280, 720),
-        PixelRect(0, 0, 1280, 720),
-        PixelRect(0, 0, 1280, 720),
-        1280 / 1920,
-        PixelPoint(200, 150),
-    ),
-    _TransformCase(
-        "4:3-1440x1080",
-        PixelSize(1440, 1080),
-        PixelRect(0, 0, 1440, 1080),
-        PixelRect(0, 135, 1440, 810),
-        0.75,
-        PixelPoint(50, 60),
-    ),
-    _TransformCase(
-        "16:9-1600x900",
-        PixelSize(1600, 900),
-        PixelRect(0, 0, 1600, 900),
-        PixelRect(0, 0, 1600, 900),
-        1600 / 1920,
-        PixelPoint(25, 35),
-    ),
-    _TransformCase(
-        "4k-3840x2160",
-        PixelSize(3840, 2160),
-        PixelRect(0, 0, 3840, 2160),
-        PixelRect(0, 0, 3840, 2160),
-        2.0,
-        PixelPoint(10, 10),
-    ),
-    _TransformCase(
-        "odd-1366x768-integer-crop",
-        PixelSize(1366, 768),
-        PixelRect(0, 0, 1366, 768),
-        PixelRect(0, 0, 1365, 768),
-        768 / 1080,
-        PixelPoint(10, 20),
-    ),
-)
-
-
-def _image_roundtrip_points(rect: PixelRect) -> tuple[PixelPoint, ...]:
-    center_x: int = rect.x + rect.width // 2
-    center_y: int = rect.y + rect.height // 2
-    return (
-        PixelPoint(rect.x, rect.y),
-        PixelPoint(rect.right - 1, rect.y),
-        PixelPoint(rect.x, rect.bottom - 1),
-        PixelPoint(rect.right - 1, rect.bottom - 1),
-        PixelPoint(center_x, center_y),
-        PixelPoint(rect.x, center_y),
-    )
-
-
-def _design_roundtrip_points() -> tuple[DesignPoint, ...]:
-    return (
-        DesignPoint(0.0, 0.0),
-        DesignPoint(0.5, 0.5),
-        DesignPoint(959.75, 539.25),
-        DesignPoint(1919.5, 1079.5),
-        DesignPoint(1920.0, 1080.0),
-    )
-
-
 def _make_frame(*, foreground: bool = True) -> Frame:
-    return normalize_frame(
-        Image.new("RGB", (DESIGN_WIDTH, DESIGN_HEIGHT), (3, 4, 5)),
-        PixelRect(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT),
-        client_origin=PixelPoint(349, 53),
+    return frame_from_image(
+        Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (3, 4, 5)),
         quality=FrameQuality(foreground=foreground, source=FrameSource.SCREEN),
     )
 
@@ -260,9 +127,10 @@ class PixelGeometryTest(unittest.TestCase):
         self.assertEqual((rect.center_x, rect.center_y), (25.0, 40.0))
         self.assertTrue(rect.contains_rect(PixelRect(10, 20, 30, 40)))
         self.assertFalse(rect.contains_rect(PixelRect(9, 20, 30, 40)))
-        design: DesignPoint = DesignPoint(1, 2)
-        self.assertEqual(design.x, 1.0)
-        self.assertIsInstance(design.x, float)
+        self.assertEqual(
+            PixelRect(349, 53, FRAME_WIDTH, FRAME_HEIGHT).size,
+            PixelSize(FRAME_WIDTH, FRAME_HEIGHT),
+        )
 
     def test_negative_pixel_values_are_rejected(self) -> None:
         with self.assertRaises(ValueError):
@@ -290,321 +158,21 @@ class PixelGeometryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             PixelRect(0, 0, -1, 10)
 
-    def test_design_point_requires_finite_numbers(self) -> None:
-        with self.assertRaises(ValueError):
-            DesignPoint(float("nan"), 0.0)
-        with self.assertRaises(ValueError):
-            DesignPoint(0.0, float("inf"))
-        with self.assertRaises(ValueError):
-            DesignPoint(True, 0.0)
 
-
-class FrameTransformTest(unittest.TestCase):
-    def test_cover_view_and_scale(self) -> None:
-        for case in _TRANSFORM_CASES:
-            with self.subTest(case=case.label):
-                transform: FrameTransform = FrameTransform.for_content(
-                    case.source_size,
-                    case.content_rect,
-                    client_origin=case.client_origin,
-                )
-                self.assertEqual(transform.source_size, case.source_size)
-                self.assertEqual(transform.content_rect, case.content_rect)
-                self.assertEqual(transform.view_rect, case.expected_view)
-                self.assertEqual(
-                    cover_view_rect(case.content_rect), case.expected_view
-                )
-                self.assertAlmostEqual(transform.scale, case.expected_scale, places=9)
-                self.assertEqual(transform.client_origin, case.client_origin)
-                self.assertTrue(
-                    case.content_rect.contains_rect(transform.view_rect),
-                    f"view {transform.view_rect} 必须位于 content {case.content_rect} 内",
-                )
-                source_rect: PixelRect = PixelRect(
-                    0, 0, case.source_size.width, case.source_size.height
-                )
-                self.assertTrue(source_rect.contains_rect(case.content_rect))
-                self.assertLessEqual(
-                    abs(transform.view_rect.center_x - case.content_rect.center_x),
-                    0.5,
-                )
-                self.assertLessEqual(
-                    abs(transform.view_rect.center_y - case.content_rect.center_y),
-                    0.5,
-                )
-
-    def test_16_9_sizes_have_identity_crop(self) -> None:
-        for width, height in ((1920, 1080), (2560, 1440), (1280, 720), (3840, 2160)):
-            with self.subTest(size=(width, height)):
-                content: PixelRect = PixelRect(0, 0, width, height)
-                transform: FrameTransform = FrameTransform.for_content(
-                    PixelSize(width, height), content
-                )
-                self.assertEqual(transform.view_rect, content)
-                self.assertAlmostEqual(transform.scale, width / DESIGN_WIDTH, places=9)
-
-    def test_16_10_and_ultrawide_crop_centered(self) -> None:
-        tall: FrameTransform = FrameTransform.for_content(
-            PixelSize(1920, 1200), PixelRect(0, 0, 1920, 1200)
-        )
-        self.assertEqual(tall.view_rect, PixelRect(0, 60, 1920, 1080))
-        self.assertAlmostEqual(tall.scale, 1.0, places=9)
-        wide: FrameTransform = FrameTransform.for_content(
-            PixelSize(3440, 1440), PixelRect(0, 0, 3440, 1440)
-        )
-        self.assertEqual(wide.view_rect, PixelRect(440, 0, 2560, 1440))
-        self.assertAlmostEqual(wide.scale, 2560 / 1920, places=9)
-
-    def test_image_design_round_trips(self) -> None:
-        for case in _TRANSFORM_CASES:
-            with self.subTest(case=case.label):
-                transform: FrameTransform = FrameTransform.for_content(
-                    case.source_size, case.content_rect
-                )
-                for point in _image_roundtrip_points(
-                    case.content_rect
-                ) + _image_roundtrip_points(case.expected_view):
-                    design: DesignPoint = transform.image_to_design(point)
-                    restored: PixelPoint = transform.design_to_image(design)
-                    self.assertEqual(
-                        restored,
-                        point,
-                        f"image→design→image 应无损：{point} -> {design} -> {restored}",
-                    )
-                    self.assertLessEqual(
-                        abs(restored.x - point.x), 0.5 + 1e-9
-                    )
-                    self.assertLessEqual(
-                        abs(restored.y - point.y), 0.5 + 1e-9
-                    )
-                for design in _design_roundtrip_points():
-                    image_point: PixelPoint = transform.design_to_image(design)
-                    expected_x: float = (
-                        transform.view_rect.x + design.x * transform.scale
-                    )
-                    expected_y: float = (
-                        transform.view_rect.y + design.y * transform.scale
-                    )
-                    # 设计→|image| 的取整误差不超过 0.5 截图/屏幕像素（< 0.51）。
-                    self.assertLessEqual(
-                        abs(image_point.x - expected_x), 0.5 + 1e-9
-                    )
-                    self.assertLessEqual(
-                        abs(image_point.y - expected_y), 0.5 + 1e-9
-                    )
-                    back: DesignPoint = transform.image_to_design(image_point)
-                    again: PixelPoint = transform.design_to_image(back)
-                    self.assertEqual(again, image_point)
-                    self.assertLessEqual(
-                        abs(back.x - design.x),
-                        0.5 / transform.scale + 1e-6,
-                    )
-                    self.assertLessEqual(
-                        abs(back.y - design.y),
-                        0.5 / transform.scale + 1e-6,
-                    )
-
-    def test_screen_round_trips(self) -> None:
-        for case in _TRANSFORM_CASES:
-            with self.subTest(case=case.label):
-                transform: FrameTransform = FrameTransform.for_content(
-                    case.source_size,
-                    case.content_rect,
-                    client_origin=case.client_origin,
-                )
-                content: PixelRect = case.content_rect
-                origin: PixelPoint = case.client_origin
-                # 客户区左上角在截图里是 content 原点，在屏幕上是 client_origin。
-                self.assertEqual(
-                    transform.image_to_screen(PixelPoint(content.x, content.y)),
-                    origin,
-                )
-                self.assertEqual(
-                    transform.screen_to_image(origin),
-                    PixelPoint(content.x, content.y),
-                )
-                self.assertEqual(
-                    transform.design_to_screen(DesignPoint(0.0, 0.0)),
-                    transform.image_to_screen(
-                        PixelPoint(
-                            transform.view_rect.x, transform.view_rect.y
-                        )
-                    ),
-                )
-
-                for image_point in _image_roundtrip_points(
-                    content
-                ) + _image_roundtrip_points(case.expected_view):
-                    screen_point: PixelPoint = transform.image_to_screen(image_point)
-                    self.assertEqual(
-                        transform.screen_to_image(screen_point), image_point
-                    )
-                    design: DesignPoint = transform.screen_to_design(screen_point)
-                    self.assertEqual(
-                        transform.design_to_screen(design), screen_point
-                    )
-                    self.assertLessEqual(
-                        abs(
-                            design.x
-                            - (
-                                image_point.x - transform.view_rect.x
-                            )
-                            / transform.scale
-                        ),
-                        0.5 / transform.scale + 1e-6,
-                    )
-
-                for design in _design_roundtrip_points():
-                    screen_point: PixelPoint = transform.design_to_screen(design)
-                    back: DesignPoint = transform.screen_to_design(screen_point)
-                    self.assertLessEqual(
-                        abs(back.x - design.x),
-                        0.5 / transform.scale + 1e-6,
-                    )
-                    self.assertLessEqual(
-                        abs(back.y - design.y),
-                        0.5 / transform.scale + 1e-6,
-                    )
-                    self.assertEqual(
-                        transform.design_to_screen(back), screen_point
-                    )
-
-    def test_missing_client_origin_raises_clear_error(self) -> None:
-        self.assertTrue(issubclass(FrameCoordinateError, ValueError))
-        transform: FrameTransform = FrameTransform.for_content(
-            PixelSize(1922, 1112), PixelRect(1, 31, 1920, 1080)
-        )
-        self.assertIsNone(transform.client_origin)
-        with self.assertRaisesRegex(FrameCoordinateError, "client_origin"):
-            transform.design_to_screen(DesignPoint(960.0, 540.0))
-        with self.assertRaisesRegex(FrameCoordinateError, "client_origin"):
-            transform.screen_to_design(PixelPoint(500, 500))
-        with self.assertRaisesRegex(FrameCoordinateError, "client_origin"):
-            transform.image_to_screen(PixelPoint(100, 100))
-        with self.assertRaisesRegex(FrameCoordinateError, "client_origin"):
-            transform.screen_to_image(PixelPoint(500, 500))
-
-    def test_invalid_transform_invariants_are_rejected(self) -> None:
-        # view 越出 content。
-        with self.assertRaises(ValueError):
-            FrameTransform(
-                source_size=PixelSize(1922, 1112),
-                content_rect=PixelRect(1, 31, 1920, 1080),
-                view_rect=PixelRect(0, 0, 1920, 1080),
-                scale=1.0,
-            )
-        # content 越出 source。
-        with self.assertRaises(ValueError):
-            FrameTransform.for_content(
-                PixelSize(1920, 1080), PixelRect(1, 0, 1920, 1080)
-            )
-        # scale 不是 cover 缩放。
-        with self.assertRaises(ValueError):
-            FrameTransform(
-                source_size=PixelSize(2560, 1440),
-                content_rect=PixelRect(0, 0, 2560, 1440),
-                view_rect=PixelRect(0, 0, 2560, 1440),
-                scale=1.0,
-            )
-        # 16:10 的 view 没有居中（偏上 60px）。
-        with self.assertRaises(ValueError):
-            FrameTransform(
-                source_size=PixelSize(1920, 1200),
-                content_rect=PixelRect(0, 0, 1920, 1200),
-                view_rect=PixelRect(0, 0, 1920, 1080),
-                scale=1.0,
-            )
-        # view 尺寸与 scale 不一致。
-        with self.assertRaises(ValueError):
-            FrameTransform(
-                source_size=PixelSize(1920, 1200),
-                content_rect=PixelRect(0, 0, 1920, 1200),
-                view_rect=PixelRect(0, 60, 1000, 1080),
-                scale=1.0,
-            )
-
-    def test_design_point_that_maps_negative_is_rejected(self) -> None:
-        transform: FrameTransform = FrameTransform.for_content(
-            PixelSize(1920, 1080), PixelRect(0, 0, 1920, 1080)
-        )
-        with self.assertRaises(ValueError):
-            transform.design_to_image(DesignPoint(-1.0, 0.0))
-        with self.assertRaises(ValueError):
-            transform.image_to_screen(PixelPoint(50, 50))  # 无 client_origin
-
-    def test_screen_mapping_accounts_for_content_offset(self) -> None:
-        # 1922×1112 带 1px 边框 + 31px 标题栏：content 原点 (1,31) 对应屏幕 client_origin。
-        transform: FrameTransform = FrameTransform.for_content(
-            PixelSize(1922, 1112),
-            PixelRect(1, 31, 1920, 1080),
-            client_origin=PixelPoint(349, 53),
-        )
-        self.assertEqual(
-            transform.design_to_screen(DesignPoint(0.0, 0.0)), PixelPoint(349, 53)
-        )
-        self.assertEqual(
-            transform.design_to_screen(DesignPoint(1920.0, 1080.0)),
-            PixelPoint(2269, 1133),
-        )
-        self.assertEqual(
-            transform.screen_to_image(PixelPoint(349, 53)), PixelPoint(1, 31)
-        )
-        self.assertEqual(
-            transform.image_to_screen(PixelPoint(1, 31)), PixelPoint(349, 53)
-        )
-        self.assertEqual(
-            transform.screen_to_design(PixelPoint(349, 53)), DesignPoint(0.0, 0.0)
-        )
-
-    def test_screen_mapping_for_arbitrary_client_origins(self) -> None:
-        source_size: PixelSize = PixelSize(1922, 1112)
-        content_rect: PixelRect = PixelRect(1, 31, 1920, 1080)
-        origins: tuple[PixelPoint, ...] = (
-            PixelPoint(0, 0),
-            PixelPoint(1, 1),
-            PixelPoint(349, 53),
-            PixelPoint(1920, 1080),
-            PixelPoint(5000, 3000),
-        )
-        for origin in origins:
-            with self.subTest(origin=origin):
-                transform: FrameTransform = FrameTransform.for_content(
-                    source_size, content_rect, client_origin=origin
-                )
-                self.assertEqual(
-                    transform.design_to_screen(DesignPoint(0.0, 0.0)), origin
-                )
-                for image_point in (
-                    PixelPoint(1, 31),
-                    PixelPoint(960, 540),
-                    PixelPoint(1920, 1110),
-                ):
-                    screen_point: PixelPoint = transform.image_to_screen(image_point)
-                    self.assertEqual(
-                        transform.screen_to_image(screen_point), image_point
-                    )
-                for design in _design_roundtrip_points():
-                    screen_point: PixelPoint = transform.design_to_screen(design)
-                    back: DesignPoint = transform.screen_to_design(screen_point)
-                    self.assertEqual(transform.design_to_screen(back), screen_point)
-                    self.assertLessEqual(abs(back.x - design.x), 0.5 + 1e-6)
-                    self.assertLessEqual(abs(back.y - design.y), 0.5 + 1e-6)
-
-
-class NormalizeFrameTest(unittest.TestCase):
+class FrameFromImageTest(unittest.TestCase):
     def test_1920x1080_identity_preserves_pixels_and_metadata(self) -> None:
-        source: Image.Image = Image.new("RGB", (1920, 1080), (11, 22, 33))
+        source: Image.Image = Image.new(
+            "RGB", (FRAME_WIDTH, FRAME_HEIGHT), (11, 22, 33)
+        )
         source.putpixel((0, 0), (1, 2, 3))
-        source.putpixel((1919, 1079), (4, 5, 6))
+        source.putpixel((FRAME_WIDTH - 1, FRAME_HEIGHT - 1), (4, 5, 6))
         source.putpixel((960, 540), (7, 8, 9))
         captured_at: datetime = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
         quality: FrameQuality = FrameQuality(
             notes=("unit-test",), source=FrameSource.SCREEN
         )
-        frame: Frame = normalize_frame(
+        frame: Frame = frame_from_image(
             source,
-            PixelRect(0, 0, 1920, 1080),
-            client_origin=PixelPoint(10, 20),
             frame_id=7,
             batch_id=3,
             captured_at=captured_at,
@@ -614,95 +182,64 @@ class NormalizeFrameTest(unittest.TestCase):
         self.assertEqual(frame.batch_id, 3)
         self.assertEqual(frame.captured_at, captured_at)
         self.assertEqual(frame.quality, quality)
-        self.assertEqual(frame.image.size, (1920, 1080))
+        self.assertEqual(frame.image.size, (FRAME_WIDTH, FRAME_HEIGHT))
         self.assertEqual(frame.image.mode, "RGB")
-        self.assertIsNot(frame.image, source)
         self.assertEqual(frame.image.getpixel((0, 0)), (1, 2, 3))
-        self.assertEqual(frame.image.getpixel((1919, 1079)), (4, 5, 6))
-        self.assertEqual(frame.image.getpixel((960, 540)), (7, 8, 9))
-        self.assertEqual(frame.transform.view_rect, PixelRect(0, 0, 1920, 1080))
-        self.assertEqual(frame.transform.scale, 1.0)
-        self.assertEqual(frame.transform.client_origin, PixelPoint(10, 20))
         self.assertEqual(
-            frame.transform.design_to_screen(DesignPoint(0.0, 0.0)),
-            PixelPoint(10, 20),
+            frame.image.getpixel((FRAME_WIDTH - 1, FRAME_HEIGHT - 1)), (4, 5, 6)
         )
+        self.assertEqual(frame.image.getpixel((960, 540)), (7, 8, 9))
+        self.assertFalse(hasattr(frame, "transform"))
         self.assertTrue(frame.is_trustworthy)
 
-    def test_rgba_source_is_converted_to_rgb(self) -> None:
-        source: Image.Image = Image.new("RGBA", (1920, 1080), (1, 2, 3, 255))
-        frame: Frame = normalize_frame(source, PixelRect(0, 0, 1920, 1080))
-        self.assertEqual(frame.image.mode, "RGB")
-        self.assertEqual(frame.image.getpixel((0, 0)), (1, 2, 3))
-        self.assertEqual(frame.transform.client_origin, None)
-
-    def test_bordered_1922x1112_crops_to_content(self) -> None:
-        source: Image.Image = Image.new("RGB", (1922, 1112), (250, 0, 0))
-        source.paste(Image.new("RGB", (1920, 1080), (0, 200, 0)), (1, 31))
-        frame: Frame = normalize_frame(
-            source, PixelRect(1, 31, 1920, 1080)
+    def test_rgba_source_is_converted_to_rgb_without_resizing(self) -> None:
+        source: Image.Image = Image.new(
+            "RGBA", (FRAME_WIDTH, FRAME_HEIGHT), (1, 2, 3, 255)
         )
-        self.assertEqual(frame.transform.view_rect, PixelRect(1, 31, 1920, 1080))
-        self.assertEqual(frame.transform.scale, 1.0)
-        self.assertEqual(frame.image.getpixel((0, 0)), (0, 200, 0))
-        self.assertEqual(frame.image.getpixel((1919, 0)), (0, 200, 0))
-        self.assertEqual(frame.image.getpixel((0, 1079)), (0, 200, 0))
-        self.assertEqual(frame.image.getpixel((1919, 1079)), (0, 200, 0))
-        self.assertEqual(frame.image.getpixel((960, 540)), (0, 200, 0))
+        frame: Frame = frame_from_image(source)
+        self.assertEqual(frame.image.mode, "RGB")
+        self.assertEqual(frame.image.size, (FRAME_WIDTH, FRAME_HEIGHT))
+        self.assertEqual(frame.image.getpixel((0, 0)), (1, 2, 3))
+        self.assertEqual(
+            frame.image.getpixel((FRAME_WIDTH - 1, FRAME_HEIGHT - 1)), (1, 2, 3)
+        )
+        self.assertIsNot(frame.image, source)
 
-    def test_16_10_center_crop_removes_top_and_bottom(self) -> None:
-        source: Image.Image = Image.new("RGB", (1920, 1200), (200, 0, 0))
-        source.paste(Image.new("RGB", (1920, 1080), (0, 180, 0)), (0, 60))
-        frame: Frame = normalize_frame(source, PixelRect(0, 0, 1920, 1200))
-        self.assertEqual(frame.transform.scale, 1.0)
-        self.assertEqual(frame.transform.view_rect, PixelRect(0, 60, 1920, 1080))
-        for xy in ((0, 0), (1919, 0), (0, 1079), (1919, 1079), (960, 540)):
-            self.assertEqual(frame.image.getpixel(xy), (0, 180, 0))
+    def test_grayscale_source_is_converted_to_rgb(self) -> None:
+        source: Image.Image = Image.new("L", (FRAME_WIDTH, FRAME_HEIGHT), 77)
+        frame: Frame = frame_from_image(source)
+        self.assertEqual(frame.image.mode, "RGB")
+        self.assertEqual(frame.image.size, (FRAME_WIDTH, FRAME_HEIGHT))
+        self.assertEqual(frame.image.getpixel((123, 456)), (77, 77, 77))
 
-    def test_ultrawide_center_crop_and_downscale(self) -> None:
-        source: Image.Image = Image.new("RGB", (3440, 1440), (200, 0, 0))
-        source.paste(Image.new("RGB", (2560, 1440), (0, 180, 0)), (440, 0))
-        frame: Frame = normalize_frame(source, PixelRect(0, 0, 3440, 1440))
-        self.assertEqual(frame.image.size, (1920, 1080))
-        self.assertEqual(frame.transform.view_rect, PixelRect(440, 0, 2560, 1440))
-        self.assertAlmostEqual(frame.transform.scale, 2560 / 1920, places=9)
-        for xy in ((0, 0), (1919, 0), (0, 1079), (1919, 1079), (960, 540)):
-            self.assertEqual(frame.image.getpixel(xy), (0, 180, 0))
+    def test_non_1920x1080_sizes_are_rejected_without_resize_or_crop(self) -> None:
+        # 旧实现会 cover 缩放/裁剪这些尺寸；严格 1080p 后一律明确拒绝，绝不 resize。
+        for size in (
+            (FRAME_WIDTH - 1, FRAME_HEIGHT),
+            (FRAME_WIDTH, FRAME_HEIGHT - 1),
+            (1280, 720),
+            (1600, 900),
+            (2560, 1440),
+            (3840, 2160),
+            (1922, 1112),
+            (1920, 1200),
+        ):
+            with self.subTest(size=size):
+                source: Image.Image = Image.new("RGB", size, (1, 2, 3))
+                with self.assertRaises(ValueError) as caught:
+                    frame_from_image(source)
+                message: str = str(caught.exception)
+                self.assertIn("1920×1080", message)
+                self.assertIn(f"{size[0]}×{size[1]}", message)
 
-    def test_2560x1440_downscale_keeps_quadrant_orientation(self) -> None:
-        source: Image.Image = Image.new("RGB", (2560, 1440), (0, 0, 0))
-        source.paste(Image.new("RGB", (1280, 720), (200, 0, 0)), (0, 0))
-        source.paste(Image.new("RGB", (1280, 720), (0, 200, 0)), (1280, 0))
-        source.paste(Image.new("RGB", (1280, 720), (0, 0, 200)), (0, 720))
-        source.paste(Image.new("RGB", (1280, 720), (200, 200, 0)), (1280, 720))
-        frame: Frame = normalize_frame(source, PixelRect(0, 0, 2560, 1440))
-        self.assertEqual(frame.transform.view_rect, PixelRect(0, 0, 2560, 1440))
-        self.assertAlmostEqual(frame.transform.scale, 4 / 3, places=9)
-        self.assertEqual(frame.image.getpixel((20, 20)), (200, 0, 0))
-        self.assertEqual(frame.image.getpixel((1900, 20)), (0, 200, 0))
-        self.assertEqual(frame.image.getpixel((20, 1060)), (0, 0, 200))
-        self.assertEqual(frame.image.getpixel((1900, 1060)), (200, 200, 0))
-
-    def test_1280x720_upscale_keeps_quadrant_orientation(self) -> None:
-        source: Image.Image = Image.new("RGB", (1280, 720), (0, 0, 0))
-        source.paste(Image.new("RGB", (640, 360), (200, 0, 0)), (0, 0))
-        source.paste(Image.new("RGB", (640, 360), (0, 200, 0)), (640, 0))
-        source.paste(Image.new("RGB", (640, 360), (0, 0, 200)), (0, 360))
-        source.paste(Image.new("RGB", (640, 360), (200, 200, 0)), (640, 360))
-        frame: Frame = normalize_frame(source, PixelRect(0, 0, 1280, 720))
-        self.assertEqual(frame.image.size, (1920, 1080))
-        self.assertEqual(frame.transform.view_rect, PixelRect(0, 0, 1280, 720))
-        self.assertAlmostEqual(frame.transform.scale, 2 / 3, places=9)
-        self.assertEqual(frame.image.getpixel((20, 20)), (200, 0, 0))
-        self.assertEqual(frame.image.getpixel((1900, 20)), (0, 200, 0))
-        self.assertEqual(frame.image.getpixel((20, 1060)), (0, 0, 200))
-        self.assertEqual(frame.image.getpixel((1900, 1060)), (200, 200, 0))
+    def test_non_image_input_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "PIL.Image.Image"):
+            frame_from_image("not an image")  # type: ignore[arg-type]
 
     def test_defaults_are_utc_and_trustworthy(self) -> None:
         before: datetime = datetime.now(timezone.utc)
-        frame: Frame = normalize_frame(
-            Image.new("RGB", (1920, 1080), (0, 0, 0)),
-            PixelRect(0, 0, 1920, 1080),
+        frame: Frame = frame_from_image(
+            Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (0, 0, 0))
         )
         after: datetime = datetime.now(timezone.utc)
         self.assertIsNotNone(frame.captured_at.tzinfo)
@@ -719,9 +256,8 @@ class NormalizeFrameTest(unittest.TestCase):
     def test_aware_non_utc_captured_at_is_normalized_to_utc(self) -> None:
         tz: timezone = timezone(timedelta(hours=8))
         provided: datetime = datetime(2026, 2, 3, 4, 5, 6, tzinfo=tz)
-        frame: Frame = normalize_frame(
-            Image.new("RGB", (1920, 1080), (0, 0, 0)),
-            PixelRect(0, 0, 1920, 1080),
+        frame: Frame = frame_from_image(
+            Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (0, 0, 0)),
             captured_at=provided,
         )
         self.assertEqual(frame.captured_at, provided)
@@ -730,22 +266,21 @@ class NormalizeFrameTest(unittest.TestCase):
 
     def test_naive_captured_at_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
-            normalize_frame(
-                Image.new("RGB", (1920, 1080), (0, 0, 0)),
-                PixelRect(0, 0, 1920, 1080),
+            frame_from_image(
+                Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (0, 0, 0)),
                 captured_at=datetime(2026, 1, 1, 0, 0, 0),
             )
 
-    def test_invalid_content_rect_and_frame_metadata_are_rejected(self) -> None:
-        image: Image.Image = Image.new("RGB", (1920, 1080), (0, 0, 0))
+    def test_invalid_frame_metadata_is_rejected(self) -> None:
+        image: Image.Image = Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (0, 0, 0))
         with self.assertRaises(ValueError):
-            normalize_frame(image, PixelRect(1, 0, 1920, 1080))
+            frame_from_image(image, frame_id=-1)
         with self.assertRaises(ValueError):
-            normalize_frame(image, PixelRect(0, 1, 1920, 1080))
+            frame_from_image(image, batch_id=-1)
         with self.assertRaises(ValueError):
-            normalize_frame(image, PixelRect(0, 0, 1920, 1080), frame_id=-1)
+            frame_from_image(image, frame_id=True)
         with self.assertRaises(ValueError):
-            normalize_frame(image, PixelRect(0, 0, 1920, 1080), batch_id=-1)
+            frame_from_image(image, quality="not-quality")  # type: ignore[arg-type]
 
 
 class FrameValidationTest(unittest.TestCase):
@@ -756,26 +291,31 @@ class FrameValidationTest(unittest.TestCase):
                 frame_id=0,
                 batch_id=0,
                 captured_at=base.captured_at,
-                image=Image.new("RGBA", (1920, 1080)),
-                transform=base.transform,
+                image=Image.new("RGBA", (FRAME_WIDTH, FRAME_HEIGHT)),
                 quality=base.quality,
             )
-        with self.assertRaises(ValueError):
-            Frame(
-                frame_id=0,
-                batch_id=0,
-                captured_at=base.captured_at,
-                image=Image.new("RGB", (1919, 1080)),
-                transform=base.transform,
-                quality=base.quality,
-            )
+        for size in (
+            (FRAME_WIDTH - 1, FRAME_HEIGHT),
+            (FRAME_WIDTH, FRAME_HEIGHT - 1),
+            (1280, 720),
+            (2560, 1440),
+            (1922, 1112),
+        ):
+            with self.subTest(size=size):
+                with self.assertRaises(ValueError):
+                    Frame(
+                        frame_id=0,
+                        batch_id=0,
+                        captured_at=base.captured_at,
+                        image=Image.new("RGB", size),
+                        quality=base.quality,
+                    )
         with self.assertRaises(ValueError):
             Frame(
                 frame_id=0,
                 batch_id=0,
                 captured_at=datetime(2026, 1, 1, 0, 0, 0),
                 image=base.image,
-                transform=base.transform,
                 quality=base.quality,
             )
         with self.assertRaises(ValueError):
@@ -784,19 +324,27 @@ class FrameValidationTest(unittest.TestCase):
                 batch_id=0,
                 captured_at=base.captured_at,
                 image=base.image,
-                transform=base.transform,
                 quality=base.quality,
+            )
+        with self.assertRaises(ValueError):
+            Frame(
+                frame_id=0,
+                batch_id=0,
+                captured_at=base.captured_at,
+                image=base.image,
+                quality="not-quality",  # type: ignore[arg-type]
             )
 
     def test_frame_repr_and_equality_ignore_pil_image(self) -> None:
         base: Frame = _make_frame()
-        other_image: Image.Image = Image.new("RGB", (1920, 1080), (99, 98, 97))
+        other_image: Image.Image = Image.new(
+            "RGB", (FRAME_WIDTH, FRAME_HEIGHT), (99, 98, 97)
+        )
         other: Frame = Frame(
             frame_id=base.frame_id,
             batch_id=base.batch_id,
             captured_at=base.captured_at,
             image=other_image,
-            transform=base.transform,
             quality=base.quality,
         )
         self.assertEqual(base, other)
@@ -813,6 +361,12 @@ class FrameValidationTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             FrameQuality(notes=("",))
+        with self.assertRaises(ValueError):
+            FrameQuality(window_ok=1)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            FrameQuality(notes=["ok"])  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            FrameQuality(source="screen")  # type: ignore[arg-type]
 
 
 class FixtureFrameTest(unittest.TestCase):
@@ -831,25 +385,18 @@ class FixtureFrameTest(unittest.TestCase):
         self.assertNotEqual(rgb.getpixel((1, 31)), rgb.getpixel((0, 31)))
 
     @unittest.skipUnless(NEW_SHOT_PATH.is_file(), "缺少新截图夹具")
-    def test_new_shot_loads_1920x1080_and_matches_source_corners(self) -> None:
+    def test_new_shot_helper_loads_1920x1080_and_matches_source_corners(self) -> None:
         with Image.open(NEW_SHOT_PATH) as source:
             original: Image.Image = source.convert("RGB")
-        frame: Frame = load_frame_file(
-            NEW_SHOT_PATH,
-            PixelRect(1, 31, 1920, 1080),
-            client_origin=PixelPoint(349, 53),
-            frame_id=7,
-            batch_id=8,
+        frame: Frame = load_new_shot_frame(
+            NEW_SHOT_PATH.name, frame_id=7, batch_id=8
         )
         self.assertEqual(frame.frame_id, 7)
         self.assertEqual(frame.batch_id, 8)
-        self.assertEqual(frame.image.size, (1920, 1080))
+        self.assertEqual(frame.image.size, (FRAME_WIDTH, FRAME_HEIGHT))
         self.assertEqual(frame.image.mode, "RGB")
-        self.assertEqual(frame.transform.source_size, PixelSize(1922, 1112))
-        self.assertEqual(frame.transform.content_rect, PixelRect(1, 31, 1920, 1080))
-        self.assertEqual(frame.transform.view_rect, PixelRect(1, 31, 1920, 1080))
-        self.assertEqual(frame.transform.scale, 1.0)
         self.assertEqual(frame.quality.source, FrameSource.FILE)
+        self.assertTrue(frame.quality.stable)
         self.assertTrue(frame.is_trustworthy)
         self.assertIsNotNone(frame.captured_at.tzinfo)
 
@@ -864,59 +411,85 @@ class FixtureFrameTest(unittest.TestCase):
             self.assertEqual(
                 frame.image.getpixel(frame_xy),
                 original.getpixel(source_xy),
-                f"归一化后 {frame_xy} 应等于原图 {source_xy}",
+                f"裁出的客户区 {frame_xy} 应等于原图 {source_xy}",
             )
-        self.assertEqual(
-            frame.transform.design_to_screen(DesignPoint(960.0, 540.0)),
-            PixelPoint(349 + 960, 53 + 540),
-        )
-        self.assertEqual(
-            frame.transform.screen_to_design(PixelPoint(349 + 960, 53 + 540)),
-            DesignPoint(960.0, 540.0),
-        )
 
     @unittest.skipUnless(NEW_SHOT_PATH.is_file(), "缺少新截图夹具")
-    def test_already_cropped_client_area_matches_full_load(self) -> None:
+    def test_already_cropped_client_area_matches_helper_load(self) -> None:
         with Image.open(NEW_SHOT_PATH) as source:
             cropped: Image.Image = source.convert("RGB").crop((1, 31, 1921, 1111))
-        frame_full: Frame = load_frame_file(
-            NEW_SHOT_PATH,
-            PixelRect(1, 31, 1920, 1080),
-            client_origin=PixelPoint(349, 53),
+        frame_full: Frame = load_new_shot_frame(NEW_SHOT_PATH.name)
+        frame_cropped: Frame = frame_from_image(
+            cropped, quality=FrameQuality(source=FrameSource.FILE)
         )
-        frame_cropped: Frame = normalize_frame(
-            cropped,
-            PixelRect(0, 0, 1920, 1080),
-            client_origin=PixelPoint(349, 53),
-        )
-        self.assertEqual(frame_cropped.transform.source_size, PixelSize(1920, 1080))
-        self.assertEqual(
-            frame_cropped.transform.content_rect, PixelRect(0, 0, 1920, 1080)
-        )
+        self.assertEqual(frame_cropped.image.size, (FRAME_WIDTH, FRAME_HEIGHT))
         self.assertEqual(frame_cropped.image.tobytes(), frame_full.image.tobytes())
-        self.assertEqual(
-            frame_cropped.transform.design_to_screen(DesignPoint(960.0, 540.0)),
-            frame_full.transform.design_to_screen(DesignPoint(960.0, 540.0)),
-        )
 
     @unittest.skipUnless(OLD_SHOT_PATH.is_file(), "缺少旧截图夹具")
-    def test_old_2560x1440_shot_is_scaled_to_1080p(self) -> None:
+    def test_old_shot_helper_resizes_fixture_to_1920x1080(self) -> None:
         with Image.open(OLD_SHOT_PATH) as source:
             self.assertEqual(source.size, (2560, 1440))
             original: Image.Image = source.convert("RGB")
-        frame: Frame = load_frame_file(OLD_SHOT_PATH, PixelRect(0, 0, 2560, 1440))
-        self.assertEqual(frame.image.size, (1920, 1080))
+        frame: Frame = load_old_shot_frame(OLD_SHOT_PATH.name)
+        self.assertEqual(frame.image.size, (FRAME_WIDTH, FRAME_HEIGHT))
         self.assertEqual(frame.image.mode, "RGB")
-        self.assertEqual(frame.transform.source_size, PixelSize(2560, 1440))
-        self.assertEqual(frame.transform.content_rect, PixelRect(0, 0, 2560, 1440))
-        self.assertEqual(frame.transform.view_rect, PixelRect(0, 0, 2560, 1440))
-        self.assertAlmostEqual(frame.transform.scale, 4 / 3, places=9)
         self.assertEqual(frame.quality.source, FrameSource.FILE)
-        # 16:9 全幅缩放应与直接 resize 结果逐字节一致（无额外裁边/拉伸）。
+        # 只有离线夹具辅助会为旧 2560×1440 截图做缩放；生产 frame_from_image 不做。
         expected: Image.Image = original.resize(
-            (1920, 1080), Image.Resampling.LANCZOS
+            (FRAME_WIDTH, FRAME_HEIGHT), Image.Resampling.LANCZOS
         )
         self.assertEqual(frame.image.tobytes(), expected.tobytes())
+
+    @unittest.skipUnless(OLD_SHOT_PATH.is_file(), "缺少旧截图夹具")
+    def test_old_2560x1440_fixture_is_rejected_by_frame_from_image(self) -> None:
+        with Image.open(OLD_SHOT_PATH) as source:
+            original: Image.Image = source.convert("RGB")
+        with self.assertRaises(ValueError) as caught:
+            frame_from_image(original)
+        self.assertIn("1920×1080", str(caught.exception))
+        self.assertIn("2560×1440", str(caught.exception))
+
+
+class FixtureSupportTest(unittest.TestCase):
+    def test_load_fixture_image_accepts_1920x1080_as_is(self) -> None:
+        source: Image.Image = Image.new(
+            "RGB", (FRAME_WIDTH, FRAME_HEIGHT), (0, 0, 0)
+        )
+        source.putpixel((1, 2), (3, 4, 5))
+        with tempfile.TemporaryDirectory() as tmp:
+            path: Path = Path(tmp) / "client.png"
+            source.save(path)
+            loaded: Image.Image = load_fixture_image(path)
+        self.assertEqual(loaded.size, (FRAME_WIDTH, FRAME_HEIGHT))
+        self.assertEqual(loaded.mode, "RGB")
+        self.assertEqual(loaded.getpixel((1, 2)), (3, 4, 5))
+
+    def test_load_fixture_image_rejects_unsupported_size(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path: Path = Path(tmp) / "small.png"
+            Image.new("RGB", (1280, 720), (1, 2, 3)).save(path)
+            with self.assertRaises(ValueError) as caught:
+                load_fixture_image(path)
+        self.assertIn("1280×720", str(caught.exception))
+
+    @unittest.skipUnless(NEW_SHOT_PATH.is_file(), "缺少新截图夹具")
+    def test_load_fixture_frame_reads_1922x1112_fixture_with_metadata(self) -> None:
+        frame: Frame = load_fixture_frame(
+            NEW_SHOT_PATH, frame_id=9, batch_id=4, stable=False
+        )
+        self.assertEqual(frame.image.size, (FRAME_WIDTH, FRAME_HEIGHT))
+        self.assertEqual(frame.image.mode, "RGB")
+        self.assertEqual((frame.frame_id, frame.batch_id), (9, 4))
+        self.assertEqual(frame.quality.source, FrameSource.FILE)
+        self.assertFalse(frame.quality.stable)
+        self.assertFalse(frame.is_trustworthy)
+        self.assertIsNotNone(frame.captured_at.tzinfo)
+
+    @unittest.skipUnless(OLD_SHOT_PATH.is_file(), "缺少旧截图夹具")
+    def test_load_fixture_image_resizes_old_2560x1440_fixture(self) -> None:
+        image: Image.Image = load_fixture_image(OLD_SHOT_PATH)
+        self.assertEqual(image.size, (FRAME_WIDTH, FRAME_HEIGHT))
+        self.assertEqual(image.mode, "RGB")
 
 
 class CaptureTest(unittest.TestCase):
@@ -1038,16 +611,14 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual(frame.frame_id, 5)
         self.assertEqual(frame.batch_id, 6)
         self.assertEqual(frame.captured_at, given)
-        self.assertEqual(frame.image.size, (1920, 1080))
+        self.assertEqual(frame.image.size, (FRAME_WIDTH, FRAME_HEIGHT))
         self.assertEqual(frame.image.mode, "RGB")
         self.assertEqual(frame.image.getpixel((0, 0)), (11, 22, 33))
-        self.assertEqual(frame.transform.source_size, PixelSize(1920, 1080))
         self.assertEqual(
-            frame.transform.content_rect, PixelRect(0, 0, 1920, 1080)
+            frame.image.getpixel((FRAME_WIDTH - 1, FRAME_HEIGHT - 1)),
+            (11, 22, 33),
         )
-        self.assertEqual(frame.transform.view_rect, PixelRect(0, 0, 1920, 1080))
-        self.assertEqual(frame.transform.scale, 1.0)
-        self.assertEqual(frame.transform.client_origin, PixelPoint(349, 53))
+        self.assertFalse(hasattr(frame, "transform"))
         self.assertEqual(frame.quality.window_ok, True)
         self.assertEqual(frame.quality.foreground, True)
         # 单次抓屏不是多帧稳定性确认：默认 stable=False，等待调用方/观察器确认。
@@ -1055,37 +626,103 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual(frame.quality.notes, ())
         self.assertEqual(frame.quality.source, FrameSource.SCREEN)
         self.assertFalse(frame.is_trustworthy)
-        self.assertEqual(
-            frame.transform.design_to_screen(DesignPoint(0.0, 0.0)),
-            PixelPoint(349, 53),
-        )
-        self.assertEqual(
-            frame.transform.design_to_screen(DesignPoint(960.0, 540.0)),
-            PixelPoint(1309, 593),
-        )
 
-    def test_success_with_custom_source_and_non_1080p_client(self) -> None:
-        client_rect: PixelRect = PixelRect(100, 50, 1280, 720)
-        window: LocatedWindow = _sample_window(client_rect=client_rect)
-        source: ScreenSource = _RecordingSource(
+    def test_non_1920x1080_client_is_rejected_before_grabbing(self) -> None:
+        for size in (
+            (1280, 720),
+            (1600, 900),
+            (2560, 1440),
+            (3840, 2160),
+            (1920, 1079),
+            (1919, 1080),
+            (1920, 1200),
+            (1922, 1112),
+        ):
+            with self.subTest(size=size):
+                window: LocatedWindow = _sample_window(
+                    client_rect=PixelRect(100, 50, size[0], size[1])
+                )
+                calls: list[tuple[tuple[int, int, int, int], bool]] = []
+
+                def fake_grab(
+                    *,
+                    bbox: tuple[int, int, int, int],
+                    all_screens: bool,
+                ) -> Image.Image:
+                    calls.append((bbox, all_screens))
+                    return Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (1, 2, 3))
+
+                outcome: CaptureOutcome = capture_client(
+                    window, source=PillowScreenSource(grab=fake_grab)
+                )
+                self.assertFalse(outcome.ok)
+                self.assertIsNone(outcome.frame)
+                self.assertIsNotNone(outcome.error)
+                self.assertIn("1920×1080", outcome.error or "")
+                self.assertIn(f"{size[0]}×{size[1]}", outcome.error or "")
+                self.assertEqual(outcome.window, window)
+                self.assertEqual(calls, [])
+
+    def test_non_1920x1080_client_is_rejected_even_when_background_allowed(self) -> None:
+        window: LocatedWindow = _sample_window(
+            foreground=False, client_rect=PixelRect(100, 50, 1280, 720)
+        )
+        source: _RecordingSource = _RecordingSource(
             Image.new("RGB", (1280, 720), (1, 2, 3))
         )
-        outcome: CaptureOutcome = capture_client(window, source=source)
+        outcome: CaptureOutcome = capture_client(
+            window, require_foreground=False, source=source
+        )
+        self.assertFalse(outcome.ok)
+        self.assertIsNone(outcome.frame)
+        self.assertIn("1920×1080", outcome.error or "")
+        self.assertEqual(source.calls, [])
+
+    def test_capture_keeps_grabbed_pixels_without_resizing(self) -> None:
+        window: LocatedWindow = _sample_window()
+        grabbed: Image.Image = Image.new(
+            "RGB", (FRAME_WIDTH, FRAME_HEIGHT), (0, 0, 0)
+        )
+        grabbed.putpixel((0, 0), (200, 0, 0))
+        grabbed.putpixel((FRAME_WIDTH - 1, 0), (0, 200, 0))
+        grabbed.putpixel((0, FRAME_HEIGHT - 1), (0, 0, 200))
+        grabbed.putpixel((FRAME_WIDTH - 1, FRAME_HEIGHT - 1), (200, 200, 0))
+        grabbed.putpixel((960, 540), (12, 34, 56))
+        outcome: CaptureOutcome = capture_client(
+            window, source=_RecordingSource(grabbed)
+        )
         self.assertTrue(outcome.ok)
         frame: Frame = _expect_frame(outcome)
-        self.assertEqual(frame.image.size, (1920, 1080))
-        self.assertEqual(frame.transform.source_size, PixelSize(1280, 720))
+        self.assertEqual(frame.image.size, (FRAME_WIDTH, FRAME_HEIGHT))
+        self.assertEqual(frame.image.getpixel((0, 0)), (200, 0, 0))
+        self.assertEqual(frame.image.getpixel((FRAME_WIDTH - 1, 0)), (0, 200, 0))
+        self.assertEqual(frame.image.getpixel((0, FRAME_HEIGHT - 1)), (0, 0, 200))
         self.assertEqual(
-            frame.transform.content_rect, PixelRect(0, 0, 1280, 720)
+            frame.image.getpixel((FRAME_WIDTH - 1, FRAME_HEIGHT - 1)),
+            (200, 200, 0),
         )
-        self.assertEqual(frame.transform.view_rect, PixelRect(0, 0, 1280, 720))
-        self.assertAlmostEqual(frame.transform.scale, 2 / 3, places=9)
-        self.assertEqual(frame.transform.client_origin, PixelPoint(100, 50))
-        self.assertEqual(
-            frame.transform.design_to_screen(DesignPoint(960.0, 540.0)),
-            PixelPoint(740, 410),
+        self.assertEqual(frame.image.getpixel((960, 540)), (12, 34, 56))
+
+    def test_explicit_quality_is_preserved_on_captured_frame(self) -> None:
+        window: LocatedWindow = _sample_window()
+        quality: FrameQuality = FrameQuality(
+            window_ok=True,
+            foreground=True,
+            stable=True,
+            notes=("two-frame-stable",),
+            source=FrameSource.SCREEN,
         )
-        self.assertFalse(frame.is_trustworthy)  # stable=False（单次抓屏）
+        outcome: CaptureOutcome = capture_client(
+            window,
+            source=_RecordingSource(
+                Image.new("RGB", (FRAME_WIDTH, FRAME_HEIGHT), (1, 2, 3))
+            ),
+            quality=quality,
+        )
+        self.assertTrue(outcome.ok)
+        frame: Frame = _expect_frame(outcome)
+        self.assertEqual(frame.quality, quality)
+        self.assertTrue(frame.is_trustworthy)
 
     def test_grab_exception_becomes_failure_outcome(self) -> None:
         window: LocatedWindow = _sample_window()
@@ -1108,14 +745,38 @@ class CaptureTest(unittest.TestCase):
 
     def test_wrong_size_grab_becomes_failure_outcome(self) -> None:
         window: LocatedWindow = _sample_window()
-        source: _RecordingSource = _RecordingSource(
-            Image.new("RGB", (100, 100), (1, 2, 3))
+        for size in (
+            (100, 100),
+            (1280, 720),
+            (1600, 900),
+            (2560, 1440),
+            (1922, 1112),
+            (1920, 1079),
+        ):
+            with self.subTest(size=size):
+                source: _RecordingSource = _RecordingSource(
+                    Image.new("RGB", size, (1, 2, 3))
+                )
+                outcome: CaptureOutcome = capture_client(window, source=source)
+                self.assertFalse(outcome.ok)
+                self.assertIsNone(outcome.frame)
+                self.assertIn("不一致", outcome.error or "")
+                self.assertIn("1920×1080", outcome.error or "")
+                self.assertEqual(outcome.window, window)
+                self.assertEqual(len(source.calls), 1)
+
+    def test_non_image_grab_result_becomes_failure_outcome(self) -> None:
+        class _NotAnImageSource:
+            def capture(self, window: LocatedWindow) -> object:
+                return "not an image"
+
+        outcome: CaptureOutcome = capture_client(
+            _sample_window(),
+            source=_NotAnImageSource(),  # type: ignore[arg-type]
         )
-        outcome: CaptureOutcome = capture_client(window, source=source)
         self.assertFalse(outcome.ok)
         self.assertIsNone(outcome.frame)
-        self.assertIn("不一致", outcome.error or "")
-        self.assertEqual(outcome.window, window)
+        self.assertIn("不是 PIL.Image", outcome.error or "")
 
     def test_invalid_capture_arguments_are_rejected(self) -> None:
         window: LocatedWindow = _sample_window()
@@ -1157,6 +818,23 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual(outcome.window, window)
         self.assertEqual(len(source.calls), 1)
         self.assertIsInstance(_expect_frame(outcome), Frame)
+
+    def test_find_and_capture_game_rejects_non_1920x1080_window_before_grab(self) -> None:
+        window: LocatedWindow = _sample_window(
+            client_rect=PixelRect(100, 50, 1280, 720)
+        )
+        source: _RecordingSource = _RecordingSource(
+            Image.new("RGB", (1280, 720), (4, 5, 6))
+        )
+        with mock.patch(
+            "nte_auction.perception.capture.find_game_window", return_value=window
+        ):
+            outcome: CaptureOutcome = find_and_capture_game(source=source)
+        self.assertFalse(outcome.ok)
+        self.assertIsNone(outcome.frame)
+        self.assertEqual(outcome.window, window)
+        self.assertEqual(source.calls, [])
+        self.assertIn("1920×1080", outcome.error or "")
 
 
 class WindowLocatorTest(unittest.TestCase):

@@ -3,7 +3,7 @@
 用法（PowerShell，工作目录为仓库根）::
 
     $env:PYTHONPATH='src'
-    python -m nte_auction.perception.observe --image tests/fixtures/new_shot/拍卖主界面.png
+    python -m nte_auction.perception.observe --image tests/fixtures/p7_extra/固定切片-小仓-顶.png
     python -m nte_auction.perception.observe --live --record-dir data/p3_live
     python -m nte_auction.perception.observe --grid 网格-顶.png 网格-中.png 网格-底.png
     python -m nte_auction.perception.observe --grid ... --replay-models
@@ -13,7 +13,7 @@
   在前台且未最小化，否则在抓屏前拒绝；
 - 本模块不导入任何 ``agent``/键鼠输入代码，也不会滚动、点击、切前台；
 - 网格回放要求调用方已经分别取得顶/中/底三张**同一回合**的 1920×1080 客户区图；
-  它不指挥滚动，也不从截图之外猜测缺失行。
+  它不指挥滚动，只按固定 R1–R8 / R9–R18 / R19–R25 直拼，不做自动对齐。
 """
 
 from __future__ import annotations
@@ -39,16 +39,12 @@ from nte_auction.models.valuation.contracts import EstimationModelOutput
 from .capture import CaptureOutcome, capture_client, find_game_window
 from .frame import (
     Frame,
-    FrameCoordinateError,
     FrameQuality,
     FrameSource,
-    PixelRect,
-    normalize_frame,
+    frame_from_image,
 )
 from .grid import (
-    DEFAULT_GRID,
     GridCaptureResult,
-    GridGeometry,
     merge_grid_pages,
 )
 from .hud import (
@@ -64,8 +60,6 @@ from .window import LocatedWindow
 __all__: list[str] = [
     "FrameObservation",
     "ObservedCapture",
-    "infer_content_rect",
-    "parse_content_rect",
     "load_observation_frame",
     "observe_frame",
     "observe_image",
@@ -110,57 +104,21 @@ class ObservedCapture:
     observation: FrameObservation | None
 
 
-def infer_content_rect(image: Image.Image) -> PixelRect:
-    """推断常见截图的客户区位置。
-
-    - 当前版本 QQ 窗口截图 ``1922×1112``：边框 1px、标题栏 31px → ``(1,31,1920,1080)``；
-    - 16:9 的无标题栏/全屏截图 → 整张图即内容区；
-    - 其它尺寸必须显式提供 ``--content-rect X,Y,W,H``，不猜。
-    """
-    width, height = image.size
-    if width == 1922 and height == 1112:
-        return PixelRect(1, 31, 1920, 1080)
-    if width == 1920 and height == 1080:
-        return PixelRect(0, 0, 1920, 1080)
-    if abs(width / height - 16.0 / 9.0) < 0.002:
-        return PixelRect(0, 0, width, height)
-    raise ValueError(
-        f"无法自动判断 {width}×{height} 的客户区；请显式传 --content-rect X,Y,W,H"
-    )
-
-
-def parse_content_rect(text: str) -> PixelRect:
-    """解析命令行 ``X,Y,W,H``（客户区左上角 x/y + 宽高，半开语义）。"""
-    parts: list[str] = [part.strip() for part in text.replace("，", ",").split(",")]
-    if len(parts) != 4:
-        raise ValueError("content-rect 必须形如 X,Y,W,H（四个整数）")
-    try:
-        values: list[int] = [int(part) for part in parts]
-    except ValueError as exc:
-        raise ValueError(f"content-rect 必须全为整数：{text!r}") from exc
-    return PixelRect(x=values[0], y=values[1], width=values[2], height=values[3])
-
-
 def load_observation_frame(
     path: Path,
     *,
-    content_rect: PixelRect | None = None,
     frame_id: int = 0,
     batch_id: int = 0,
     captured_at: datetime | None = None,
 ) -> Frame:
-    """从离线截图文件加载并归一化一帧（只读，不下载、不输入）。"""
+    """从离线截图文件加载一帧；图片必须已经是 1920×1080 客户区（不缩放/不裁剪）。"""
     if not isinstance(path, Path):
         raise ValueError("path 必须是 Path")
     with Image.open(path) as source:
         source.load()
         rgb: Image.Image = source.convert("RGB")
-    rect: PixelRect = (
-        content_rect if content_rect is not None else infer_content_rect(rgb)
-    )
-    return normalize_frame(
+    return frame_from_image(
         rgb,
-        rect,
         frame_id=frame_id,
         batch_id=batch_id,
         captured_at=captured_at,
@@ -178,7 +136,7 @@ def observe_frame(
     frame: Frame,
     interpreter: ReadOnlyInterpreter,
 ) -> FrameObservation:
-    """解释一帧已归一化画面；不读磁盘、不抓屏、不输入。"""
+    """解释一帧已校验的 1920×1080 画面；不读磁盘、不抓屏、不输入。"""
     if not isinstance(frame, Frame):
         raise ValueError("frame 必须是 Frame")
     if not isinstance(interpreter, ReadOnlyInterpreter):
@@ -191,17 +149,15 @@ def observe_image(
     path: Path,
     interpreter: ReadOnlyInterpreter | None = None,
     *,
-    content_rect: PixelRect | None = None,
     frame_id: int = 0,
     batch_id: int = 0,
 ) -> FrameObservation:
-    """离线截图 → Frame → 页面/HUD 解释（只读回放入口）。"""
+    """离线 1920×1080 客户区截图 → Frame → 页面/HUD 解释（只读回放入口）。"""
     effective_interpreter: ReadOnlyInterpreter = (
         interpreter if interpreter is not None else ReadOnlyInterpreter()
     )
     frame: Frame = load_observation_frame(
         path,
-        content_rect=content_rect,
         frame_id=frame_id,
         batch_id=batch_id,
     )
@@ -287,12 +243,12 @@ def merge_observed_grid(
     system_estimate: int,
     buff: FieldBuff | None,
     round_no: int,
-    layout: GridGeometry = DEFAULT_GRID,
 ) -> GridCaptureResult:
-    """三张顶/中/底帧 → 对齐整仓 → 校验/对账结果。
+    """三张顶/中/底帧 → 固定切片直拼 → 识别/对账结果。
 
     要求三帧来自同一 batch、质量位可信（前台/窗口/稳定均通过）；回合/页面号无法
     仅从 Frame 证明，CLI 的 ``--grid`` 会逐页 OCR 校验，库调用方须保证同回合。
+    三页只按固定切片 R1–R8 / R9–R18 / R19–R25 直拼，不做自动对齐或重复/空页拦截。
     """
     if len(frames) != 3:
         raise ValueError("完整网格采集必须恰好 3 帧：顶 / 中 / 底")
@@ -325,7 +281,6 @@ def merge_observed_grid(
         page_images,
         system_estimate=system_estimate,
         buff=buff,
-        layout=layout,
         frame_ids=frame_ids,
         round_no=round_no,
     )
@@ -360,9 +315,7 @@ def describe_screen(observation: FrameObservation) -> str:
     lines: list[str] = [
         f"frame_id={frame.frame_id} batch_id={frame.batch_id} "
         f"captured_at={frame.captured_at.isoformat()}",
-        f"normalized={frame.image.width}x{frame.image.height} "
-        f"source={frame.transform.source_size.width}x{frame.transform.source_size.height} "
-        f"scale={frame.transform.scale:.5f}",
+        f"image={frame.image.width}x{frame.image.height}",
         f"quality: {_quality_text(frame)}",
         f"page={read.page.page.value} round_no={read.page.round_no} "
         f"confidence={read.page.confidence:.2f} signals={','.join(read.page.signals)}",
@@ -451,10 +404,8 @@ def describe_grid(result: GridCaptureResult) -> str:
     lines.append("pages:")
     for page in result.pages:
         lines.append(
-            f"  {page.page_index}. role={page.role.value} valid={page.valid} "
+            f"  {page.page_index}. role={page.role.value} "
             f"frame_id={page.frame_id if page.has_frame_id else '-'} "
-            f"offset_px={page.abs_offset_px:.1f} start_row={page.abs_start_row:.2f} "
-            f"visible_rows={list(page.fully_visible_rows)} "
             f"sampled_rows={list(page.sampled_rows)}"
         )
     if result.issues:
@@ -490,7 +441,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description="P3 只读观察模式：读取截图/当前游戏窗口并记录；不点击、不滚动、不激活窗口。",
     )
     group: argparse._MutuallyExclusiveGroup = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--image", type=Path, help="离线截图路径（按客户区自动归一化 1920x1080）")
+    group.add_argument("--image", type=Path, help="离线 1920×1080 客户区截图路径")
     group.add_argument("--live", action="store_true", help="只读抓取当前前台异环窗口一次")
     group.add_argument(
         "--grid",
@@ -500,14 +451,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="同一回合的三张 1920x1080 客户区截图：顶 / 中 / 底（离线网格回放）",
     )
     parser.add_argument(
-        "--content-rect",
-        metavar="X,Y,W,H",
-        help="覆盖自动客户区判断（例如 QQ 截图 1922x1112 自动用 1,31,1920,1080）",
-    )
-    parser.add_argument(
         "--record-dir",
         type=Path,
-        help="保存记录（归一化 PNG + report.txt）的目录",
+        help="保存记录（PNG + report.txt）的目录",
     )
     parser.add_argument(
         "--replay-models",
@@ -596,13 +542,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     """只读观察 CLI 主入口。"""
     parser: argparse.ArgumentParser = _build_parser()
     args: argparse.Namespace = parser.parse_args(list(argv) if argv is not None else None)
-    content_rect: PixelRect | None = None
-    if args.content_rect:
-        try:
-            content_rect = parse_content_rect(str(args.content_rect))
-        except ValueError as exc:
-            print(f"参数错误：{exc}", file=sys.stderr)
-            return 2
     record_dir: Path | None = args.record_dir if isinstance(args.record_dir, Path) else None
 
     try:
@@ -635,7 +574,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             observation: FrameObservation = observe_image(
                 image_path,
                 interpreter,
-                content_rect=content_rect,
             )
             report = describe_screen(observation)
             print(report)
@@ -649,7 +587,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.grid:
             paths: list[Path] = [Path(str(item)) for item in args.grid]
             frames: list[Frame] = [
-                load_observation_frame(path, content_rect=content_rect, frame_id=index)
+                load_observation_frame(path, frame_id=index)
                 for index, path in enumerate(paths)
             ]
             grid_observations: list[FrameObservation] = [
@@ -718,7 +656,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 stem="grid",
             )
             return 0
-    except (OSError, ValueError, FrameCoordinateError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"只读观察失败：{type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     parser.print_help()

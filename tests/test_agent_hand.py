@@ -358,7 +358,8 @@ class InstrumentUseTest(unittest.TestCase):
                                 )
                             )
                         )
-                    else:
+                    elif len(group.instruments) > 5:
+                        # 只有 6 件组有滚动条；3/5 件组不能点滚动条列（会关闭弹窗）。
                         expected.append(
                             rig.clicked(
                                 DEFAULT_CALIBRATION.target(
@@ -381,6 +382,49 @@ class InstrumentUseTest(unittest.TestCase):
                         ]
                     )
                     self.assertEqual(rig.driver.events, expected)
+
+    def test_five_item_group_row4_does_not_click_scrollbar_area(self) -> None:
+        """回归：至尊组第 4 行只做 开列表→点第4行→使用 三击，不再点滚动条列。
+
+        5 件组没有滚动条；旧代码先点 (682,223) 会直接关闭仪器窗口，导致后续
+        行点击与使用点击全部落空（2026-12-20 21:38 实机复现）。
+        """
+        rig: HandRig = make_hand(group=InstrumentGroup.SUPREME)
+        receipt = rig.hand.use_instrument(
+            _attempt(1, 1, ActionKind.USE_INSTRUMENT),
+            InstrumentId.SUPER_IDENTIFY,
+        )
+        self.assertIs(receipt.dispatch_status, DispatchStatus.SENT)
+        self.assertEqual(receipt.target, "超级鉴定仪器")
+        self.assertEqual(
+            rig.driver.events,
+            [
+                rig.clicked(
+                    DEFAULT_CALIBRATION.target(UiTarget.ROUND_INSTRUMENT_BUTTON)
+                ),
+                rig.clicked(DesignPoint(300, 660)),
+                rig.clicked(
+                    DEFAULT_CALIBRATION.target(UiTarget.INSTRUMENT_USE_BUTTON)
+                ),
+            ],
+        )
+        self.assertNotIn(rig.clicked(DesignPoint(682, 223)), rig.driver.events)
+
+    def test_only_six_item_groups_use_instrument_scrollbar(self) -> None:
+        for group in InstrumentGroup:
+            with self.subTest(group=group.value):
+                self.assertEqual(
+                    DEFAULT_CALIBRATION.round_instrument_uses_scrollbar(group),
+                    len(group.instruments) > 5,
+                )
+
+    def test_top_scroll_arrow_is_calibrated_to_visible_arrow_center(self) -> None:
+        point = DEFAULT_CALIBRATION.target(
+            UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_TOP
+        )
+        self.assertEqual((point.x, point.y), (681, 246))
+        # 旧的错误落点（列表空白）不得再被使用。
+        self.assertNotEqual((point.x, point.y), (682, 223))
 
     def test_unconfigured_group_or_foreign_instrument_refuses_without_input(self) -> None:
         rig: HandRig = make_hand(group=None)
@@ -817,6 +861,25 @@ class SettlementAndGridTest(unittest.TestCase):
             rig.driver.events[1][1:],
             (100 + 1888, 200 + 505, 0),
         )
+
+    def test_flush_grid_scrollbar_clicks_middle_bottom_top_quickly(self) -> None:
+        # 用户口径：网格三连采样前先快速点中部→底部→顶部，消掉首见藏品动画；
+        # 只发三次滚动条点击，不抓图，暂停总时长小于 1 秒。
+        rig: HandRig = make_hand(group=None)
+        receipt = rig.hand.flush_grid_scrollbar(
+            _attempt(1, 1, ActionKind.SCROLL_GRID)
+        )
+        self.assertIs(receipt.dispatch_status, DispatchStatus.SENT)
+        self.assertIs(receipt.action, ActionKind.SCROLL_GRID)
+        self.assertEqual(receipt.target, "grid_flush")
+        self.assertEqual(receipt.round_no, 1)
+        points = (
+            DEFAULT_CALIBRATION.target(UiTarget.GRID_SCROLL_MIDDLE_TRACK),
+            DEFAULT_CALIBRATION.target(UiTarget.GRID_SCROLL_BOTTOM_ARROW),
+            DEFAULT_CALIBRATION.target(UiTarget.GRID_SCROLL_TOP_ARROW),
+        )
+        self.assertEqual(rig.driver.events, [rig.clicked(point) for point in points])
+        self.assertLess(sum(rig.clock.sleeps), 1.0)
 
 
 class RoundParsingAndStateTest(unittest.TestCase):

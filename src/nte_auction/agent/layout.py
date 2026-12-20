@@ -21,7 +21,7 @@ from nte_auction.domain.enums import (
     Venue,
 )
 
-CALIBRATION_VERSION: str = "2026-12-20.p7.2"
+CALIBRATION_VERSION: str = "2026-12-20.p7.3"
 """布局标定版本；改动任何目标/滚动落点都必须同步递增。"""
 
 DESIGN_WIDTH: int = 1920
@@ -118,10 +118,11 @@ _TARGET_POINTS: dict[UiTarget, DesignPoint] = {
     UiTarget.INSTRUMENT_GROUP_ACTION: DesignPoint(733, 965),
     # 回合页底部「仪器」按钮。
     UiTarget.ROUND_INSTRUMENT_BUTTON: DesignPoint(403, 1006),
-    # 局内仪器列表滚动条顶部小箭头（1920×1080 实测：与底部箭头 (682,899) 对称，
-    # 槽顶≈y223）。每次用仪器前先归零列表滚动位置，避免游戏记住上次滚到底而
-    # 让固定行坐标命中下一行（P7 实机曾把第 2 行大型尺寸误选成第 3 行大型鉴定）。
-    UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_TOP: DesignPoint(682, 223),
+    # 局内仪器列表滚动条顶部小箭头。2026-12-20 实机截图（1920×1080）实测箭头
+    # 三角区域 y=241..250、中心约 (681,246)；旧值 (682,223) 落在列表上方空白，
+    # 在 5 件组（无滚动条）还会被游戏当作“点外面”直接关闭仪器窗口（21:38 复现）。
+    # 该归零点击只应在 6 件组（列表有滚动条）使用，见 round_instrument_uses_scrollbar。
+    UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_TOP: DesignPoint(681, 246),
     # 局内「仪器列表」右侧滚动条底部箭头；向下滚到底以显示第 6 行（高级泛用/高级品鉴）。
     UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_BOTTOM: DesignPoint(682, 899),
     # 局内仪器列表底部「使用」按钮。
@@ -214,6 +215,8 @@ _MAP_KEY_VK: int = 0x4D  # M
 # 局内「仪器列表」可见行的点击中心。前 5 行在未滚动面板中可见；第 6 行只在点击
 # 列表滚动条底部箭头（滚到底）后可见，其实机点击点也在这里（2026-12-20 验证：
 # 高级品鉴第 6 行「特殊品鉴仪器」滚动后点击 (300,810) 成功使用）。
+# 5 件组（至尊/超级品鉴/超级估值）没有滚动条，5 行直接铺满，行坐标与 6 件组
+# 顶部前 5 行相同；2026-12-20 21:30 至尊组截图已验证第 4 行 (300,660) 可正常高亮。
 # 行文案/说明的 OCR 中心：row1≈(270,248)、row2≈(270,380)、row3≈(270,512)、
 # row4≈(270,644)、row5≈(270,776)；点击点放在卡片中部，避开图标与文字边缘。
 _ROUND_INSTRUMENT_ROWS: tuple[DesignPoint, ...] = (
@@ -340,6 +343,16 @@ class CalibrationProfile:
         if instrument not in group.instruments:
             raise ValueError(f"{instrument.value} 不属于 {group.value}")
         return group.instruments.index(instrument) >= _ROUND_INSTRUMENT_TOP_ROWS
+
+    def round_instrument_uses_scrollbar(self, group: InstrumentGroup) -> bool:
+        """该组的局内仪器列表是否带滚动条（只有 6 件组需要/可以滚动）。
+
+        3 件组与 5 件组的 5 行以内内容直接铺满可见区、没有滚动条；此时不能点
+        滚动条列：点在列表空白处会被游戏当成点弹层外面而直接关闭仪器窗口。
+        """
+        if not isinstance(group, InstrumentGroup):
+            raise ValueError(f"group 必须是 InstrumentGroup：{group!r}")
+        return len(group.instruments) > _ROUND_INSTRUMENT_TOP_ROWS
 
     def _validate_point(self, point: DesignPoint) -> None:
         if not isinstance(point, DesignPoint):

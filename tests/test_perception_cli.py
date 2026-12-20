@@ -12,39 +12,16 @@ from unittest import mock
 from PIL import Image
 
 from nte_auction.perception.capture import CaptureOutcome
-from nte_auction.perception.frame import PixelRect
-from nte_auction.perception.observe import (
-    ObservedCapture,
-    infer_content_rect,
-    main,
-    parse_content_rect,
-)
+from nte_auction.perception.observe import ObservedCapture, main
 
-from tests.perception_fixture_support import NEW_SHOT_DIR
+from tests.perception_fixture_support import load_new_shot
 
 
-class ContentRectAndCliTest(unittest.TestCase):
-    def test_content_rect_helpers(self) -> None:
-        self.assertEqual(
-            infer_content_rect(Image.new("RGB", (1922, 1112))),
-            PixelRect(1, 31, 1920, 1080),
-        )
-        self.assertEqual(
-            infer_content_rect(Image.new("RGB", (2560, 1440))),
-            PixelRect(0, 0, 2560, 1440),
-        )
-        with self.assertRaises(ValueError):
-            infer_content_rect(Image.new("RGB", (800, 600)))
-        self.assertEqual(
-            parse_content_rect("1,31,1920,1080"),
-            PixelRect(1, 31, 1920, 1080),
-        )
-        with self.assertRaises(ValueError):
-            parse_content_rect("1,31,1920")
-
-    def test_image_mode_records_report_and_normalized_frame(self) -> None:
-        image_path: Path = NEW_SHOT_DIR / "拍卖主界面.png"
+class ObserveCliTest(unittest.TestCase):
+    def test_image_mode_records_report_and_frame(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
+            image_path: Path = Path(tmp) / "home_1920x1080.png"
+            load_new_shot("拍卖主界面.png").save(image_path)
             record_dir: Path = Path(tmp) / "records"
             output: io.StringIO = io.StringIO()
             with redirect_stdout(output), redirect_stderr(io.StringIO()):
@@ -63,6 +40,16 @@ class ContentRectAndCliTest(unittest.TestCase):
             self.assertIn("page=auction_home", report_text)
             with Image.open(record_dir / "observation_frame.png") as recorded:
                 self.assertEqual(recorded.size, (1920, 1080))
+
+    def test_image_mode_rejects_non_1080p_screenshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            image_path: Path = Path(tmp) / "wrong_size.png"
+            Image.new("RGB", (1280, 720), (0, 0, 0)).save(image_path)
+            stderr: io.StringIO = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                code: int = main(["--image", str(image_path)])
+            self.assertEqual(code, 1)
+            self.assertIn("1920×1080", stderr.getvalue())
 
     def test_live_failure_returns_nonzero_and_reports_reason(self) -> None:
         failed: ObservedCapture = ObservedCapture(

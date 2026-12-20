@@ -32,7 +32,8 @@
 ## 2. 真实感知 → 领域观测 / 模型输入（`perception.py`，P3）
 
 本模块只消费 `perception.hud.ScreenRead` 与 `perception.grid.GridCaptureResult`
-（见 [perception/README.md](../perception/README.md)），统一抛
+（见 [perception/README.md](../perception/README.md)；网格输入是 3 张恰好
+1920×1080 RGB 的顶/中/底原页、固定切片直拼后的结果），统一抛
 `PerceptionAssemblyError` 说明拒绝原因；**不重写** `inputs.py` 的预算、总格数或
 高价值身份规则。
 
@@ -46,8 +47,9 @@
   - **HUD issue fail-closed**：只允许已知无害的 `assistant: …（置 UNKNOWN）`；
     历史全图/局部冲突、多行橙名牌、情报解析失败、字段未读等任何其余 issue 都拒绝；
   - `grid.round_no` 必须等于 HUD 回合号（0 视为未校验，拒绝）；
-  - 网格必须 `complete`，默认还必须 `verified`（`complete and EXACT`）；不完整
-    即使 `require_verified=False` 也拒绝；adapter 还复核状态必须 EXACT、delta=0
+  - 网格必须 `complete`，默认还必须 `verified`（`complete`、`EXACT` 且无
+    `conversion.issues`）；不完整即使 `require_verified=False` 也拒绝；adapter 还复核
+    状态必须 EXACT、delta=0
     （即使调用方伪造 `verified=True` 的 MISMATCH 对象也不放行）；
   - `buff`、`venue` 必须已知；`system_estimate` 必须与网格 `system_estimate`
     相等；若网格带 `buff` 也必须与页面相同；
@@ -100,7 +102,9 @@
 
 ## 3. 与后续 P5/P7 的边界
 
-- 翻页/重叠对齐/覆盖检查、截断块丢弃、与当前估价对账在 `perception.grid`；
+- 固定切片直拼（顶 R1–8 / 中 R9–18 / 底 R19–25 → 566×1410）、截断/越界/重叠等转换
+  检查、与当前估价对账在 `perception.grid`；网格输入为 3 张 1920×1080 RGB 原页，
+  没有自动对齐、coverage、重复/空页拦截、旧 fallback 或单页诊断；
 - 识别质量、冲突观测的等待/重采决策属于中枢；
 - 高价值身份猜测、从轮廓猜 item_id、从缩写 OCR 读数伪造精确金额：不做；
 - 同回合/同批次：库入口的 `merge_grid_pages` 只信调用方给的 round/estimate/buff；

@@ -10,6 +10,7 @@ from PIL import Image
 from nte_auction.domain.enums import PageKind
 from nte_auction.domain.enums import InstrumentId
 from nte_auction.models.bidding import AssistantRole
+from nte_auction.models.contracts import FieldBuff
 from nte_auction.perception.hud import ReadOnlyInterpreter
 from nte_auction.perception.observations import round_instrument_cards
 
@@ -76,6 +77,38 @@ class P7RealFixtureTests(unittest.TestCase):
         )
         self.assertTrue(
             all(issue.startswith("assistant:") for issue in read.issues)
+        )
+
+    def test_round_two_dark_rank_pills_are_complete(self) -> None:
+        # P7 实机 2026-12-20 21:51：天黑了 R2 正常槽位显示的是上一回合仪器图标 +
+        # 彩色药丸白字名次（蓝3/橙2/红1/绿4），不是金额，也不是公示动画的「第N名」。
+        # 旧读法全图漏掉 3/1、把红底 1 的 rec 读成 0、把绿底 4 的 rec 读成 6，
+        # 导致 history_complete=False，R2 用仪器后无法继续读整仓。
+        read = self.interpreter.interpret(
+            _load("局内-第2回合-天黑了名次药丸.png")
+        )
+        self.assertIs(read.page.page, PageKind.AUCTION_ROUND)
+        self.assertEqual(read.page.round_no, 2)
+        self.assertIsNotNone(read.round_hud)
+        hud = read.round_hud
+        assert hud is not None
+        self.assertIs(hud.buff, FieldBuff.DARK)
+        self.assertTrue(hud.history_complete)
+        self.assertEqual(
+            [player.bidding_history[:2] for player in hud.players],
+            [(3, 0), (2, 0), (1, 0), (4, 0)],
+        )
+        self.assertEqual(
+            [player.is_myself for player in hud.players],
+            [False, True, False, False],
+        )
+        self.assertEqual(
+            [player.has_exited for player in hud.players],
+            [False, False, False, False],
+        )
+        self.assertEqual(
+            read.issues,
+            ("assistant: 局内画面未提供可映射的官方角色名（置 UNKNOWN）",),
         )
 
     def test_round_instrument_card_names_detected_from_real_frame(self) -> None:

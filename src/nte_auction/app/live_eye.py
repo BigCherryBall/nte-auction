@@ -57,7 +57,11 @@ from nte_auction.models.bidding import AssistantRole
 from nte_auction.models.contracts import FieldBuff
 from nte_auction.perception.frame import Frame, FrameQuality
 from nte_auction.perception.capture import CurrentWindowCheck, capture_client, find_game_window
-from nte_auction.perception.grid import GridCaptureResult
+from nte_auction.perception.grid import (
+    GRID_STITCHED_BOX,
+    GRID_VIEW_BOX,
+    GridCaptureResult,
+)
 from nte_auction.perception.hud import (
     HomeOverlay,
     ReadOnlyInterpreter,
@@ -123,7 +127,13 @@ class ScreenObserver(Protocol):
 
     def observe(self, *, frame_id: int, batch_id: int) -> FrameObservation | None: ...
 
-    def capture_stable(self, *, frame_id: int, batch_id: int) -> Frame | None: ...
+    def capture_stable(
+        self,
+        *,
+        frame_id: int,
+        batch_id: int,
+        roi: tuple[int, int, int, int] | None = None,
+    ) -> Frame | None: ...
 
 
 class LiveScreenObserver:
@@ -179,12 +189,19 @@ class LiveScreenObserver:
         self._last_error = None
         return captured.observation
 
-    def capture_stable(self, *, frame_id: int, batch_id: int) -> Frame | None:
-        """连续抓两帧确认稳定，返回归一化 ``Frame``；**不做 OCR**（网格页快速采样）。
+    def capture_stable(
+        self,
+        *,
+        frame_id: int,
+        batch_id: int,
+        roi: tuple[int, int, int, int] | None = None,
+    ) -> Frame | None:
+        """连续抓两帧确认稳定，返回 1920×1080 ``Frame``；**不做 OCR**（网格页快速采样）。
 
-        质量闸门与 ``observe_live`` 相同（两次抓屏平均绝对差 ≤0.75）；窗口不在
-        前台/已最小化时 ``capture_client`` 在抓屏前拒绝。任何异常转成 ``None`` +
-        ``last_error``，不向中枢抛出。
+        质量闸门与 ``observe_live`` 相同（两次抓屏平均绝对差 ≤0.75）；网格采样
+        传入 ``roi`` 时只比较网格 10×10 可视区域，倒计时/情报/仪器卡等其他区域
+        的动画不再影响稳定性。窗口不在前台/已最小化时 ``capture_client`` 在抓屏前
+        拒绝。任何异常转成 ``None`` + ``last_error``，不向中枢抛出。
         """
         try:
             window = find_game_window()
@@ -212,21 +229,29 @@ class LiveScreenObserver:
             if not second.ok or second.frame is None:
                 self._last_error = second.error or "第二次抓屏失败"
                 return None
+            first_image: Image.Image = first.frame.image
+            second_image: Image.Image = second.frame.image
+            if roi is not None:
+                first_image = first_image.crop(roi)
+                second_image = second_image.crop(roi)
             stable: bool = (
-                _mean_abs_image_difference(first.frame.image, second.frame.image)
+                _mean_abs_image_difference(first_image, second_image)
                 <= _CAPTURE_STABILITY_MEAN_ABS_DIFF
+            )
+            unstable_note: str = (
+                "两次抓屏网格区域差异超过阈值，stable=False"
+                if roi is not None
+                else "两次抓屏画面差异超过阈值，stable=False"
             )
             quality: FrameQuality = replace(
                 second.frame.quality,
                 stable=stable,
-                notes=(
-                    ()
-                    if stable
-                    else ("两次抓屏画面差异超过阈值，stable=False",)
-                ),
+                notes=() if stable else (unstable_note,),
             )
             frame: Frame = replace(second.frame, quality=quality)
-            self._last_error = None if stable else "两次抓屏画面差异超过阈值"
+            self._last_error = None if stable else unstable_note.removesuffix(
+                "，stable=False"
+            )
             return frame
         except Exception as exc:
             self._last_error = f"抓屏异常 {type(exc).__name__}: {exc}"
@@ -274,6 +299,8 @@ class InspectionHand(Protocol):
         self, attempt_id: str, target: GridScrollTarget
     ) -> InputReceipt: ...
 
+    def flush_grid_scrollbar(self, attempt_id: str) -> InputReceipt: ...
+
     def open_instrument_panel(self, attempt_id: str) -> InputReceipt: ...
 
     def preview_instrument_group(
@@ -311,6 +338,7 @@ class GameEye:
     _round_cache: tuple[float, FrameObservation] | None
     _quick_page_cache: tuple[float, PageObservation] | None
     _failure_capture_dir: Path | None
+    _grid_debug_dir: Path | None
 
     def __init__(
         self,
@@ -322,6 +350,7 @@ class GameEye:
         observer: ScreenObserver | None = None,
         run_id: str = "live-eye",
         failure_capture_dir: Path | None = None,
+        grid_debug_dir: Path | None = None,
     ) -> None:
         if not isinstance(expected_group, InstrumentGroup):
             raise TypeError("expected_group 必须是 InstrumentGroup")
@@ -331,6 +360,8 @@ class GameEye:
             failure_capture_dir, Path
         ):
             raise TypeError("failure_capture_dir 必须是 Path 或 None")
+        if grid_debug_dir is not None and not isinstance(grid_debug_dir, Path):
+            raise TypeError("grid_debug_dir 必须是 Path 或 None")
         self._hand = hand
         self._observer = observer if observer is not None else LiveScreenObserver()
         self._clock = clock
@@ -350,6 +381,7 @@ class GameEye:
         self._round_cache = None
         self._quick_page_cache = None
         self._failure_capture_dir = failure_capture_dir
+        self._grid_debug_dir = grid_debug_dir
 
     # ------------------------------------------------------------------ 只读诊断
     @property
@@ -525,18 +557,9 @@ class GameEye:
                     "拒绝按错误道具继续（先核对仪器列表滚动/选择）"
                 )
                 return None
-        self._invalidate_page_cache()
-        self._begin_grid_batch()
-        frames: list[Frame] = []
-        for target in (
-            GridScrollTarget.TOP,
-            GridScrollTarget.MIDDLE,
-            GridScrollTarget.BOTTOM,
-        ):
-            frame: Frame | None = self._scroll_and_capture(target)
-            if frame is None:
-                return None
-            frames.append(frame)
+        frames: list[Frame] | None = self._sample_grid_pages()
+        if frames is None:
+            return None
         try:
             grid: GridCaptureResult = merge_observed_grid(
                 frames,
@@ -547,6 +570,15 @@ class GameEye:
         except Exception as exc:
             self._note_error(f"网格三页合并失败：{type(exc).__name__}: {exc}")
             return None
+        self._save_grid_debug(
+            frames,
+            grid,
+            initial_obs,
+            tag="round-grid",
+            system_estimate=top_hud.system_estimate,
+            buff=top_hud.buff.value,
+            round_no=round_no,
+        )
         if not grid.verified or not grid.complete:
             self._save_grid_failure(
                 frames,
@@ -648,17 +680,9 @@ class GameEye:
             self._note_error("缺少上一回合的本人昵称/回合号/场地条件，不能构造结算真值")
             return None
         expected_round: int = self._last_round_no
-        self._begin_grid_batch()
-        frames: list[Frame] = []
-        for target in (
-            GridScrollTarget.TOP,
-            GridScrollTarget.MIDDLE,
-            GridScrollTarget.BOTTOM,
-        ):
-            frame: Frame | None = self._scroll_and_capture(target)
-            if frame is None:
-                return None
-            frames.append(frame)
+        frames: list[Frame] | None = self._sample_grid_pages()
+        if frames is None:
+            return None
         top_hud = settlement_obs.read.settlement_hud
         if top_hud is None:
             self._note_error("结算观测缺少结算 HUD")
@@ -673,6 +697,15 @@ class GameEye:
         except Exception as exc:
             self._note_error(f"结算网格三页合并失败：{type(exc).__name__}: {exc}")
             return None
+        self._save_grid_debug(
+            frames,
+            grid,
+            settlement_obs,
+            tag="settlement-grid",
+            system_estimate=top_hud.system_estimate,
+            buff=self._last_round_buff.value,
+            round_no=expected_round,
+        )
         if not grid.verified or not grid.complete:
             self._save_grid_failure(
                 frames,
@@ -904,6 +937,60 @@ class GameEye:
         return False
 
     # ------------------------------------------------------------------ 网格采集
+    def _sample_grid_pages(self) -> list[Frame] | None:
+        """按用户口径完成一次网格三连采样。
+
+        顺序固定为：快速预滚（中→底→顶，先播完首见动画）→ 顶页采样 →
+        中页采样 → 底页采样 → 点顶部收尾；随后才做拼接/识别。预滚和收尾
+        都是滚动条输入，不抓图；三页抓屏只对网格 10×10 区域做稳定比较。
+        """
+        self._invalidate_page_cache()
+        self._begin_grid_batch()
+        flush_receipt: InputReceipt
+        try:
+            flush_receipt = self._hand.flush_grid_scrollbar(
+                self._new_attempt("grid-flush")
+            )
+        except Exception as exc:
+            self._note_error(
+                f"网格预滚异常：{type(exc).__name__}: {exc}"
+            )
+            return None
+        if flush_receipt.dispatch_status is not DispatchStatus.SENT:
+            self._note_error(
+                "网格预滚未成功发送："
+                + (flush_receipt.error or flush_receipt.dispatch_status.value)
+            )
+            return None
+        frames: list[Frame] = []
+        for target in (
+            GridScrollTarget.TOP,
+            GridScrollTarget.MIDDLE,
+            GridScrollTarget.BOTTOM,
+        ):
+            frame: Frame | None = self._scroll_and_capture(target)
+            if frame is None:
+                return None
+            frames.append(frame)
+        self._invalidate_page_cache()
+        top_receipt: InputReceipt
+        try:
+            top_receipt = self._hand.scroll_grid(
+                self._new_attempt("grid-return-top"), GridScrollTarget.TOP
+            )
+        except Exception as exc:
+            self._note_error(
+                f"网格采样后回顶异常：{type(exc).__name__}: {exc}"
+            )
+            return None
+        if top_receipt.dispatch_status is not DispatchStatus.SENT:
+            self._note_error(
+                "网格采样后回顶未成功发送："
+                + (top_receipt.error or top_receipt.dispatch_status.value)
+            )
+            return None
+        return frames
+
     def _scroll_and_capture(self, target: GridScrollTarget) -> Frame | None:
         """滚动到目标页并做一次无 OCR 的稳定抓屏；逐页 HUD 由初始完整观察代表。"""
         self._invalidate_page_cache()
@@ -932,7 +1019,9 @@ class GameEye:
             self._frame_seq += 1
             try:
                 frame: Frame | None = self._observer.capture_stable(
-                    frame_id=self._frame_seq, batch_id=batch_id
+                    frame_id=self._frame_seq,
+                    batch_id=batch_id,
+                    roi=GRID_VIEW_BOX,
                 )
             except Exception as exc:
                 self._note_error(f"网格稳定抓屏异常：{type(exc).__name__}: {exc}")
@@ -990,7 +1079,7 @@ class GameEye:
         self._quick_page_cache = None
 
     def _save_failure_frame(self, obs: FrameObservation, tag: str) -> None:
-        """失败时把归一化客户区帧存到 data/logs/failures（仅本地诊断，不含桌面）。"""
+        """失败时把 1920×1080 客户区帧存到 data/logs/failures（仅本地诊断，不含桌面）。"""
         directory = self._failure_capture_dir
         if directory is None:
             return
@@ -1075,6 +1164,115 @@ class GameEye:
             )
         except Exception:
             _LOGGER.exception("保存网格失败诊断失败（不影响运行）")
+
+    def _save_grid_debug(
+        self,
+        frames: list[Frame],
+        grid: GridCaptureResult,
+        base_obs: FrameObservation,
+        *,
+        tag: str,
+        system_estimate: int,
+        buff: str,
+        round_no: int,
+    ) -> None:
+        """debug 模式下保存纯网格采样图、拼接图与识别元数据。
+
+        只保留网格区域：单页是 10 列×10 行可视窗；拼接图是 10 列×25 行整仓，
+        不含 HUD、倒计时、情报面板或画布黑边，便于用户直接检查行位置。
+        任何保存失败只记日志，不影响识别/出价。
+        """
+        directory = self._grid_debug_dir
+        if directory is None:
+            return
+        try:
+            token: str = (
+                _SAFE_TOKEN_RE.sub("_", self._attempt_prefix).strip("._") or "run"
+            )
+            timestamp: str = self._clock.utc_now().strftime("%Y%m%d-%H%M%S")
+            stamp: str = f"{token[:80]}-{tag}-r{round_no}-{timestamp}"
+            target_dir: Path = directory / stamp
+            suffix: int = 1
+            while target_dir.exists():
+                suffix += 1
+                target_dir = directory / f"{stamp}-{suffix}"
+            target_dir.mkdir(parents=True, exist_ok=True)
+            sample_box: tuple[int, int, int, int] = GRID_VIEW_BOX
+            stitched_box: tuple[int, int, int, int] = GRID_STITCHED_BOX
+            for index, (frame, page) in enumerate(
+                zip(frames, grid.pages, strict=True), start=1
+            ):
+                crop: Image.Image = frame.image.crop(sample_box)
+                crop.save(target_dir / f"{index:02d}_{page.role.value}_grid.png")
+            stitched: Image.Image = grid.canvas.crop(stitched_box)
+            stitched.save(target_dir / "stitched.png")
+            recon = grid.reconciliation
+            payload: dict[str, object] = {
+                "tag": tag,
+                "round_no": round_no,
+                "base_frame_id": base_obs.frame.frame_id,
+                "frame_ids": [frame.frame_id for frame in frames],
+                "batch_id": self._active_batch,
+                "sample_box": list(sample_box),
+                "stitched_box": list(stitched_box),
+                "sample_size": [stitched.width, stitched.height],
+                "system_estimate": system_estimate,
+                "buff": buff,
+                "complete": grid.complete,
+                "verified": grid.verified,
+                "issues": list(grid.issues),
+                "reconciliation": {
+                    "status": recon.status.value,
+                    "system_estimate": recon.system_estimate,
+                    "lower_bound": recon.lower_bound,
+                    "delta": recon.delta,
+                    "detail": recon.detail,
+                    "known_value": recon.known_value,
+                    "unknown_value": recon.unknown_value,
+                    "counted_items": recon.counted_items,
+                    "uncounted_items": recon.uncounted_items,
+                    "uncounted_reasons": list(recon.uncounted_reasons),
+                },
+                "pages": [
+                    {
+                        "index": page.page_index,
+                        "role": page.role.value,
+                        "sampled_rows": list(page.sampled_rows),
+                        "frame_id": page.frame_id,
+                    }
+                    for page in grid.pages
+                ],
+                "items": [
+                    {
+                        "row": item.pos.row if item.pos is not None else None,
+                        "col": item.pos.col if item.pos is not None else None,
+                        "shape": [
+                            item.shape.rows,
+                            item.shape.cols,
+                        ]
+                        if item.shape is not None
+                        else None,
+                        "quality": item.quality.value,
+                        "item_id": item.item_id,
+                        "value": item.value,
+                        "item_type": item.item_type.value,
+                    }
+                    for item in grid.items
+                ],
+            }
+            (target_dir / "meta.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            _LOGGER.info(
+                "调试模式：已保存网格采样与拼接图 %s（%sx%s，rows=%s）",
+                target_dir,
+                stitched.width,
+                stitched.height,
+                [list(page.sampled_rows) for page in grid.pages],
+            )
+        except Exception:
+            _LOGGER.exception("保存网格调试图失败（不影响运行）")
 
     def _settlement_blocking_issues(
         self, hud: SettlementHudObservation

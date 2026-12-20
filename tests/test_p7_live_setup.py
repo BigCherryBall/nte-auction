@@ -23,9 +23,7 @@ from nte_auction.perception.frame import Frame
 from nte_auction.perception.hud import ReadOnlyInterpreter
 from nte_auction.perception.observe import (
     FrameObservation,
-    load_observation_frame,
     observe_frame,
-    observe_image,
 )
 from nte_auction.perception.quick_probe import (
     GROUP_TARGET_LABEL_QUICK_REGIONS,
@@ -43,6 +41,7 @@ from tests.automation_test_helpers import (
     make_ledger,
     make_setup_observation,
 )
+from tests.perception_fixture_support import load_fixture_frame
 
 FIXTURES: Path = Path(__file__).resolve().parent / "fixtures"
 P7_EXTRA: Path = FIXTURES / "p7_extra"
@@ -79,7 +78,7 @@ def _interpreter() -> ReadOnlyInterpreter:
 def _frame(name: str) -> Frame:
     frame: Frame | None = _FRAMES.get(name)
     if frame is None:
-        frame = load_observation_frame(_IMAGES[name])
+        frame = load_fixture_frame(_IMAGES[name])
         _FRAMES[name] = frame
     return frame
 
@@ -87,7 +86,7 @@ def _frame(name: str) -> Frame:
 def _full_observation(name: str) -> FrameObservation:
     obs: FrameObservation | None = _OBSERVATIONS.get(name)
     if obs is None:
-        obs = observe_image(_IMAGES[name], interpreter=_interpreter())
+        obs = observe_frame(_frame(name), _interpreter())
         _OBSERVATIONS[name] = obs
     return obs
 
@@ -132,7 +131,13 @@ class _ScriptedSetupObserver:
             frame=replace(obs.frame, frame_id=frame_id, batch_id=batch_id),
         )
 
-    def capture_stable(self, *, frame_id: int, batch_id: int) -> Frame | None:
+    def capture_stable(
+        self,
+        *,
+        frame_id: int,
+        batch_id: int,
+        roi: tuple[int, int, int, int] | None = None,
+    ) -> Frame | None:
         self.capture_calls += 1
         return replace(
             _frame(self.current), frame_id=frame_id, batch_id=batch_id

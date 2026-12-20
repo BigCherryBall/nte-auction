@@ -1,12 +1,13 @@
-"""只读抓屏：把窗口客户区截图归一化为 1920×1080 :class:`Frame`。
+"""只读抓屏：把 1920×1080 客户区截图构造为 :class:`Frame`。
 
 安全边界：
 - ``capture_client`` 默认要求窗口在前台且未最小化；窗口不在前台、已最小化或
-  客户区尺寸无效时**在抓屏之前**返回 ``CaptureOutcome(ok=False, ...)``，绝不
-  拿可能被其它窗口遮挡的桌面画面冒充游戏画面。
+  客户区不是恰好 1920×1080 时**在抓屏之前**返回 ``CaptureOutcome(ok=False, ...)``，
+  绝不拿可能被其它窗口遮挡的桌面画面冒充游戏画面。
 - 只用 ``PIL.ImageGrab.grab(bbox=客户区, all_screens=True)`` 读取像素；
   本模块不导入、不调用任何键鼠输入接口，也不激活窗口。
-- 抓屏/归一化抛出的异常一律转成 ``CaptureOutcome`` 的失败结果，不向调用方冒泡。
+- 抓屏结果必须恰好是 1920×1080 客户区；不做 resize、裁剪或坐标映射。抓屏/
+  构造帧抛出的异常一律转成 ``CaptureOutcome`` 的失败结果，不向调用方冒泡。
 - 可注入 :class:`ScreenSource`（或 ``PillowScreenSource(grab=假函数)``）做离线单测。
 """
 
@@ -21,11 +22,13 @@ from typing import Protocol
 from PIL import Image, ImageGrab
 
 from .frame import (
+    FRAME_HEIGHT,
+    FRAME_WIDTH,
     Frame,
     FrameQuality,
     FrameSource,
     PixelRect,
-    normalize_frame,
+    frame_from_image,
 )
 from .window import (
     GAME_PROCESS_NAME,
@@ -50,7 +53,7 @@ class GrabFunction(Protocol):
 
 
 class ScreenSource(Protocol):
-    """只读屏幕来源：返回窗口客户区的原始截图（尺寸应等于 client_rect）。"""
+    """只读屏幕来源：返回窗口客户区的原始截图（尺寸应等于 1920×1080 的 client_rect）。"""
 
     def capture(self, window: LocatedWindow) -> Image.Image: ...
 
@@ -167,26 +170,27 @@ def capture_client(
     quality: FrameQuality | None = None,
     validate_current: CurrentWindowCheck = CurrentWindowCheck.AUTO,
 ) -> CaptureOutcome:
-    """只读抓取 ``window`` 的客户区并归一化为一帧。
+    """只读抓取 ``window`` 的 1920×1080 客户区并构造一帧。
 
     - 只读：不激活窗口、不发送任何点击/按键；
-    - ``require_foreground=True``（默认）时，前台 / 未最小化 / 客户区尺寸检查
-      不通过便**不调用抓屏源**，直接返回失败结果；
-    - ``require_foreground=False`` 允许后台抓取（仍拒绝最小化窗口与非法尺寸），
+    - ``require_foreground=True``（默认）时，前台 / 未最小化 / 客户区必须恰好
+      1920×1080 的检查不通过便**不调用抓屏源**，直接返回失败结果；
+    - ``require_foreground=False`` 允许后台抓取（仍拒绝最小化窗口、非法尺寸与
+      非 1920×1080 客户区），
       此时默认 ``quality.foreground`` 如实取 ``window.foreground``；
     - ``validate_current`` 为 ``AUTO`` 时，仅在走默认实时抓屏（``source=None``
       且 Windows）时启用：抓屏前后都按句柄重新核对前台/最小化/客户区几何，防
       窗口在定位与抓屏之间被切走；注入假 source 的离线单测默认跳过。显式传
       ``ALWAYS`` 做 recheck（测试可配 mock）；回放/假句柄时可传 ``NEVER``；
-    - 抓屏源返回的图像必须恰好是客户区尺寸；随后以
-      ``content_rect=(0, 0, client_width, client_height)`` 归一化，因此 1920×1080
-      客户区恰好就是 ``(0, 0, 1920, 1080)``，其它尺寸同样会等比 cover 到 1080p。
+    - 抓屏源返回的图像必须恰好是 1920×1080 客户区尺寸（与 ``client_rect`` 一致）；
+      尺寸不符直接失败，绝不 resize 或裁剪。随后经 :func:`frame_from_image`
+      校验后直接构造 ``Frame``（非 RGB 仅做 ``convert("RGB")``，像素不变）。
     - 默认 ``quality`` 为 ``window_ok=True, foreground=window.foreground,
       stable=False, source=SCREEN``：单次抓屏成功不等于画面稳定；必须由调用方用
       重复抓屏/同页确认后再把 ``stable`` 置 True（``observe_live`` 已实现两次抓屏）。
       也可显式传 ``quality=`` 提供由调用方验证过的质量标记。
     - ``frame_id`` / ``batch_id`` / ``now`` 属于调用参数：非法时直接抛
-      ``ValueError``；抓屏与归一化阶段的异常转成失败 ``CaptureOutcome``。
+      ``ValueError``；抓屏与构造帧阶段的异常转成失败 ``CaptureOutcome``。
     """
     if not isinstance(window, LocatedWindow):
         raise ValueError("capture_client 的 window 必须是 LocatedWindow")
@@ -205,6 +209,12 @@ def capture_client(
     if client.width <= 0 or client.height <= 0:
         return CaptureOutcome.failure(
             f"客户区宽高无效：{client.width}×{client.height}，拒绝抓屏",
+            window=window,
+        )
+    if client.width != FRAME_WIDTH or client.height != FRAME_HEIGHT:
+        return CaptureOutcome.failure(
+            f"游戏客户区必须恰好为 {FRAME_WIDTH}×{FRAME_HEIGHT}，实际 "
+            f"{client.width}×{client.height}；本程序不支持其他分辨率，拒绝抓屏",
             window=window,
         )
     if require_foreground and not window.foreground:
@@ -267,12 +277,10 @@ def capture_client(
         if raw_image.width != client.width or raw_image.height != client.height:
             return CaptureOutcome.failure(
                 f"抓屏尺寸 {raw_image.width}×{raw_image.height} 与客户区 "
-                f"{client.width}×{client.height} 不一致，拒绝归一化",
+                f"{client.width}×{client.height} 不一致（要求 "
+                f"{FRAME_WIDTH}×{FRAME_HEIGHT}），拒绝抓屏",
                 window=window,
             )
-        rgb_image: Image.Image = (
-            raw_image if raw_image.mode == "RGB" else raw_image.convert("RGB")
-        )
         effective_quality: FrameQuality = (
             quality
             if quality is not None
@@ -284,18 +292,15 @@ def capture_client(
                 source=FrameSource.SCREEN,
             )
         )
-        client_content_rect: PixelRect = PixelRect(0, 0, client.width, client.height)
-        frame: Frame = normalize_frame(
-            rgb_image,
-            client_content_rect,
-            client_origin=window.client_origin,
+        frame: Frame = frame_from_image(
+            raw_image,
             frame_id=frame_id,
             batch_id=batch_id,
             captured_at=now,
             quality=effective_quality,
         )
     except Exception as exc:
-        return CaptureOutcome.failure(f"抓屏/归一化失败：{exc}", window=window)
+        return CaptureOutcome.failure(f"抓屏/构造帧失败：{exc}", window=window)
     return CaptureOutcome.success(frame, window=window)
 
 

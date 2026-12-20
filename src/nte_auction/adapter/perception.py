@@ -1,7 +1,7 @@
 """P3 真实感知结果 → 领域观测 / 模型输入的安全适配器。
 
 职责边界：
-- 只接受已由感知层解释出的 ``ScreenRead`` 与已对齐、对账的 ``GridCaptureResult``；
+- 只接受已由感知层解释出的 ``ScreenRead`` 与通过完整/对账校验的 ``GridCaptureResult``；
 - 校验“同一回合 / 完整 / 对账通过 / 必填字段存在”，绝不把半页网格、缺失的
   buff、未读到的等级或公示动画中间帧当成完整观测；
 - 真正的模型输入仍由 :mod:`nte_auction.adapter.inputs` 的纯函数构造，不在这里
@@ -147,7 +147,7 @@ def round_observation_from_read(
 
     - 要求页面为 ``AUCTION_ROUND``、处于正常槽位布局且历史读取完整（公示动画
       中间/完整帧都没有历史槽，不能当完整回合快照）；
-    - 要求网格 ``round_no`` 与 HUD 回合号一致、全仓覆盖且（默认）对账精确通过；
+    - 要求网格 ``round_no`` 与 HUD 回合号一致、识别结构完整且（默认）对账精确通过；
     - 要求 ``buff``、``venue`` 已知；``system_estimate`` 可为 0（公共契约的未知）；
     - ``assistant`` 可传上一帧 Setup 读到的本人帮手，用于补齐 HUD 画面不提供的
       角色；不传则保持 ``UNKNOWN``。其它玩家角色仍为 ``UNKNOWN``。
@@ -448,7 +448,7 @@ def settlement_observation_from_read(
         )
     if not grid.complete:
         raise PerceptionAssemblyError(
-            "结算全揭示网格覆盖/结构不完整："
+            "结算全揭示网格识别转换结构不完整："
             f"complete=False, status={grid.reconciliation.status.value}；"
             "不能作为真值写入历史库"
         )

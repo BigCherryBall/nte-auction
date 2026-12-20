@@ -38,12 +38,14 @@ from nte_auction.models.valuation.contracts import GridItem
 from nte_auction.perception import ReadOnlyInterpreter, ScreenRead
 from nte_auction.perception.catalog_bridge import CatalogLookup, LegacyCatalogBridge
 from nte_auction.perception.grid import (
-    DEFAULT_GRID,
+    GRID_CELL_SIZE,
+    GRID_COLS,
+    GRID_ORIGIN_X,
+    GRID_ORIGIN_Y,
     GridCaptureResult,
     GridReconciliationStatus,
     _cached_vendor_database,
     merge_grid_pages,
-    recognize_single_grid_page,
 )
 from nte_auction.perception.hud import SettlementHudObservation
 from nte_auction.perception.ocr import RapidOcrReader
@@ -85,18 +87,17 @@ def _settle_result() -> GridCaptureResult:
 
 def _vendor_view_and_regions(image: Image.Image, rows: int = 25) -> tuple[np.ndarray, list]:
     """按 ``vendor.recognize_frame`` 的同一裁法取 view 与其网格区块。"""
-    g = DEFAULT_GRID
     full = np.array(image.convert("RGB"))
-    vy0 = int(round(g.origin_y))
-    vy1 = min(full.shape[0], int(round(g.origin_y + rows * g.cell_size)))
-    vx1 = min(full.shape[1], int(round(g.origin_x + g.cols * g.cell_size)) + 2)
+    vy0 = int(round(GRID_ORIGIN_Y))
+    vy1 = min(full.shape[0], int(round(GRID_ORIGIN_Y + rows * GRID_CELL_SIZE)))
+    vx1 = min(full.shape[1], int(round(GRID_ORIGIN_X + GRID_COLS * GRID_CELL_SIZE)) + 2)
     view = full[vy0:vy1, :vx1]
     regions = vendor.segment_grid(
         view,
-        cell_size=g.cell_size,
-        cols=g.cols,
+        cell_size=GRID_CELL_SIZE,
+        cols=GRID_COLS,
         rows=rows,
-        origin_x=g.origin_x,
+        origin_x=GRID_ORIGIN_X,
         origin_y=0.0,
     )
     return view, regions
@@ -104,11 +105,10 @@ def _vendor_view_and_regions(image: Image.Image, rows: int = 25) -> tuple[np.nda
 
 def _cell_rect(row: int, col: int) -> tuple[int, int, int, int]:
     """view 坐标系下 (row, col) 的像素框（与 segment_grid 的取整一致）。"""
-    g = DEFAULT_GRID
-    px0 = int(round(g.origin_x + col * g.cell_size))
-    px1 = int(round(g.origin_x + (col + 1) * g.cell_size))
-    py0 = int(round(row * g.cell_size))
-    py1 = int(round((row + 1) * g.cell_size))
+    px0 = int(round(GRID_ORIGIN_X + col * GRID_CELL_SIZE))
+    px1 = int(round(GRID_ORIGIN_X + (col + 1) * GRID_CELL_SIZE))
+    py0 = int(round(row * GRID_CELL_SIZE))
+    py1 = int(round((row + 1) * GRID_CELL_SIZE))
     return px0, py0, px1, py1
 
 
@@ -132,7 +132,7 @@ class CheckOverlayDetectorTest(unittest.TestCase):
         result = _settle_result()
         assert result.canvas is not None
         view, regions = _vendor_view_and_regions(result.canvas)
-        mask, count = vendor.detect_check_overlay(view, regions, DEFAULT_GRID.cell_size)
+        mask, count = vendor.detect_check_overlay(view, regions, GRID_CELL_SIZE)
         self.assertIsNotNone(mask)
         if mask is None:
             return
@@ -154,7 +154,7 @@ class CheckOverlayDetectorTest(unittest.TestCase):
             with self.subTest(page=name):
                 view, regions = _vendor_view_and_regions(image, rows=10)
                 mask, count = vendor.detect_check_overlay(
-                    view, regions, DEFAULT_GRID.cell_size
+                    view, regions, GRID_CELL_SIZE
                 )
                 self.assertIsNone(mask)
                 self.assertEqual(count, 0)
@@ -163,32 +163,9 @@ class CheckOverlayDetectorTest(unittest.TestCase):
         """另一张真实勾选结算单页（不同回合/物品）同样能检测并读出被遮挡 1×1。"""
         page = load_new_shot("拍卖结算-我拿下.png")
         view, regions = _vendor_view_and_regions(page, rows=10)
-        mask, count = vendor.detect_check_overlay(view, regions, DEFAULT_GRID.cell_size)
+        mask, count = vendor.detect_check_overlay(view, regions, GRID_CELL_SIZE)
         self.assertIsNotNone(mask)
         self.assertGreaterEqual(count, 20)
-        result = recognize_single_grid_page(page, system_estimate=628_180, buff=None)
-        self.assertFalse(result.complete)  # 单页诊断恒不完整，不能当整仓真值
-        expected = {
-            (0, 0): ("劲爽冰川", 99, Quality.WHITE),
-            (0, 3): ("蔚蓝旋律", 3037, Quality.PURPLE),
-            (0, 4): ("扭扭饼干", 1021, Quality.BLUE),
-            (0, 6): ("桂冠", 7648, Quality.GOLD),
-            (0, 7): ("银铃", 1094, Quality.BLUE),
-            (1, 6): ("焰火海鲜饭", 2035, Quality.PURPLE),
-            (1, 7): ("复古暖灯", 995, Quality.BLUE),
-            (3, 4): ("扭扭饼干", 1021, Quality.BLUE),
-            (4, 9): ("漫画书", 1114, Quality.BLUE),
-        }
-        bridge: LegacyCatalogBridge = LegacyCatalogBridge.load_default()
-        for (row, col), (name, value, quality) in expected.items():
-            with self.subTest(cell=(row, col)):
-                item: GridItem = _find_item(result, row=row, col=col)
-                self.assertEqual(item.value, value)
-                self.assertIs(item.quality, quality)
-                catalog: CatalogItem | None = bridge.lookup(name).item
-                self.assertIsNotNone(catalog)
-                if catalog is not None:
-                    self.assertEqual(item.item_id, catalog.item_id)
 
 
 class CheckOverlayMatchingTest(unittest.TestCase):
@@ -198,12 +175,12 @@ class CheckOverlayMatchingTest(unittest.TestCase):
         result = _settle_result()
         assert result.canvas is not None
         view, regions = _vendor_view_and_regions(result.canvas)
-        mask, _count = vendor.detect_check_overlay(view, regions, DEFAULT_GRID.cell_size)
+        mask, _count = vendor.detect_check_overlay(view, regions, GRID_CELL_SIZE)
         self.assertIsNotNone(mask)
         if mask is None:
             return
         db = _cached_vendor_database()
-        cs = DEFAULT_GRID.cell_size
+        cs = GRID_CELL_SIZE
 
         def match(row: int, col: int, color: str, overlay: np.ndarray | None):
             px0, py0, px1, py1 = _cell_rect(row, col)

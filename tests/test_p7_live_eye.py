@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+
+from PIL import Image
 
 from nte_auction.agent.layout import GridScrollTarget
 from nte_auction.app.live_context import LiveRoundContext
@@ -25,7 +29,8 @@ from nte_auction.perception.observations import (
     InstrumentPanelObservation,
     InstrumentPanelRow,
 )
-from nte_auction.perception.observe import FrameObservation, observe_image
+from nte_auction.perception.observe import FrameObservation, observe_frame
+from tests.perception_fixture_support import load_fixture_frame
 
 FIXTURES: Path = Path(__file__).resolve().parent / "fixtures"
 
@@ -59,6 +64,7 @@ class _SequenceObserver:
     def __init__(self, items: list[FrameObservation]) -> None:
         self.items = list(items)
         self.calls: list[tuple[int, int]] = []
+        self.rois: list[tuple[int, int, int, int] | None] = []
         self.last_error = None
 
     def observe(self, *, frame_id: int, batch_id: int) -> FrameObservation | None:
@@ -68,8 +74,15 @@ class _SequenceObserver:
             return None
         return _clone(self.items.pop(0), frame_id, batch_id)
 
-    def capture_stable(self, *, frame_id: int, batch_id: int):
+    def capture_stable(
+        self,
+        *,
+        frame_id: int,
+        batch_id: int,
+        roi: tuple[int, int, int, int] | None = None,
+    ):
         self.calls.append((frame_id, batch_id))
+        self.rois.append(roi)
         if not self.items:
             self.last_error = "脚本已耗尽"
             return None
@@ -85,7 +98,13 @@ class _EmptyObserver:
     def observe(self, *, frame_id: int, batch_id: int) -> FrameObservation | None:
         return None
 
-    def capture_stable(self, *, frame_id: int, batch_id: int):
+    def capture_stable(
+        self,
+        *,
+        frame_id: int,
+        batch_id: int,
+        roi: tuple[int, int, int, int] | None = None,
+    ):
         return None
 
 
@@ -122,6 +141,12 @@ class _InspectionHand:
     ) -> InputReceipt:
         self.calls.append(("scroll_grid", target.value))
         return self._receipt(ActionKind.SCROLL_GRID, target.value, self.scroll_status)
+
+    def flush_grid_scrollbar(self, attempt_id: str) -> InputReceipt:
+        self.calls.append(("flush_grid", "grid_flush"))
+        return self._receipt(
+            ActionKind.SCROLL_GRID, "grid_flush", self.scroll_status
+        )
 
     def open_instrument_panel(self, attempt_id: str) -> InputReceipt:
         self.calls.append(("open", attempt_id))
@@ -195,9 +220,14 @@ class LiveEyeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         interpreter = ReadOnlyInterpreter()
+        grid_fixtures: dict[str, str] = {
+            "new_shot/网格-中.png": "p7_extra/固定切片-回合-中.png",
+            "new_shot/结算-网格-中.png": "p7_extra/固定切片-结算-中.png",
+        }
 
         def load(relative: str) -> FrameObservation:
-            return observe_image(FIXTURES / relative, interpreter=interpreter)
+            path = FIXTURES / grid_fixtures.get(relative, relative)
+            return observe_frame(load_fixture_frame(path), interpreter)
 
         cls.observations = {
             "home_no_group": load("p4_extra/拍卖主界面-无仪器组.png"),
@@ -223,6 +253,7 @@ class LiveEyeTests(unittest.TestCase):
         expected_group: InstrumentGroup = InstrumentGroup.GENERAL_ADVANCED,
         observer: object | None = None,
         clock: object | None = None,
+        grid_debug_dir: Path | None = None,
     ) -> tuple[GameEye, _InspectionHand, _SequenceObserver | None]:
         actual_hand: _InspectionHand = hand if hand is not None else _InspectionHand()
         actual_observer = (
@@ -237,6 +268,7 @@ class LiveEyeTests(unittest.TestCase):
             context=context if context is not None else LiveRoundContext(),
             observer=actual_observer,
             run_id="test-run",
+            grid_debug_dir=grid_debug_dir,
         )
         return eye, actual_hand, actual_observer
 
@@ -433,12 +465,23 @@ class LiveEyeTests(unittest.TestCase):
             )
         self.assertEqual(
             [name for name, _ in hand.calls],
-            ["scroll_grid", "scroll_grid", "scroll_grid"],
+            ["flush_grid", "scroll_grid", "scroll_grid", "scroll_grid", "scroll_grid"],
+        )
+        self.assertEqual(
+            hand.calls,
+            [
+                ("flush_grid", "grid_flush"),
+                ("scroll_grid", "grid_top"),
+                ("scroll_grid", "grid_middle"),
+                ("scroll_grid", "grid_bottom"),
+                ("scroll_grid", "grid_top"),
+            ],
         )
         assert observer is not None
         grid_calls = observer.calls[-3:]
         self.assertEqual(len({batch for _frame, batch in grid_calls}), 1)
         self.assertEqual(len({frame for frame, _batch in grid_calls}), 3)
+        self.assertEqual(observer.rois, [(1313, 212, 1879, 776)] * 3)
         self.assertIsNone(eye.last_error)
 
     def test_read_round_after_setup_passes_assistant_into_players(self) -> None:
@@ -466,7 +509,15 @@ class LiveEyeTests(unittest.TestCase):
             self.assertIsNone(observation.used_instrument_this_round)
         self.assertEqual(
             [name for name, _ in hand.calls],
-            ["open", "close", "scroll_grid", "scroll_grid", "scroll_grid"],
+            [
+                "open",
+                "close",
+                "flush_grid",
+                "scroll_grid",
+                "scroll_grid",
+                "scroll_grid",
+                "scroll_grid",
+            ],
         )
 
     def test_read_round_page_unknown_returns_none_without_scroll(self) -> None:
@@ -474,6 +525,53 @@ class LiveEyeTests(unittest.TestCase):
         self.assertIsNone(eye.read_round())
         self.assertEqual(hand.calls, [])
         self.assertIsNotNone(eye.last_error)
+
+    def test_debug_mode_saves_grid_only_samples_and_stitched_canvas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            debug_dir: Path = Path(tmp) / "debug_grid"
+            eye, _hand, _obs = self._eye(
+                [
+                    self.observations["round_top"],
+                    self.observations["round_top"],
+                    self.observations["round_middle"],
+                    self.observations["round_bottom"],
+                ],
+                grid_debug_dir=debug_dir,
+            )
+            self.assertIsNotNone(eye.read_round())
+            directories: list[Path] = [p for p in debug_dir.iterdir() if p.is_dir()]
+            self.assertEqual(len(directories), 1)
+            target: Path = directories[0]
+            self.assertEqual(
+                {p.name for p in target.iterdir()},
+                {
+                    "01_top_grid.png",
+                    "02_middle_grid.png",
+                    "03_bottom_grid.png",
+                    "stitched.png",
+                    "meta.json",
+                },
+            )
+            with Image.open(target / "stitched.png") as stitched:
+                self.assertEqual(stitched.size, (566, 1410))
+            for name in ("01_top_grid.png", "02_middle_grid.png", "03_bottom_grid.png"):
+                with Image.open(target / name) as sample:
+                    self.assertEqual(sample.size, (566, 564))
+            meta = json.loads((target / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["sample_box"], [1313, 212, 1879, 776])
+            self.assertEqual(meta["stitched_box"], [1313, 212, 1879, 1622])
+            self.assertEqual(meta["round_no"], 1)
+            self.assertTrue(meta["complete"])
+            self.assertTrue(meta["verified"])
+            self.assertEqual(len(meta["pages"]), 3)
+            self.assertEqual(
+                [page["role"] for page in meta["pages"]],
+                ["top", "middle", "bottom"],
+            )
+            self.assertEqual(
+                [page["sampled_rows"] for page in meta["pages"]],
+                [list(range(0, 8)), list(range(8, 18)), list(range(18, 25))],
+            )
 
     def test_observer_failure_sample_page_is_untrusted_unknown(self) -> None:
         eye, hand, _obs = self._eye(observer=_EmptyObserver("抓屏失败：窗口最小化"))
@@ -507,11 +605,16 @@ class LiveEyeTests(unittest.TestCase):
         self.assertEqual(len(observer.calls), 4)
         assert observation is not None
         self.assertEqual(observation.round_no, 1)
-        self.assertEqual(hand.calls[-3:], [
-            ("scroll_grid", "grid_top"),
-            ("scroll_grid", "grid_middle"),
-            ("scroll_grid", "grid_bottom"),
-        ])
+        self.assertEqual(
+            hand.calls,
+            [
+                ("flush_grid", "grid_flush"),
+                ("scroll_grid", "grid_top"),
+                ("scroll_grid", "grid_middle"),
+                ("scroll_grid", "grid_bottom"),
+                ("scroll_grid", "grid_top"),
+            ],
+        )
         # 完成后短时间内 sample_page 可直接复用（同一回合；无新输入）。
         third = eye.sample_page()
         self.assertEqual(third.round_no, 1)
@@ -587,7 +690,8 @@ class LiveEyeTests(unittest.TestCase):
             self.assertEqual(settlement.result.value, "self_won")
         self.assertEqual(
             [name for name, _ in hand.calls],
-            ["scroll_grid"] * 6,
+            ["flush_grid", "scroll_grid", "scroll_grid", "scroll_grid", "scroll_grid"]
+            * 2,
         )
         self.assertIsNone(eye.last_error)
 
@@ -616,7 +720,19 @@ class LiveEyeTests(unittest.TestCase):
             self.assertEqual(len(settlement.final_grid), 57)
         self.assertEqual(
             [name for name, _ in hand.calls],
-            ["scroll_grid"] * 3 + ["skip_settle"] + ["scroll_grid"] * 3,
+            [
+                "flush_grid",
+                "scroll_grid",
+                "scroll_grid",
+                "scroll_grid",
+                "scroll_grid",
+                "skip_settle",
+                "flush_grid",
+                "scroll_grid",
+                "scroll_grid",
+                "scroll_grid",
+                "scroll_grid",
+            ],
         )
         # 成功的运行会保留最初“动画 HUD 不完整→跳过”的诊断；它不代表最终失败。
         self.assertIn("bonus", eye.last_error or "")
@@ -653,7 +769,11 @@ class LiveEyeTests(unittest.TestCase):
             self.assertEqual(settlement.actual_value, 12_984_511)
             self.assertEqual(len(settlement.final_grid), 57)
         self.assertNotIn("skip_settle", [name for name, _ in hand.calls])
-        self.assertEqual([name for name, _ in hand.calls], ["scroll_grid"] * 6)
+        self.assertEqual(
+            [name for name, _ in hand.calls],
+            ["flush_grid", "scroll_grid", "scroll_grid", "scroll_grid", "scroll_grid"]
+            * 2,
+        )
 
     def test_read_round_waits_for_estimate_without_scrolling(self) -> None:
         # P7 实机：回合刚出现时当前估价还在滚数/未读出，system_estimate=0。

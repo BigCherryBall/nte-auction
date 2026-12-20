@@ -26,6 +26,14 @@ from .action_ledger import ActionLedgerError
 from .flow_types import _AutomationAbort, _RoundAccumulator, _StopSignal
 
 
+# P7 实机 2026-12-20 21:45 截图时序：use_instrument 返回（倒计时 00:39）后，
+# 仪器卡先滑入（+1.9s 时估价仍是旧值 950、网格还是旧轮廓），约 +3.05s 才看到
+# 新估价 87,805 与 6 件真身；若立即 read_round，初始 HUD 是旧估价 310,760，
+# 三页滚动却已采到新状态 430,386，对账 delta=-119,626，白费一次三页读取。
+# 等效果动画落地后再进行确认读取；最多取动作超时的 1/4（避免测试短超时被拖慢）。
+_INSTRUMENT_EFFECT_SETTLE_SECONDS: float = 3.5
+
+
 class InstrumentFlowMixin:
     """道具使用与确认子流程；绝不自动重试。"""
 
@@ -171,6 +179,14 @@ class InstrumentFlowMixin:
         attempt_id: str,
     ) -> RoundObservation | None:
         timing: TimingConfig = self._config.timing
+        settle_seconds: float = min(
+            _INSTRUMENT_EFFECT_SETTLE_SECONDS,
+            max(0.0, timing.action_timeout_seconds * 0.25),
+        )
+        if settle_seconds > 0.0:
+            # 不在等待期间检查 STOP：道具已发送，先等确认读取完成并收尾账本；
+            # 否则会留下未决动作、挡住下一次运行（既有停止语义）。
+            self._clock.sleep(settle_seconds)
         deadline: float = (
             self._clock.monotonic() + timing.action_timeout_seconds
         )

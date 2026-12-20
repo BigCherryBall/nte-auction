@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -66,6 +67,21 @@ class ApplicationPathsTests(unittest.TestCase):
             self.assertTrue(paths.data_dir.is_dir())
             self.assertTrue(paths.ledger_path.parent.is_dir())
             self.assertFalse(paths.database_path.exists())
+
+    def test_debug_mode_marker_and_env_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = ApplicationPaths.for_runtime_dir(Path(tmp))
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("NTE_AUCTION_DEBUG", None)
+                self.assertFalse(paths.debug_mode_enabled())
+                paths.debug_mode_marker.parent.mkdir(parents=True, exist_ok=True)
+                paths.debug_mode_marker.write_text("on", encoding="utf-8")
+                self.assertTrue(paths.debug_mode_enabled())
+                self.assertEqual(paths.grid_debug_dir, paths.data_dir / "debug_grid")
+                os.environ["NTE_AUCTION_DEBUG"] = "0"
+                self.assertFalse(paths.debug_mode_enabled())
+                os.environ["NTE_AUCTION_DEBUG"] = "1"
+                self.assertTrue(paths.debug_mode_enabled())
 
 
 class SelfCheckTests(unittest.TestCase):

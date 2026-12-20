@@ -25,10 +25,7 @@ from nte_auction.perception.frame import (
     Frame,
     FrameQuality,
     FrameSource,
-    FrameTransform,
-    PixelPoint,
-    PixelRect,
-    PixelSize,
+    frame_from_image,
 )
 from nte_auction.perception.ocr import RapidOcrReader
 from nte_auction.perception.quick_probe import (
@@ -42,19 +39,11 @@ FIXTURES: Path = Path(__file__).resolve().parent / "fixtures"
 
 
 def _frame(image: Image.Image, *, quality: FrameQuality | None = None) -> Frame:
-    transform = FrameTransform(
-        source_size=PixelSize(1920, 1080),
-        content_rect=PixelRect(0, 0, 1920, 1080),
-        view_rect=PixelRect(0, 0, 1920, 1080),
-        scale=1.0,
-        client_origin=PixelPoint(0, 0),
-    )
-    return Frame(
+    return frame_from_image(
+        image,
         frame_id=1,
         batch_id=1,
         captured_at=datetime(2026, 12, 20, tzinfo=timezone.utc),
-        image=image,
-        transform=transform,
         quality=quality
         if quality is not None
         else FrameQuality(
@@ -168,13 +157,22 @@ class _FastObserver:
         self.observe_calls += 1
         return None
 
-    def capture_stable(self, *, frame_id: int, batch_id: int):
+    def capture_stable(
+        self,
+        *,
+        frame_id: int,
+        batch_id: int,
+        roi: tuple[int, int, int, int] | None = None,
+    ):
         self.capture_calls += 1
         return None
 
 
 class _NullHand:
     def scroll_grid(self, attempt_id: str, target: GridScrollTarget) -> InputReceipt:
+        raise AssertionError("快速页面路径不应发输入")
+
+    def flush_grid_scrollbar(self, attempt_id: str) -> InputReceipt:
         raise AssertionError("快速页面路径不应发输入")
 
     def open_instrument_panel(self, attempt_id: str) -> InputReceipt:

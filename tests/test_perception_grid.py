@@ -1,10 +1,10 @@
-"""感知层「完整网格采集」测试：图鉴桥、识别块转换、对账与三组真实截图。
+"""感知层「固定切片网格」测试：图鉴桥、识别块转换、对账与真实三页回归。
 
 真实图：
-- 旧三页（对局2 第二回合，2560×1440 → resize 1920×1080）：GOLD_DOUBLE，EXACT 108,307；
-- 新三页（网格-顶/中/底，crop (1,31,1921,1111)）：DARK，EXACT 165,996；
-- 结算三页（结算-网格-顶/中/底，同 crop）：DARK，57 件；粉色勾选徽章由遮罩感知
-  模板匹配排除后 EXACT 12,984,511（旧 P3 记录为 MISMATCH，保留在历史说明中）。
+- 回合三页（网格-顶/中/底；中间页用 `固定切片-回合-中.png` 对齐到固定 R9–R18）：
+  DARK，EXACT 165,996，17 件；
+- 结算三页（结算-网格-顶/中/底；中间页用 `固定切片-结算-中.png`）：DARK，57 件；
+  粉色勾选徽章由遮罩感知模板匹配排除后 EXACT 12,984,511。
 """
 
 from __future__ import annotations
@@ -29,32 +29,25 @@ from nte_auction.perception.catalog_bridge import (
     quality_from_vendor_text,
 )
 from nte_auction.perception.grid import (
-    DEFAULT_CELL_SIZE,
-    DEFAULT_GRID,
+    GRID_SLICE_BOXES,
+    GRID_STITCHED_BOX,
     GridCaptureError,
     GridCaptureResult,
-    GridCoverage,
-    GridGeometry,
     GridItemConversion,
     GridReconciliation,
     GridReconciliationStatus,
     RecognizedBlock,
-    evaluate_grid_coverage,
     grid_items_from_recognized,
     merge_grid_pages,
-    recognize_single_grid_page,
     reconcile_grid,
 )
 from nte_auction.perception.vendor.grid_recognizer import ItemDatabase
 
 FIXTURES_DIR: Path = Path(__file__).resolve().parent / "fixtures"
-OLD_SCREENSHOT_DIR: Path = FIXTURES_DIR / "screenshots" / "真实全屏截图"
 NEW_SCREENSHOT_DIR: Path = FIXTURES_DIR / "new_shot"
+P7_EXTRA_DIR: Path = FIXTURES_DIR / "p7_extra"
 NEW_CROP_BOX: tuple[int, int, int, int] = (1, 31, 1921, 1111)
 
-OLD_TOP: str = "对局2-第二回合.png"
-OLD_MIDDLE: str = "对局2-第二回合仓库拉到中.png"
-OLD_BOTTOM: str = "对局2-第二回合仓库拉到底.png"
 NEW_TOP: str = "网格-顶.png"
 NEW_MIDDLE: str = "网格-中.png"
 NEW_BOTTOM: str = "网格-底.png"
@@ -62,21 +55,23 @@ SETTLE_TOP: str = "结算-网格-顶.png"
 SETTLE_MIDDLE: str = "结算-网格-中.png"
 SETTLE_BOTTOM: str = "结算-网格-底.png"
 
-
-def _load_old_page(name: str) -> Image.Image:
-    path: Path = OLD_SCREENSHOT_DIR / name
-    with Image.open(path) as image:
-        return image.convert("RGB").resize((1920, 1080), Image.Resampling.LANCZOS)
+# 旧夹具的中间页是手动滚动/自动对齐时代的约 10 行位置；固定切片夹具只替换
+# 中间页为「按固定 8 行偏移重排的 1920×1080 页」（仅网格区有效、其余黑），
+# 顶/底页与 HUD 仍用原图。
+_FIXED_MIDDLE_NAMES: dict[str, str] = {
+    NEW_MIDDLE: "固定切片-回合-中.png",
+    SETTLE_MIDDLE: "固定切片-结算-中.png",
+}
 
 
 def _load_new_page(name: str) -> Image.Image:
+    fixed_middle: str | None = _FIXED_MIDDLE_NAMES.get(name)
+    if fixed_middle is not None:
+        with Image.open(P7_EXTRA_DIR / fixed_middle) as image:
+            return image.convert("RGB")
     path: Path = NEW_SCREENSHOT_DIR / name
     with Image.open(path) as image:
         return image.convert("RGB").crop(NEW_CROP_BOX)
-
-
-def _load_old_pages() -> list[Image.Image]:
-    return [_load_old_page(OLD_TOP), _load_old_page(OLD_MIDDLE), _load_old_page(OLD_BOTTOM)]
 
 
 def _load_new_pages() -> list[Image.Image]:
@@ -747,30 +742,21 @@ class ReconciliationTest(unittest.TestCase):
 
 class RealGridFixturesTest(unittest.TestCase):
     bridge: LegacyCatalogBridge
-    old_pages: list[Image.Image]
     new_pages: list[Image.Image]
     settle_pages: list[Image.Image]
-    old_result: GridCaptureResult
     new_result: GridCaptureResult
     settle_result: GridCaptureResult
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.bridge = LegacyCatalogBridge.load_default()
-        cls.old_pages = _load_old_pages()
         cls.new_pages = _load_new_pages()
         cls.settle_pages = _load_settle_pages()
-        cls.old_result = merge_grid_pages(
-            cls.old_pages,
-            system_estimate=108307,
-            buff=FieldBuff.GOLD_DOUBLE,
-            frame_ids=(101, 102, 103),
-            round_no=2,
-        )
         cls.new_result = merge_grid_pages(
             cls.new_pages,
             system_estimate=165996,
             buff=FieldBuff.DARK,
+            frame_ids=(101, 102, 103),
             round_no=4,
         )
         cls.settle_result = merge_grid_pages(
@@ -780,147 +766,32 @@ class RealGridFixturesTest(unittest.TestCase):
             round_no=6,
         )
 
-    def test_offsets_coverage_and_page_statistics(self) -> None:
-        cases: tuple[tuple[str, GridCaptureResult, float, tuple[int, ...]], ...] = (
-            ("old", self.old_result, 289.0, tuple(range(6, 15))),
-            ("new", self.new_result, 563.0, tuple(range(10, 20))),
-            ("settle", self.settle_result, 559.0, tuple(range(10, 19))),
+    def test_fixed_slice_pages_and_canvas(self) -> None:
+        expected_rows = (
+            tuple(range(0, 8)),
+            tuple(range(8, 18)),
+            tuple(range(18, 25)),
         )
-        for name, result, expected_middle_px, expected_middle_rows in cases:
+        for name, result in (("round", self.new_result), ("settle", self.settle_result)):
             with self.subTest(group=name):
                 self.assertEqual(len(result.pages), 3)
                 top, middle, bottom = result.pages
-                self.assertTrue(top.valid)
-                self.assertTrue(middle.valid)
-                self.assertTrue(bottom.valid)
                 self.assertEqual(top.page_index, 0)
                 self.assertEqual(middle.page_index, 1)
                 self.assertEqual(bottom.page_index, 2)
-                self.assertEqual(top.abs_offset_px, 0.0)
-                self.assertAlmostEqual(middle.abs_offset_px, expected_middle_px, delta=1.0)
-                self.assertAlmostEqual(bottom.abs_offset_px, 15 * DEFAULT_CELL_SIZE, delta=0.75)
-                self.assertAlmostEqual(middle.abs_start_row, expected_middle_px / DEFAULT_CELL_SIZE, delta=0.02)
-                self.assertAlmostEqual(bottom.abs_start_row, 15.0, delta=0.02)
-                self.assertEqual(top.fully_visible_rows, tuple(range(0, 10)))
-                self.assertEqual(middle.fully_visible_rows, expected_middle_rows)
-                self.assertEqual(bottom.fully_visible_rows, tuple(range(15, 25)))
-                self.assertGreater(middle.alignment_diff, 0.0)
-                self.assertLess(middle.alignment_diff, 12.0)
-                self.assertGreaterEqual(middle.alignment_pieces, 1)
+                self.assertEqual([p.role.value for p in result.pages], ["top", "middle", "bottom"])
+                self.assertEqual(tuple(p.sampled_rows for p in result.pages), expected_rows)
                 self.assertIsNotNone(result.canvas)
                 if result.canvas is not None:
                     self.assertEqual(result.canvas.size, (1920, 1622))
                     self.assertEqual(result.canvas.mode, "RGB")
-                # 取样行应覆盖 0..24 且互不重叠
-                sampled: list[int] = []
-                for page in result.pages:
-                    sampled.extend(page.sampled_rows)
-                    self.assertTrue(set(page.sampled_rows).issubset(set(page.fully_visible_rows)))
-                self.assertEqual(tuple(sorted(sampled)), tuple(range(25)))
-                self.assertEqual(len(sampled), len(set(sampled)))
-
-                coverage: GridCoverage = evaluate_grid_coverage(
-                    tuple(page.abs_offset_px for page in result.pages),
-                    DEFAULT_GRID,
-                    tuple(page.valid for page in result.pages),
-                )
-                self.assertTrue(coverage.complete)
-                self.assertEqual(coverage.missing_rows, ())
-                self.assertEqual(coverage.covered_rows, tuple(range(25)))
-                self.assertEqual(coverage.per_page_rows[1], expected_middle_rows)
-
-        self.assertEqual(self.old_result.buff, FieldBuff.GOLD_DOUBLE)
-        self.assertEqual(self.old_result.round_no, 2)
-        self.assertTrue(all(page.has_frame_id for page in self.old_result.pages))
-        self.assertEqual(tuple(page.frame_id for page in self.old_result.pages), (101, 102, 103))
-        self.assertFalse(any(page.has_frame_id for page in self.new_result.pages))
-        self.assertEqual(tuple(page.frame_id for page in self.new_result.pages), (0, 0, 0))
         self.assertEqual(self.new_result.round_no, 4)
         self.assertEqual(self.settle_result.round_no, 6)
-
-    def test_old_three_pages_exact_reconciliation(self) -> None:
-        result: GridCaptureResult = self.old_result
-        self.assertTrue(result.complete)
-        self.assertTrue(result.verified)
-        self.assertIs(result.reconciliation.status, GridReconciliationStatus.EXACT)
-        self.assertEqual(result.reconciliation.lower_bound, 108307)
-        self.assertEqual(result.reconciliation.known_value, 107395)
-        self.assertEqual(result.reconciliation.unknown_value, 912)
-        self.assertEqual(result.reconciliation.delta, 0)
-        self.assertEqual(result.reconciliation.counted_items, 12)
-        self.assertEqual(result.reconciliation.uncounted_items, 0)
-        self.assertEqual(result.reconciliation.buffed_items, 2)
-        self.assertEqual(len(result.items), 12)
-        self.assertEqual(result.issues, ())
-        self.assertEqual(result.system_estimate, 108307)
-        self.assertIs(result.buff, FieldBuff.GOLD_DOUBLE)
-        self.assertIn("108307", result.reconciliation.detail)
-        self.assertIn("GOLD_DOUBLE", result.reconciliation.detail)
-        self.assertIn("金色", result.reconciliation.detail)
-        self.assertIn("×2", result.reconciliation.detail)
-
-        # 关键身份/位置/形状（vendor: x=col, y=row, w=cols, h=rows）
-        telescope: GridItem = _find_item(result, row=5, col=5)
-        scope_lookup: CatalogLookup = self.bridge.lookup("寻星者望远镜")
-        self.assertIsNotNone(scope_lookup.item)
-        if scope_lookup.item is None:
-            self.fail("寻星者望远镜应可解析")
-        self.assertEqual(telescope.shape, GridShape(rows=2, cols=3))
-        self.assertEqual(telescope.shape, scope_lookup.item.shape)
-        self.assertEqual(telescope.item_id, scope_lookup.item.item_id)
-        self.assertEqual(telescope.value, 18317)
-        self.assertIs(telescope.quality, Quality.PURPLE)
-        self.assertEqual(telescope.pos, GridPos(row=5, col=5))
-
-        vase: GridItem = _find_item(result, row=0, col=9)
-        self.assertEqual(vase.shape, GridShape(rows=1, cols=1))
-        self.assertEqual(vase.item_id, 167)
-        self.assertEqual(vase.value, 1616)
-        self.assertIs(vase.quality, Quality.BLUE)
-
-        gold_bottle: GridItem = _find_item(result, row=7, col=9)
-        self.assertEqual(gold_bottle.shape, GridShape(rows=2, cols=1))
-        self.assertEqual(gold_bottle.value, 13632)
-        self.assertIs(gold_bottle.quality, Quality.GOLD)
-
-        kaleidoscope: GridItem = _find_item(result, row=8, col=0)
-        self.assertEqual(kaleidoscope.shape, GridShape(rows=3, cols=1))
-        self.assertEqual(kaleidoscope.value, 21012)
-        self.assertIs(kaleidoscope.quality, Quality.GOLD)
-
-        purple_figure: GridItem = _find_item(result, row=8, col=5)
-        self.assertEqual(purple_figure.shape, GridShape(rows=2, cols=3))
-        self.assertEqual(purple_figure.value, 18075)
-        self.assertIs(purple_figure.quality, Quality.PURPLE)
-
-        # 6 件灰轮廓：形状已知、品质/身份未知；最低价合计正好 912
-        gray_items: list[GridItem] = [
-            item for item in result.items if item.item_id == 0 and item.shape is not None
-        ]
-        self.assertEqual(len(gray_items), 6)
-        for item in gray_items:
-            self.assertIsNone(item.display)
-            self.assertIsNotNone(item.pos)
-            self.assertIs(item.quality, Quality.UNKNOWN)
-            self.assertEqual(item.value, 0)
-            self.assertIs(item.item_type, ItemType.UNKNOWN)
-        self.assertEqual(
-            tuple(item.pos for item in gray_items if item.pos is not None),
-            (
-                GridPos(row=0, col=6),
-                GridPos(row=0, col=7),
-                GridPos(row=4, col=0),
-                GridPos(row=4, col=9),
-                GridPos(row=5, col=8),
-                GridPos(row=7, col=6),
-            ),
-        )
-        gray_sum: int = 0
-        for item in gray_items:
-            if item.shape is not None:
-                gray_sum += self.bridge.min_value_any_quality(item.shape).value
-        self.assertEqual(gray_sum, 912)
-        self.assertEqual(result.reconciliation.unknown_value, 912)
+        self.assertTrue(all(page.has_frame_id for page in self.new_result.pages))
+        self.assertEqual(tuple(page.frame_id for page in self.new_result.pages), (101, 102, 103))
+        self.assertFalse(any(page.has_frame_id for page in self.settle_result.pages))
+        self.assertEqual(tuple(page.frame_id for page in self.settle_result.pages), (0, 0, 0))
+        self.assertEqual(GRID_SLICE_BOXES[0][1], GRID_STITCHED_BOX[1])
 
     def test_new_three_pages_exact_reconciliation(self) -> None:
         result: GridCaptureResult = self.new_result
@@ -1019,7 +890,7 @@ class RealGridFixturesTest(unittest.TestCase):
         这些身份来自模板匹配，不是按估价反推；对账 exact 仍由既有严格规则判定。
         """
         result: GridCaptureResult = self.settle_result
-        self.assertTrue(result.complete)  # 覆盖/结构完整
+        self.assertTrue(result.complete)  # 识别转换结构完整
         self.assertTrue(result.verified)  # 严格 EXACT 且无 conversion issue
         self.assertIs(result.reconciliation.status, GridReconciliationStatus.EXACT)
         self.assertEqual(result.reconciliation.system_estimate, 12984511)
@@ -1142,8 +1013,7 @@ class RealGridFixturesTest(unittest.TestCase):
 
     def test_all_real_results_have_valid_sorted_non_overlapping_items(self) -> None:
         for name, result in (
-            ("old", self.old_result),
-            ("new", self.new_result),
+            ("round", self.new_result),
             ("settle", self.settle_result),
         ):
             with self.subTest(group=name):
@@ -1176,147 +1046,56 @@ class RealGridFixturesTest(unittest.TestCase):
 
     def test_changed_and_zero_estimate_never_verify(self) -> None:
         mismatch: GridCaptureResult = merge_grid_pages(
-            self.old_pages,
-            system_estimate=108308,
-            buff=FieldBuff.GOLD_DOUBLE,
+            self.new_pages,
+            system_estimate=165997,
+            buff=FieldBuff.DARK,
         )
         self.assertTrue(mismatch.complete)
         self.assertFalse(mismatch.verified)
         self.assertIs(mismatch.reconciliation.status, GridReconciliationStatus.MISMATCH)
-        self.assertEqual(mismatch.reconciliation.lower_bound, 108307)
+        self.assertEqual(mismatch.reconciliation.lower_bound, 165996)
         self.assertEqual(mismatch.reconciliation.delta, 1)
         self.assertIn("delta=1", mismatch.reconciliation.detail)
         self.assertTrue(any("对账不一致" in issue for issue in mismatch.issues))
 
         no_estimate: GridCaptureResult = merge_grid_pages(
-            self.old_pages,
+            self.new_pages,
             system_estimate=0,
-            buff=FieldBuff.GOLD_DOUBLE,
+            buff=FieldBuff.DARK,
         )
         self.assertTrue(no_estimate.complete)
         self.assertFalse(no_estimate.verified)
         self.assertIs(no_estimate.reconciliation.status, GridReconciliationStatus.NO_ESTIMATE)
-        self.assertEqual(no_estimate.reconciliation.lower_bound, 108307)
-        self.assertEqual(no_estimate.reconciliation.delta, -108307)
+        self.assertEqual(no_estimate.reconciliation.lower_bound, 165996)
+        self.assertEqual(no_estimate.reconciliation.delta, -165996)
         self.assertIn("未读取当前估价", no_estimate.reconciliation.detail)
         self.assertTrue(any("未读取当前估价" in issue for issue in no_estimate.issues))
 
-    def test_duplicate_middle_page_is_incomplete_with_missing_rows(self) -> None:
-        duplicate_pages: list[Image.Image] = [
-            self.old_pages[0],
-            self.old_pages[0].copy(),
-            self.old_pages[2],
-        ]
-        result: GridCaptureResult = merge_grid_pages(
-            duplicate_pages,
-            system_estimate=108307,
-            buff=FieldBuff.GOLD_DOUBLE,
-        )
-        self.assertFalse(result.complete)
-        self.assertFalse(result.verified)
-        self.assertIs(result.reconciliation.status, GridReconciliationStatus.INCOMPLETE)
-        self.assertFalse(result.pages[1].valid)
-        self.assertEqual(result.pages[1].fully_visible_rows, ())
-        self.assertEqual(result.pages[1].sampled_rows, ())
-        missing_issues: list[str] = [
-            issue for issue in result.issues if "缺少完整可见行" in issue
-        ]
-        self.assertTrue(missing_issues)
-        joined: str = " | ".join(missing_issues)
-        for row in range(10, 15):
-            self.assertIn(str(row), joined)
-        self.assertTrue(any("重复" in issue for issue in result.issues))
-        self.assertEqual(result.pages[0].fully_visible_rows, tuple(range(0, 10)))
-        self.assertEqual(result.pages[2].fully_visible_rows, tuple(range(15, 25)))
-        # 不把不完整网格的 lower_bound 与估价做可信匹配
-        self.assertNotEqual(result.reconciliation.delta, 0)
-        self.assertEqual(result.reconciliation.counted_items, len(result.items))
-        # 画布存在但 10..14 行未被任何页填充（保守判定为缺失）
-        self.assertIsNotNone(result.canvas)
-
-    def test_coverage_helper_reports_two_page_and_large_offset_gaps(self) -> None:
-        two_page: GridCoverage = evaluate_grid_coverage((0.0, 15 * DEFAULT_CELL_SIZE))
-        self.assertFalse(two_page.complete)
-        self.assertEqual(two_page.missing_rows, (10, 11, 12, 13, 14))
-        self.assertEqual(two_page.covered_rows, tuple(range(0, 10)) + tuple(range(15, 25)))
-        self.assertEqual(two_page.per_page_rows, (tuple(range(10)), tuple(range(15, 25))))
-
-        complete_offsets: GridCoverage = evaluate_grid_coverage(
-            (0.0, 289.0, 15 * DEFAULT_CELL_SIZE)
-        )
-        self.assertTrue(complete_offsets.complete)
-        self.assertEqual(complete_offsets.missing_rows, ())
-        self.assertEqual(complete_offsets.per_page_rows[1], tuple(range(6, 15)))
-
-        # 中间页偏移 11 行（619px）→ 顶页止于行 10 顶、中间页从行 11 起，行 10 缺失
-        gap_offsets: GridCoverage = evaluate_grid_coverage(
-            (0.0, 619.0, 15 * DEFAULT_CELL_SIZE)
-        )
-        self.assertIn(10, gap_offsets.missing_rows)
-        self.assertFalse(gap_offsets.complete)
-
-        invalid: GridCoverage = evaluate_grid_coverage(
-            (0.0, 289.0, 15 * DEFAULT_CELL_SIZE), valid_pages=(True, False, True)
-        )
-        self.assertEqual(invalid.missing_rows, (10, 11, 12, 13, 14))
-        self.assertFalse(invalid.complete)
-        self.assertEqual(invalid.per_page_rows[1], ())
-
-    def test_single_page_diagnostic_is_never_complete(self) -> None:
-        result: GridCaptureResult = recognize_single_grid_page(
-            self.old_pages[0], system_estimate=108307, buff=FieldBuff.GOLD_DOUBLE
-        )
-        self.assertFalse(result.complete)
-        self.assertFalse(result.verified)
-        self.assertIs(result.reconciliation.status, GridReconciliationStatus.INCOMPLETE)
-        self.assertEqual(len(result.pages), 1)
-        self.assertEqual(result.pages[0].fully_visible_rows, tuple(range(0, 10)))
-        self.assertEqual(result.pages[0].sampled_rows, tuple(range(0, 10)))
-        self.assertTrue(result.items)
-        for item in result.items:
-            if item.pos is not None:
-                self.assertLess(item.pos.row, 10)
-        self.assertTrue(any("单页诊断" in issue for issue in result.issues))
-        self.assertTrue(any("缺少完整可见行" in issue for issue in result.issues))
-        self.assertTrue(any("partial=True" in issue for issue in result.issues))
-
     def test_input_validation_errors(self) -> None:
+        pages: list[Image.Image] = self.new_pages
         with self.assertRaisesRegex(GridCaptureError, "恰好 3 页"):
-            merge_grid_pages(self.old_pages[:2], system_estimate=0, buff=None)
+            merge_grid_pages(pages[:2], system_estimate=0, buff=None)
         with self.assertRaisesRegex(GridCaptureError, "RGB"):
             merge_grid_pages(
-                [self.old_pages[0].convert("RGBA"), self.old_pages[1], self.old_pages[2]],
+                [pages[0].convert("RGBA"), pages[1], pages[2]],
                 system_estimate=0,
                 buff=None,
             )
-        bad_size: Image.Image = self.old_pages[0].resize((1922, 1112))
+        bad_size: Image.Image = pages[0].resize((1922, 1112))
         with self.assertRaisesRegex(GridCaptureError, "1920×1080"):
             merge_grid_pages(
-                [bad_size, self.old_pages[1], self.old_pages[2]],
+                [bad_size, pages[1], pages[2]],
                 system_estimate=0,
                 buff=None,
             )
         with self.assertRaisesRegex(GridCaptureError, "system_estimate"):
-            merge_grid_pages(self.old_pages, system_estimate=-1, buff=None)
+            merge_grid_pages(pages, system_estimate=-1, buff=None)
         with self.assertRaisesRegex(GridCaptureError, "round_no"):
-            merge_grid_pages(self.old_pages, system_estimate=0, buff=None, round_no=7)
+            merge_grid_pages(pages, system_estimate=0, buff=None, round_no=7)
         with self.assertRaisesRegex(GridCaptureError, "frame_ids"):
-            merge_grid_pages(
-                self.old_pages, system_estimate=0, buff=None, frame_ids=(1, 2)
-            )
+            merge_grid_pages(pages, system_estimate=0, buff=None, frame_ids=(1, 2))
         with self.assertRaisesRegex(GridCaptureError, "frame_ids"):
-            merge_grid_pages(
-                self.old_pages, system_estimate=0, buff=None, frame_ids=(1, 2, 3, 4)
-            )
-        with self.assertRaisesRegex(GridCaptureError, "GridGeometry|25"):
-            merge_grid_pages(
-                self.old_pages,
-                system_estimate=0,
-                buff=None,
-                layout=GridGeometry(rows=24),
-            )
-        with self.assertRaises(GridCaptureError):
-            evaluate_grid_coverage((0.0, float("nan")))
+            merge_grid_pages(pages, system_estimate=0, buff=None, frame_ids=(1, 2, 3, 4))
         with self.assertRaises(GridCaptureError):
             reconcile_grid([], -1, FieldBuff.DARK)
 
