@@ -9,7 +9,7 @@
 - 单格均价基线模型：[`valuation/single_cell_average/README.md`](valuation/single_cell_average/README.md)
 - 出价模型公共规范：[`bidding/README.md`](bidding/README.md)
 - 第一版出价模型 `simple_linear`：[`bidding/simple_linear/README.md`](bidding/simple_linear/README.md)
-- 对局数据持久化（SQLite 设计，尚未实现）：[`../storage/README.md`](../storage/README.md)
+- 对局数据持久化（SQLite，已实现）：[`../storage/README.md`](../storage/README.md)
 - 规则与代码规范：[`docs/游戏规则.md`](../../../docs/游戏规则.md)、[`docs/代码规范.md`](../../../docs/代码规范.md)
 
 ## 1. 职责与分层
@@ -413,7 +413,7 @@ class SingleCellAverageModel(EstimationModel):
   期望利润选择/黏人/装糖/观望/天黑了固定比例/退出建议/异常兜底，见
   [`bidding/simple_linear/README.md`](bidding/simple_linear/README.md)；公共层见
   [`bidding/README.md`](bidding/README.md)；对手先验为默认参数，待数据校准。
-- **Phase C（SQLite 对局数据库与真实数据校准，规划中）**：设计见
-  [`../storage/README.md`](../storage/README.md)，**尚未实现 SQLite**。
-- **后续**：出价模型对手先验/阈值校准与回测；`perception`（眼睛）、`agent`（手）、
-  `ui` 等模块按新契约后续重建。
+- **后续阶段已完成**：P3 感知、P4 真实手、P5 SQLite 历史库与 `RunProvenance`、
+  P6 桌面 UI 与模型目录/运行宿主均已交付；真实眼睛/手/会话接线、实机联跑与打包
+  仍属 P7（当前进度见根 [README](../../../README.md)）。
+- **后续**：P7 实机验收/打包；真实数据积累后做出价模型对手先验/阈值校准与回测。

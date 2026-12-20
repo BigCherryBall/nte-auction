@@ -228,6 +228,11 @@ class JsonCatalog(CatalogView):
     def load_default(cls) -> JsonCatalog:
         return cls.from_text(read_resource_text(CATALOG_RESOURCE_PATH))
 
+    @property
+    def items(self) -> tuple[CatalogItem, ...]:
+        """按图鉴资源顺序返回只读条目元组（供应用层摘要、统计与展示；P6 使用）。"""
+        return self._pool
+
     def filter_collection(self, grid_item: GridItem) -> list[CatalogItem]:
         result: list[CatalogItem] = []
         for item in self._pool:

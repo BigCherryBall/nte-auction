@@ -2,8 +2,8 @@
 
 > 状态：**P2 已完成并验收（2026-12-19）**。仅依赖注入端口，不依赖真实窗口、
 > OCR 或 SQLite；用假眼睛/手/模型/时钟/存储已跑通全流程和故障分支。
-> 真实感知、输入与 UI 分别属于 P3/P4/P6；SQLite 对局历史库已在 P5 实现
-> （[storage/README.md](../storage/README.md)）。
+> 后续阶段已补齐：P3 感知、P4 真实手、P5 SQLite 历史库、P6 桌面 UI 与单工作线程
+> 宿主；真实眼睛/手/会话接线与实机联跑仍属 P7。
 
 相关文档：
 
@@ -56,7 +56,9 @@ outcome = engine.run()
   `SettlementObservation`、`ReportObservation`、`BidAmountObservation`；
   缺失数据返回 `None` 或 `UNKNOWN` 页面，中枢不会自行猜值。
 - `hand` 只执行固定动作并返回 `InputReceipt`；`SENT` 只表示已发送，不是生效。
-- `AutomationEngine` 是同步状态机核心，P2 不创建线程；P6 再把它放入单个工作线程。
+- `AutomationEngine` 是同步状态机核心，P2 不创建线程；P6 已在
+  [`app/run_worker.py`](../app/run_worker.py) 的 `AutoRunWorker` 中把它放入单个
+  工作线程（P7 注入真实会话）。
 - `snapshot()` 是可合并的只读 `RunSnapshot`；`events()` 是带递增序号的 `RunEvent`。
   `game_records()` 返回已成功保存的局；`run_record()` 在终止后可取运行记录及未保存局。
 
@@ -237,12 +239,12 @@ ROUND_SYNC → INSTRUMENT_DECIDE → [INSTRUMENT_APPLY] → COLLECT_FINAL → VA
    更小，应再提供该显式上限，不能交给游戏自动截断。
 8. `RunConfig` 是运行开始时的不可变快照；运行中 UI 修改表单不应改变它。
 9. P2 的 `RunConfig` 固化模型 ID、估价配置名、公共预算、策略与时间参数；模型
-   实例仍由端口注入，私有参数表单/模型目录属于 P6。P5 已为 `RunConfig` 增加
+   实例仍由端口注入；私有参数表单/模型目录已在 P6 的 `app`/`ui` 实现。P5 已为 `RunConfig` 增加
    可选 `provenance: RunProvenance | None`（实际模型参数快照 `ModelSnapshot` +
    应用/图鉴/权重/校准/布局版本）；出价模型契约新增 `config_snapshot()`，
-   `simple_linear` 已实现 11 个实际设置项的快照。P6/P7 装配时须把真实模型快照与
-   版本填入 provenance；未填时历史库明确标“未采集”，不伪造默认值。P2 引擎原样
-   携带 `RunConfig`，无需改流程。
+   `simple_linear` 已实现 11 个实际设置项的快照。P6 已在 `app/assembly.py` 用实际
+   模型快照与版本装配 provenance；未填时历史库明确标“未采集”，不伪造默认值。P2
+   引擎原样携带 `RunConfig`，无需改流程。
 10. `RunRequest.run_id` 应每次启动时唯一；`game_id = "{run_id}-g{序号:02d}"`，
     `attempt_id` 也包含 `run_id`。若 UI 复用旧 `run_id`，账本和记录会产生同 ID 冲突，
     因此应用层应每次生成新的 run_id。
@@ -276,11 +278,13 @@ $env:PYTHONPATH='src'
   tests.test_adapter_inputs tests.test_automation_integration -q
 ```
 
-## 9. 已知限制（下一阶段）
+## 9. 已知限制（P2 交付时；后续阶段进度见根 README）
 
-- 尚无真实感知、真实输入、UI、SQLite 历史库；P2 的适配器只接受完整同回合观测。
+- P2 交付时尚无真实感知、真实输入、UI、SQLite 历史库；P3/P4/P5/P6 已分别补齐
+  感知、手、历史库与桌面 UI/宿主。P2 的适配器只接受完整同回合观测（现状不变）。
 - 无真实游戏倒计时读数接入：P2 用 `TimingConfig` 的每回合预算与动作超时作为硬截止；
   P3 若要使用游戏倒计时，应把它转换为单调时钟 deadline 后交给同一预算机制。
 - 未被测试覆盖的物理场景（窗口被其他窗口遮挡、弹窗、结算页翻页、举报按钮定位、
   实际补仪器点击流程）必须等 P3/P4 的真实接口和当前版本截图再补。
-- 停止请求跨线程的时序只在状态机检查点生效；UI 工作线程与队列生命周期在 P6 落地。
+- 停止请求跨线程的时序只在状态机检查点生效；P6 已将引擎放入 `AutoRunWorker` 单
+  工作线程并以 `poll()` 转发只读状态/事件，真实会话注入与实机运行时序仍属 P7。

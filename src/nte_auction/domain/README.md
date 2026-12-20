@@ -1,6 +1,7 @@
 # 领域对象（domain）
 
-> 状态：P2 已完成（2026-12-19）；P5 增补 `RunProvenance`（2026-12-20）。只包含冻结值对象、枚举和轻量校验；不依赖
+> 状态：P2 已完成（2026-12-19）；P5 增补 `RunProvenance`、P6 已由应用层填充快照/溯源。
+> 只包含冻结值对象、枚举和轻量校验；不依赖
 > `automation`/`adapter`/`perception`/`agent`/`ui`，也不做 IO 或流程决策。
 
 相关文档：[神经中枢](../automation/README.md)、
@@ -53,7 +54,8 @@
   `calibration_version`、`layout_version`、`valuation_model: ModelSnapshot`、
   `bidding_model: ModelSnapshot`。`ModelSnapshot`/`ModelParameter` 来自
   `models.snapshot`：模型 ID、配置名、有序类型化参数（INT/FLOAT/BOOL/STRING/
-  INT_TUPLE/FLOAT_TUPLE）；P5 保存/还原，P6/P7 装配时从实际模型与资源填充。
+  INT_TUPLE/FLOAT_TUPLE）；P5 保存/还原，P6 已在 `app/assembly.py` 从实际模型与
+  资源填充（P7 接线沿用同一组模型）。
   两个模型均有只读 `config_snapshot()`：出价模型取 `BiddingModel` 实际设置
   （simple_linear 11 项），估价模型取 `EstimationModel` 实际配置/参数/权重摘要
   （单格均价默认 19 项，`WeightTable.digest_sha256()`）。详见

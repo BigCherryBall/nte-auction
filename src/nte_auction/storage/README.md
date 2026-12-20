@@ -1,10 +1,10 @@
 # 对局数据持久化（SQLite）
 
-> 状态：**P5 已实现（2026-12-20），待验收**。`src/nte_auction/storage/` 提供
+> 状态：**P5 已完成并验收（2026-12-20）**。`src/nte_auction/storage/` 提供
 > 版本化 SQLite 历史库：整局一次事务写入、10000 局保留、只读筛选/分页/详情与
-> 真值藏品统计。尚未接入桌面 UI（P6）与真实游戏/打包装配（P7）；运行期安全动作
-> 账本仍是独立的 JSON 文件（见 [automation/README.md](../automation/README.md)），
-> 不属于历史库。
+> 真值藏品统计。P6 已接入只读对局数据页与模型/运行溯源装配；真实游戏/运行会话与
+> 打包装配仍属 P7。运行期安全动作账本仍是独立的 JSON 文件（见
+> [automation/README.md](../automation/README.md)），不属于历史库。
 
 相关文档：
 - [P5 实施摘要](../../../docs/P5实现报告.md)
@@ -311,14 +311,16 @@ P2 集成 1）通过；模型快照契约新增 **58 项**（`test_model_snapsho
 
 完整 P1–P5 套件计数/耗时见根 [README](../../../README.md)。
 
-## 8. 已知边界与 P6/P7 待接
+## 8. 已知边界与 P6/P7 进度
 
-1. **无 UI**：筛选表单、中文标签、本地时间→UTC、错误/空状态展示由 P6 实现；
-   P5 只提供只读查询与结构化详情。
-2. **装配职责**：P6 模型目录/P7 应用装配需构造实际 `RunProvenance`（包括估价
-   `ModelSnapshot`、版本/摘要）并放入 `RunConfig`；调用估价/出价模型
-   `config_snapshot()`；否则历史记录会明确显示“未采集”。现有 P2 默认配置
-   `provenance=None`。应用版本/图鉴摘要/校准版本/布局版本仍由装配层统一提供。
+1. **UI 已由 P6 接入**：筛选表单、中文标签、本地自然日→UTC、错误/空状态展示、
+   分页与详情在 [`ui/history_page.py`](../ui/history_page.py) /
+   [`ui/presenters.py`](../ui/presenters.py) 实现；P5 只提供只读查询与结构化详情。
+2. **装配职责已由 P6 落地**：[`app/model_catalog.py`](../app/model_catalog.py) 与
+   [`app/assembly.py`](../app/assembly.py) 构造实际模型、调用 `config_snapshot()`，
+   提供应用/图鉴/权重/校准/布局版本并放入 `RunConfig.provenance`；未装配记录仍为
+   `provenance=None`（“未采集”）。P7 注入真实会话时应沿用与 provenance 一致的
+   模型与参数。
 3. **实际路径/打包**：默认数据库在 CWD 下 `data/`；P7 打包后要固定到 exe 所在目录
    并传显式路径，确保资源目录只读而运行数据可写。
 4. **跨进程未落库恢复**：按用户决定不做 outbox，崩溃仅损失当前未保存一局；

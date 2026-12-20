@@ -6,7 +6,8 @@
 信息已经采集”。没有采集时 ``RunConfig.provenance`` 保持 ``None``（明确未采集），
 不得用默认模型参数或猜测版本伪造。
 
-P6/P7 的装配职责：
+P6 已在 ``app.assembly.assemble_models`` 落实以下装配（P7 会话接线沿用同一组
+实际模型与版本；未装配时保持 ``None``）：
 - ``bidding_model``：调用出价模型实例的 ``config_snapshot()``（P5 新增的模型
   公共契约），取得实际生效设置；
 - ``valuation_model``：由模型目录/装配层构造 ``ModelSnapshot``（模型 ID、配置名、
