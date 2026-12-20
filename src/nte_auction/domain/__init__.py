@@ -69,6 +69,7 @@ from .observations import (
     SetupObservation,
     SettlementObservation,
 )
+from .provenance import RunProvenance
 from .records import GameRecord, RoundRecord, RunOutcome, RunRecord, RunSnapshot
 
 __all__: list[str] = [
@@ -117,6 +118,7 @@ __all__: list[str] = [
     "RunConfig",
     "RunEndReason",
     "RunOutcome",
+    "RunProvenance",
     "RunRecord",
     "RunRequest",
     "RunSnapshot",

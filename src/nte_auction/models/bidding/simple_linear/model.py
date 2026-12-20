@@ -1,4 +1,4 @@
-"""simple_linear 出价模型 ``SimpleLinearBiddingModel``（仅实现 ``forward``）。
+"""simple_linear 出价模型 ``SimpleLinearBiddingModel``（实现 ``forward`` 与 ``config_snapshot``）。
 
 管线：输入上下文 → 预算/价值视图 → 天黑了固定比例分支 → 正常局对手 H 场景预判
 → 候选生成 → 收益/风险评估与选择 → 退出建议 → 输出。``forward`` 内任何计算异常
@@ -13,6 +13,7 @@ from decimal import ROUND_FLOOR, Decimal
 
 from nte_auction.common.debug import DebugTrace, TraceLevel, current_trace
 from nte_auction.common.log import get_logger
+from nte_auction.models.snapshot import ModelParameter, ModelSnapshot
 
 from ..base import BiddingModel
 from ..budget import BudgetView, compute_budget
@@ -57,6 +58,54 @@ class SimpleLinearBiddingModel(BiddingModel):
             else OpponentForecaster(self._settings)
         )
         self._logger = get_logger(_LOGGER_NAME)
+
+    def config_snapshot(self) -> ModelSnapshot:
+        """返回装配时实际生效的全部 11 个设置项的只读参数快照。
+
+        快照取自 ``self._settings``（构造时注入的实际有效设置，不是新建默认值），
+        字段名与 ``SimpleLinearSettings`` 完全一致，按固定顺序输出；预算规则属于
+        ``BiddingModelInput``，不在模型参数快照内。无命名配置档，``config_name``
+        固定为空串。
+        """
+        settings: SimpleLinearSettings = self._settings
+        return ModelSnapshot(
+            model_id=MODEL_NAME,
+            config_name="",
+            parameters=(
+                ModelParameter.from_int(
+                    "exit_small_grid_max", settings.exit_small_grid_max
+                ),
+                ModelParameter.from_int(
+                    "exit_low_mean_max", settings.exit_low_mean_max
+                ),
+                ModelParameter.from_int(
+                    "exit_street_premium", settings.exit_street_premium
+                ),
+                ModelParameter.from_float(
+                    "exit_unknown_ratio", settings.exit_unknown_ratio
+                ),
+                ModelParameter.from_float(
+                    "first_raise_ratio", settings.first_raise_ratio
+                ),
+                ModelParameter.from_float(
+                    "high_extra_raise_ratio", settings.high_extra_raise_ratio
+                ),
+                ModelParameter.from_float("trend_weight", settings.trend_weight),
+                ModelParameter.from_int_tuple(
+                    "dark_bid_percentages", settings.dark_bid_percentages
+                ),
+                ModelParameter.from_float_tuple(
+                    "opening_h_ratios", settings.opening_h_ratios
+                ),
+                ModelParameter.from_float_tuple(
+                    "opening_h_probabilities", settings.opening_h_probabilities
+                ),
+                ModelParameter.from_float_tuple(
+                    "opponent_scenario_probabilities",
+                    settings.opponent_scenario_probabilities,
+                ),
+            ),
+        )
 
     def forward(self, model_input: BiddingModelInput) -> BiddingModelOutput:
         if not isinstance(model_input, BiddingModelInput):

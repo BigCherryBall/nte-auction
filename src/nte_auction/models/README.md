@@ -25,13 +25,17 @@
   - `common`：包内资源定位、日志、调试轨迹；不依赖任何业务模型；
   - `models/`：`base.py`（ForwardModel/BaseModel）、`contracts.py`（共享 FieldBuff/
     回合范围/回合系数）、`geometry.py`（GridPos/GridShape/网格常量）、
-    `catalog.py`（共用图鉴：枚举/CatalogItem/CatalogView/JsonCatalog）；
+    `catalog.py`（共用图鉴：枚举/CatalogItem/CatalogView/JsonCatalog）、
+    `snapshot.py`（模型只读参数快照，估价/出价模型共用：`ParameterKind`/
+    `ModelParameter`/`ModelSnapshot`）；
   - `models/valuation/`：`contracts.py`（GridItem/InfoObservation/输入输出/枚举）、
-    `config.py`、`model.py`（EstimationModel/PlaceholderEstimationModel）、
-    `single_cell_average/`（单格均价基线模型）；
+    `config.py`、`model.py`（EstimationModel/PlaceholderEstimationModel，含
+    `config_snapshot`）、`single_cell_average/`（单格均价基线模型，含参数快照与
+    权重摘要）；
   - `models/bidding/`：出价模型公共层（共享契约、`BiddingModel` 抽象基类、通用
     `BudgetRule`/`ValueView`）；`bidding/simple_linear/`：第一版 `simple_linear`
-    出价模型（设置、对手 H 场景、候选/选择、退出建议、异常兜底；只实现 `forward`）；
+    出价模型（设置、对手 H 场景、候选/选择、退出建议、异常兜底；实现 `forward`
+    与 `config_snapshot`）；
   - `perception/`（眼睛）、`agent/`（手）、`ui/`、`adapter/`（感知/记录 ↔ 模型输入）
     只通过 `models` 的公开契约交互；`storage/` 独立负责对局数据持久化；
   - `models` 只依赖标准库与 `common`；旧 `auction/`、旧感知/应用代码已清理，
@@ -256,6 +260,13 @@ EstimationModelOutput(
 - 预置权重文件格式：JSON 对象 `{ "item_id": weight }`，缺失项默认权重 1；
   初始权重复用旧版先验粗校准，用户可直接替换资源内容。
 - 单格均价模型权重资源：`resources/models/valuation/single_cell_average/weights.json`。
+- **权重摘要**：`WeightTable.digest_sha256()` 对显式权重映射按 `item_id` 升序编码为
+  紧凑 JSON（`json.dumps(sorted(items), separators=(",", ":"), ensure_ascii=False)`，
+  UTF-8）后取 SHA-256，输出 64 位小写 hex；与插入顺序、文件路径、时间戳无关。
+  单格均价快照保存该摘要与显式项数（`weights_count`），**不回放裸权重**；P6/P7
+  顶层 `RunProvenance.weights_digest` 必须与模型快照的 `weights_digest` 一致，
+  复盘/重放需对应同一权重资源版本（算法与示例见
+  [`valuation/single_cell_average/README.md`](valuation/single_cell_average/README.md)）。
 
 ### 4.2 模型接口
 
@@ -273,13 +284,20 @@ class BaseModel(ForwardModel[ModelInputT, ModelOutputT], ABC):
     def config_list(self) -> list[str]: ...
 
 class EstimationModel(BaseModel[EstimationModelInput, EstimationModelOutput], ABC):
-    ...
+    def forward(self, model_input: EstimationModelInput) -> EstimationModelOutput: ...
+    def config_apply(self, config_name: str) -> None: ...
+    def config_list(self) -> list[str]: ...
+    def config_snapshot(self) -> ModelSnapshot: ...
 
 class BiddingModel(ForwardModel[BiddingModelInput, BiddingModelOutput], ABC):
-    ...
+    def config_snapshot(self) -> ModelSnapshot: ...
 
 class SimpleLinearBiddingModel(BiddingModel):
     def forward(self, model_input: BiddingModelInput) -> BiddingModelOutput: ...
+    def config_snapshot(self) -> ModelSnapshot: ...
+
+class SingleCellAverageModel(EstimationModel):
+    def config_snapshot(self) -> ModelSnapshot: ...
 ```
 
 框架约定：
@@ -292,11 +310,27 @@ class SimpleLinearBiddingModel(BiddingModel):
   不接收路径；不支持用户自定义配置目录。
 - **`config_list()`**：返回排序后的预制配置名；配置目录不可读/默认配置缺失导致没有
   可用配置时返回 `[]`，此时 `forward` 抛 `ConfigError`。
-- **线程安全**：配置切换与 `forward` 读取由锁保护，配置快照不可变。
-- **出价模型只实现 `forward`**：公共抽象基类 `BiddingModel` 继承 `ForwardModel`，
-  不提供 `config_apply` / `config_list`；共享契约、通用预算与价值视图见
-  [`bidding/README.md`](bidding/README.md)。具体模型在 `bidding/<model_name>/`，
-  当前 `simple_linear` 通过只读 `SimpleLinearSettings` 注入参数，详见
+- **线程安全**：配置切换、`forward` 与 `config_snapshot` 的读取由锁保护，配置快照
+  不可变。
+- **估价模型参数快照**：`EstimationModel` 在 `forward` / `config_apply` /
+  `config_list` 之外要求实现 `config_snapshot() -> ModelSnapshot`；
+  `PlaceholderEstimationModel` 与 `SingleCellAverageModel` 均返回当前激活配置的
+  只读快照——`model_id` 分别为 `placeholder_estimation` / `single_cell_average`，
+  `config_name` 为激活配置名，`parameters` 取自实际配置/参数/权重。没有可用配置
+  时抛 `ConfigError`，不返回空快照。用途：P5 `RunProvenance.valuation_model` 与
+  P6/P7 运行快照；`SingleCellAverageModel` 的 `inference_rules` 按原顺序展开为
+  扁平参数，权重只记录 `weights_digest`（同 `WeightTable.digest_sha256()`）与
+  `weights_count`，不是裸权重表。完整字段映射见
+  [`valuation/single_cell_average/README.md`](valuation/single_cell_average/README.md)。
+- **出价模型接口**：公共抽象基类 `BiddingModel` 继承 `ForwardModel`，要求实现
+  `forward` 与 `config_snapshot() -> ModelSnapshot`，不提供 `config_apply` /
+  `config_list`；参数通过构造时的只读设置注入。`config_snapshot` 返回模型装配时
+  实际生效的只读参数快照，用于 P5 历史库与 P6/P7 运行快照；快照契约
+  （`ParameterKind` / `ModelParameter` / `ModelSnapshot`）位于 `models/snapshot.py`，
+  从 `nte_auction.models` 与 `nte_auction.models.bidding` 均可导入。共享契约、通用
+  预算与价值视图见 [`bidding/README.md`](bidding/README.md)；具体模型在
+  `bidding/<model_name>/`，当前 `simple_linear` 通过只读 `SimpleLinearSettings`
+  注入参数，详见
   [`bidding/simple_linear/README.md`](bidding/simple_linear/README.md)。
 
 占位实现 `PlaceholderEstimationModel`：汇总已知身份藏品价值（金色 buff 由模型读取

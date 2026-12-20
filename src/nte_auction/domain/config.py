@@ -10,6 +10,7 @@ from nte_auction.models.bidding import AssistantRole, BudgetRule
 from nte_auction.models.catalog import Quality
 from nte_auction.models.contracts import MAX_ROUND, FieldBuff
 from nte_auction.models.geometry import GridShape
+from nte_auction.models.snapshot import ModelParameter, ParameterKind
 
 from .enums import (
     BoxType,
@@ -21,6 +22,7 @@ from .enums import (
     InstrumentPolicyMode,
     Venue,
 )
+from .provenance import RunProvenance
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +216,7 @@ class RunConfig:
     required_min_assets: int = 0
     max_games: int = 0
     timing: TimingConfig = field(default_factory=TimingConfig)
+    provenance: RunProvenance | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.venue, Venue):
@@ -260,6 +263,63 @@ class RunConfig:
         _ensure_non_negative_int("max_games", self.max_games)
         if not isinstance(self.timing, TimingConfig):
             raise ValueError("timing 必须是 TimingConfig")
+        if self.provenance is not None:
+            if not isinstance(self.provenance, RunProvenance):
+                raise ValueError("provenance 必须是 RunProvenance 或 None")
+            if (
+                self.provenance.valuation_model.model_id
+                != self.valuation_model_id
+            ):
+                raise ValueError(
+                    "provenance.valuation_model.model_id 必须等于 valuation_model_id"
+                )
+            if (
+                self.provenance.valuation_model.config_name
+                != self.valuation_config
+            ):
+                raise ValueError(
+                    "provenance.valuation_model.config_name 必须等于 valuation_config"
+                )
+            if self.provenance.bidding_model.model_id != self.bidding_model_id:
+                raise ValueError(
+                    "provenance.bidding_model.model_id 必须等于 bidding_model_id"
+                )
+            if (
+                self.bidding_model_id == "simple_linear"
+                and self.provenance.bidding_model.config_name != ""
+            ):
+                raise ValueError(
+                    "simple_linear 没有命名配置档，"
+                    "provenance.bidding_model.config_name 必须为空串"
+                )
+            valuation_parameters: dict[str, ModelParameter] = {
+                parameter.name: parameter
+                for parameter in self.provenance.valuation_model.parameters
+            }
+            cross_checks: tuple[tuple[str, str], ...] = (
+                ("weights_digest", self.provenance.weights_digest),
+                ("calibration_version", self.provenance.calibration_version),
+            )
+            for parameter_name, expected_value in cross_checks:
+                parameter: ModelParameter | None = valuation_parameters.get(
+                    parameter_name
+                )
+                if (
+                    self.valuation_model_id == "single_cell_average"
+                    and parameter is None
+                ):
+                    raise ValueError(
+                        "single_cell_average 的 provenance.valuation_model "
+                        f"缺少参数 {parameter_name}"
+                    )
+                if parameter is not None and (
+                    parameter.kind is not ParameterKind.STRING
+                    or parameter.string_value != expected_value
+                ):
+                    raise ValueError(
+                        f"provenance.{parameter_name} 与 valuation_model 快照的"
+                        f"同名参数不一致"
+                    )
 
 @dataclass(frozen=True, slots=True)
 class RunRequest:

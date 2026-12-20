@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Mapping
@@ -83,6 +84,29 @@ class WeightTable:
 
     def __len__(self) -> int:
         return len(self._weights)
+
+    def digest_sha256(self) -> str:
+        """返回当前有效权重映射的规范 SHA-256（64 位小写十六进制）。
+
+        算法（P6/P7 顶层 ``RunProvenance.weights_digest`` 按此复算同一值）：
+        取 ``sorted(self._weights.items())``（按 ``item_id`` 升序的
+        ``[item_id, weight]`` 对数组），用
+        ``json.dumps(..., separators=(",", ":"), ensure_ascii=False)`` 编码为紧凑
+        JSON 字符串，再对其 UTF-8 字节取 SHA-256 并输出小写 hexdigest。例如
+        ``{10: 1.25, 3: 0.5, 1: 2.0}`` 的规范编码为
+        ``[[1,2.0],[3,0.5],[10,1.25]]``。
+
+        只编码权重表中显式存储的项（构造时已规范为有限正 ``float``）；未列出的
+        ``item_id`` 按默认权重 1 使用、不进入摘要，``len(table)`` 同样是显式项数。
+        摘要与插入顺序无关：内容相同则摘要相同，权重值或集合变化则摘要变化；
+        不依赖文件路径/时间戳，不修改权重表状态。
+        """
+        canonical: str = json.dumps(
+            sorted(self._weights.items()),
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 type _RawWeightMap = dict[str, float]

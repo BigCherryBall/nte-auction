@@ -2,13 +2,14 @@
 
 > 状态：**P2 已完成并验收（2026-12-19）**。仅依赖注入端口，不依赖真实窗口、
 > OCR 或 SQLite；用假眼睛/手/模型/时钟/存储已跑通全流程和故障分支。
-> 真实感知、输入与 UI 分别属于 P3/P4/P6；SQLite 对局历史库属于 P5。
+> 真实感知、输入与 UI 分别属于 P3/P4/P6；SQLite 对局历史库已在 P5 实现
+> （[storage/README.md](../storage/README.md)）。
 
 相关文档：
 
 - 领域对象：[`../domain/README.md`](../domain/README.md)
 - 模型契约：[`../models/README.md`](../models/README.md)
-- 对局存储方案：[`../storage/README.md`](../storage/README.md)
+- 对局历史库（P5 已实现）：[`../storage/README.md`](../storage/README.md)
 - 实施计划：[`../../../docs/系统实施计划评审稿.md`](../../../docs/系统实施计划评审稿.md)
 
 ## 1. 文件职责
@@ -229,15 +230,19 @@ ROUND_SYNC → INSTRUMENT_DECIDE → [INSTRUMENT_APPLY] → COLLECT_FINAL → VA
    它们靠页面状态、当前回合确认和有限重试保护；真正不可撤销的三类动作见 §5.1。
    若点击“开始游戏”后在落盘活跃标记前立即崩溃且页面仍显示主页，当前 P2 只能依赖
    页面与预检判断，这是后续 P4/P5 可加固的边界。
-6. 跨进程重启后的“保存失败未落库局”恢复尚未实现：P2 只保证同一进程内失败后不下
-   一局并保留 `unsaved_game`；持久化的历史库与恢复策略属于 P5。
+6. 跨进程重启后的“保存失败未落库局”恢复**不做**：P2 只保证同一进程内失败后不下
+   一局并保留 `unsaved_game`；P5 历史库已实现整局事务、回滚与幂等重试，但按用户
+   决定不增加待保存 outbox/启动恢复（进程在保存前崩溃只损失当前一局历史数据）。
 7. 出价资产上限只使用本回合最终快照里的已确认 `assets`；P4 若发现输入框可输入上限
    更小，应再提供该显式上限，不能交给游戏自动截断。
 8. `RunConfig` 是运行开始时的不可变快照；运行中 UI 修改表单不应改变它。
-9. P2 的 `RunConfig` 已固化模型 ID、估价配置名、公共预算、策略与时间参数，但尚未
-   绑定 `simple_linear` 等模型的私有设置对象/完整模型实例；模型实例由端口注入，
-   私有参数的只读表单与显式构建属于 P6 的模型目录/应用装配。P5 保存配置时需连同
-   这些结构化参数一起固化，以免历史记录无法重放。
+9. P2 的 `RunConfig` 固化模型 ID、估价配置名、公共预算、策略与时间参数；模型
+   实例仍由端口注入，私有参数表单/模型目录属于 P6。P5 已为 `RunConfig` 增加
+   可选 `provenance: RunProvenance | None`（实际模型参数快照 `ModelSnapshot` +
+   应用/图鉴/权重/校准/布局版本）；出价模型契约新增 `config_snapshot()`，
+   `simple_linear` 已实现 11 个实际设置项的快照。P6/P7 装配时须把真实模型快照与
+   版本填入 provenance；未填时历史库明确标“未采集”，不伪造默认值。P2 引擎原样
+   携带 `RunConfig`，无需改流程。
 10. `RunRequest.run_id` 应每次启动时唯一；`game_id = "{run_id}-g{序号:02d}"`，
     `attempt_id` 也包含 `run_id`。若 UI 复用旧 `run_id`，账本和记录会产生同 ID 冲突，
     因此应用层应每次生成新的 run_id。

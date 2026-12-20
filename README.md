@@ -1,10 +1,10 @@
 # nte-auction（异环《即刻落槌》竞拍辅助）
 
-《异环》「即刻落槌」竞拍玩法的辅助工具。当前处于 **P1–P3 已验收、P4 已完成待验收**
+《异环》「即刻落槌」竞拍玩法的辅助工具。当前处于 **P1–P4 已验收、P5 已完成待验收**
 阶段：P1 模型/公共契约、P2 领域对象/中枢状态机/动作账本、P3 感知层“眼睛”与真实
-适配器均已验收；P4 的真实手（窗口/焦点守卫、输入原语、固定页面动作、网格滚动条
-定点采页）已完成并经人工监督实机单步验证。下一步为 **P5 对局存储**（P4 尚未验收，
-不开始 P5）。
+适配器、P4 真实手均已验收；P5 的 SQLite 对局历史库（版本化 schema、整局一次事务、
+10000 局保留、只读筛选/详情/真值统计与运行溯源）已完成并提交验收。下一步为
+**P6 桌面 UI**（P5 尚未验收，不开始 P6）。
 
 ## 当前完成部分
 
@@ -14,11 +14,12 @@
   - [src/nte_auction/models/bidding/README.md](src/nte_auction/models/bidding/README.md)：出价模型公共规范（共同要求、共享契约、`BiddingModel` 基类、预算/价值视图工具）
   - [src/nte_auction/models/bidding/simple_linear/README.md](src/nte_auction/models/bidding/simple_linear/README.md)：第一版 `simple_linear` 出价模型的算法、默认参数、示例与限制
   - [src/nte_auction/domain/README.md](src/nte_auction/domain/README.md)：只读领域对象、策略结果、动作回执与对局记录
+  - [docs/P5实现报告.md](docs/P5实现报告.md)：P5 速览（契约、接口、P6/P7 用法、边界与模型快照契约）
   - [src/nte_auction/automation/README.md](src/nte_auction/automation/README.md)：神经中枢分块、两级状态机、安全门、时间预算、动作账本与停止语义
   - [src/nte_auction/adapter/README.md](src/nte_auction/adapter/README.md)：同回合观测 → 估价/出价模型输入的纯装配器
   - [src/nte_auction/agent/README.md](src/nte_auction/agent/README.md)：P4 手：窗口/焦点/DPI 守卫、输入原语、固定页面动作、标定与实机边界
   - [src/nte_auction/common/README.md](src/nte_auction/common/README.md)：公共基础设施（资源/日志/调试）
-  - [src/nte_auction/storage/README.md](src/nte_auction/storage/README.md)：对局数据持久化（SQLite，规划中）
+  - [src/nte_auction/storage/README.md](src/nte_auction/storage/README.md)：SQLite 对局历史库：schema、编码、事务/保留、查询、溯源、边界
   - [src/nte_auction/perception/README.md](src/nte_auction/perception/README.md)：P3 感知层实现/只读观察/网格对账 + P4 读出补强与边界
 - **规则与代码规范**
   - [docs/游戏规则.md](docs/游戏规则.md)
@@ -52,14 +53,22 @@
   - P4 补强：无仪器组主页不再误判为弹层、资产同行关联、`read_instrument_panel_hud`（可用仪器/已使用，失败 fail-closed）、`read_bid_amount_hud`（严格精确金额回读）、`RoundOverlay.INSTRUMENT_LIST`；`setup_observation_from_read` 支持“确认未装备仪器组”（group=None, available=()）并新增 `bid_amount_observation_from_read`；
   - 只读旧三页与新三页经真实 `single_cell_average` / `simple_linear` 成功重放（R1 天黑了，出价 716,374）；
   - 详细口径、实机边界与已知限制见 [src/nte_auction/perception/README.md](src/nte_auction/perception/README.md)；
+  - 第三方识别资源保留在 `src/nte_auction/perception/vendor/`（来源/许可元数据随原文件保留，说明见 [perception/README.md](src/nte_auction/perception/README.md)）
 - **手** `src/nte_auction/agent/`（P4）
   - `GameHand` 实现 `automation.ports.HandPort` 全部 14 个固定动作：进入拍卖主页、选场地、选/补仪器组、开始匹配、使用指定仪器、举报开关、退出确认、出价清空/输入/提交、离开结算；另提供 `scroll_grid`（顶/中/底三页）；
   - 每次原语前 `WindowGuard` 复核前台、窗口/进程身份、客户区 1920×1080 与 DPI 感知；失焦/尺寸/版本/身份不符一律 `NOT_SENT`；多步动作中途失败整体 `UNCERTAIN`，没有任何自动重试；长滚轮按 ≤5 格一批、每批重守卫；`submit_bid`/`confirm_exit` 同回合一次性锁只点一次；
   - 网格采样按用户要求**不用滚轮**，直接点滚动条：顶/中/底滑块实测 0 / 8 / 15 行（参考达芙计算器的 0/8/15 行覆盖）；局内第 6 行仪器先点列表底部箭头；
   - 2026-12-20 人工监督实机验证：场地/仪器组切换、补全、使用仪器（含第 6 行“二格均价仪器”/“特殊品鉴仪器”）、出价 123456→提交、退出、结算离开、无仪器组读取；完整闭环与真实 `EyePort` 接线仍属 P7；
   - 详细标定表、回执/动作语义、实机证据与验收边界见 [src/nte_auction/agent/README.md](src/nte_auction/agent/README.md)；
-- **预留模块**：`ui/`、`storage/`（SQLite 历史库）
-  - 第三方识别资源保留在 `src/nte_auction/perception/vendor/`（来源/许可元数据随原文件保留，说明见 [src/nte_auction/perception/README.md](src/nte_auction/perception/README.md)）
+- **对局历史库** `src/nte_auction/storage/`（P5）
+  - `SqliteGameStore` 实现 `GameStorePort.save_game(GameRecord) -> SaveResult`；`PRAGMA user_version` 管理 schema v1 与事务迁移，打开时拒绝更高版本或非空无版本库；默认 `data/auction.sqlite3`；
+  - 整局记录、完整 `RunConfig`（含 6 回合策略/条件/预算/时序）、每回合累计快照、8 类情报、玩家 6 槽历史、条件/举报/退出/出价决策、三类动作与回执、最终真值网格、结算与可选 `RunProvenance` 全部规范化落库；不保存模型文字理由/运行事件/截图；
+  - 每局一个 `BEGIN IMMEDIATE` 事务（含淘汰与全部子表），异常整批回滚；`save_game` 不抛 IO 异常、不内部重试；同 `game_id` 同内容（含未排序真值与同时刻时区表示）幂等成功，异内容拒绝覆盖；全部子表外键级联；
+  - 默认按 `finished_at` 保留最新 **10000 局**（`retention_limit` 只能 1..10000）；并列按插入序；`EXITED` 也计入上限但不存真值；`NO_SALE` 有真值；
+  - 只读查询：`GameFilter`（起止时间、场地/角色/箱/buff、估价/出价模型与估价配置、胜负/退出、成交价/实际价值/收益闭区间）、`list_games` 分页、`count_games`、`get_game` 完整等值详情、`item_occurrences`（仅真值网格、重复计次、排除 `item_id=0`）；读事务快照保证 total/当页/详情一致；
+  - 运行溯源：`RunConfig.provenance`（可选 `RunProvenance`）保存应用/图鉴/权重/校准/布局版本与两个 `ModelSnapshot`；出价模型契约新增只读 `config_snapshot()`，`simple_linear` 从实际设置输出全部 11 个参数；未装配/未提供时明确为“未采集”，不伪造默认值；
+  - 边界：无 UI/真实装配/P7 路径与版本采集；最后一回合对手出价、DARK 对手金额、他人逐回合道具当前上游不可得，不补造；跨进程未落库崩溃按用户决定不设 outbox，只损失当前一局。详细 schema、API 与边界见 [src/nte_auction/storage/README.md](src/nte_auction/storage/README.md) 与 [docs/P5实现报告.md](docs/P5实现报告.md)；
+- **预留模块**：`ui/`（P6 桌面 UI）
 
 ## 目录结构
 
@@ -67,9 +76,11 @@
 src/nte_auction/
 ├─ common/                 公共基础设施（资源、日志、调试）
 ├─ domain/                 只读领域类型：配置、观测、回执、策略结果、对局记录、枚举
+│  └─ provenance.py         运行溯源 RunProvenance（模型快照/版本，P5）
 ├─ models/
 │  ├─ base.py              模型泛型抽象基类
 │  ├─ contracts.py         模型共享契约（FieldBuff、回合范围、回合系数）
+│  ├─ snapshot.py          模型只读参数快照 ModelParameter/ModelSnapshot
 │  ├─ geometry.py          25×10 网格几何常量/类型
 │  ├─ catalog.py           共用图鉴对象池接口与 JSON 加载器
 │  ├─ valuation/           估价模型契约、配置、接口、占位实现与单格均价模型实现
@@ -80,7 +91,7 @@ src/nte_auction/
 ├─ ui/                     UI（占位）
 ├─ adapter/                同回合观测 → 模型输入纯装配器 + P3/P4 感知安全适配
 ├─ automation/             神经中枢：状态机、纯策略、安全账本、时间预算、端口
-├─ storage/                对局数据持久化设计（SQLite，规划中）
+├─ storage/                SQLite 对局历史库（schema/迁移、写入、只读查询、溯源）
 └─ resources/
    ├─ database/            原始图鉴/技能/仪器文本资料
    └─ models/              共用图鉴 JSON 与估价模型配置
@@ -89,15 +100,17 @@ src/nte_auction/
 ## 测试
 
 ```bash
-PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_average tests.test_bidding tests.test_bidding_simple_linear tests.test_automation_engine tests.test_automation_policies tests.test_action_ledger tests.test_adapter_inputs tests.test_automation_integration tests.test_perception_frames tests.test_perception_hud tests.test_perception_grid tests.test_perception_adapter tests.test_perception_live_guard tests.test_perception_replay tests.test_perception_cli tests.test_agent_guard tests.test_agent_hand tests.test_perception_p4 -q
+PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_average tests.test_bidding tests.test_model_snapshot tests.test_valuation_snapshot tests.test_bidding_simple_linear tests.test_automation_engine tests.test_automation_policies tests.test_action_ledger tests.test_adapter_inputs tests.test_automation_integration tests.test_perception_frames tests.test_perception_hud tests.test_perception_grid tests.test_perception_adapter tests.test_perception_live_guard tests.test_perception_replay tests.test_perception_cli tests.test_agent_guard tests.test_agent_hand tests.test_perception_p4 tests.test_storage_store tests.test_storage_query tests.test_storage_provenance tests.test_storage_stress tests.test_storage_integration -q
 ```
 
-默认 P1–P4 套件共 **485 项测试通过**（P1 69 + P2 94 + P3 205 + P4 117：
-agent 守卫/手 58 + P4 感知/适配 59；约 150 秒）。本次运行游戏窗口恰在前台，
-实机定位用例实际执行，故 `skipped=1`（需显式开启的全量 35 张 OCR 页面分类）；
-若游戏未运行则跳过 2 项（再加实机定位用例）。设置
+默认 P1–P5 套件共 **614 项测试通过**（P1–P4 原有 485 + P5 新增 129：
+模型快照契约 58 + 对局存储 71；167.9 秒）。P4 计数：agent 守卫/手 58 +
+P4 感知/适配 59；P5 存储 71 = 核心 34 + 查询 23 + 溯源 11 + 压力/并发 2 +
+P2 引擎真实集成 1。本次运行 `skipped=1`（需显式开启的全量 35 张 OCR 页面分类）；
+若游戏未运行则再多跳过实机定位用例。设置
 `NTE_PERCEPTION_FULL_REPLAY=1` 可再跑全部 28 张当前版本 + 7 张旧截图分类回放
-（约 110 秒）。测试不依赖游戏必须运行或 SQLite。
+（约 110 秒）。测试不依赖游戏必须运行；SQLite 全部使用临时库/内存库，不触碰
+运行目录历史数据。
 
 ## 规则与规范
 
@@ -107,7 +120,10 @@ agent 守卫/手 58 + P4 感知/适配 59；约 150 秒）。本次运行游戏�
 
 ## 下一步
 
-1. **等待验收 P4**；验收后 P5：SQLite 对局历史库（局末一次保存、最近 10000 局、查询入口）；
-2. P6：桌面 UI；P7：端口连线、真实 `EyePort`/`HandPort` 接线、实机单步/短跑验收、
-   PyInstaller 打包；P4 遗留的 P7 边界见 [agent/README.md](src/nte_auction/agent/README.md) §8；
+1. **等待验收 P5**；验收后 P6：桌面 UI（三标签、对局数据页筛选/列表/详情、模型目录与
+   `RunProvenance` 装配、运行状态/停止）；
+2. P7：端口连线、真实 `EyePort`/`HandPort` 接线、应用装配与 exe 运行目录固定
+   `data/` 路径、实机单步/短跑验收、PyInstaller 打包；P4 遗留的 P7 边界见
+   [agent/README.md](src/nte_auction/agent/README.md) §8，P5 的 P6/P7 待接见
+   [storage/README.md](src/nte_auction/storage/README.md) §8；
 3. 真实数据积累后回填先验/权重与出价模型校准。

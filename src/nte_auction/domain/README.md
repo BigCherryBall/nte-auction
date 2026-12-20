@@ -1,6 +1,6 @@
 # 领域对象（domain）
 
-> 状态：P2 已完成（2026-12-19）。只包含冻结值对象、枚举和轻量校验；不依赖
+> 状态：P2 已完成（2026-12-19）；P5 增补 `RunProvenance`（2026-12-20）。只包含冻结值对象、枚举和轻量校验；不依赖
 > `automation`/`adapter`/`perception`/`agent`/`ui`，也不做 IO 或流程决策。
 
 相关文档：[神经中枢](../automation/README.md)、
@@ -16,6 +16,7 @@
 | `observations.py` | `PageObservation`、`SetupObservation`、`RoundObservation`、`ReportObservation`、`BidAmountObservation`、`SettlementObservation`、`PreflightReport`、`SaveResult` |
 | `actions.py` | `InputReceipt`、`ActionRecord`、`ActionLedgerEntry`、`ActiveGameMarker` |
 | `decisions.py` | 条件/道具/退出/最终出价计划，`ValuationRecord`、`BiddingRecord`、`ReportCheckRecord` |
+| `provenance.py` | `RunProvenance`：可选运行溯源（实际模型参数快照 `ModelSnapshot`、版本/摘要），P5 落库 |
 | `records.py` | `RunSnapshot`、`RunEvent`、`RunOutcome`、`RoundRecord`、`GameRecord`、`RunRecord` |
 
 `domain` 允许引用模型公开只读契约：`GridItem`、`InfoObservation`、`FieldBuff`、
@@ -39,6 +40,25 @@
 - `RunConfig` 是不可变快照，内含预算规则、每回合道具策略（长度 6，R6 必须 `NONE`）、
   退出策略、6 回合阈值、举报开关、最小资产、可选的 `max_games`（0=不限）与
   `TimingConfig`。`RunRequest` 额外带 `run_id` 与一次性的 `confirm_pending_clear`。
+- P5 给 `RunConfig` 增加末尾可选字段 `provenance: RunProvenance | None = None`。
+  非 `None` 时必须是 `RunProvenance`，且 `valuation_model.model_id` /
+  `valuation_model.config_name` / `bidding_model.model_id` 分别等于
+  `valuation_model_id` / `valuation_config` / `bidding_model_id`；
+  `bidding_model_id="simple_linear"` 时 `bidding_model.config_name` 必须为空串；
+  `valuation_model` 若含 STRING 参数 `weights_digest`/`calibration_version`，必须与
+  顶层同名字段一致（当前 `single_cell_average` 两参数都必须存在）；`None` 表示
+  **明确未采集**（旧 P2 配置兼容），不得用默认模型参数或猜测版本伪造。
+- `RunProvenance`（`provenance.py`）字段全部必需且非空：`app_version`、
+  `catalog_schema_version`（>=1）、`catalog_digest`、`weights_digest`、
+  `calibration_version`、`layout_version`、`valuation_model: ModelSnapshot`、
+  `bidding_model: ModelSnapshot`。`ModelSnapshot`/`ModelParameter` 来自
+  `models.snapshot`：模型 ID、配置名、有序类型化参数（INT/FLOAT/BOOL/STRING/
+  INT_TUPLE/FLOAT_TUPLE）；P5 保存/还原，P6/P7 装配时从实际模型与资源填充。
+  两个模型均有只读 `config_snapshot()`：出价模型取 `BiddingModel` 实际设置
+  （simple_linear 11 项），估价模型取 `EstimationModel` 实际配置/参数/权重摘要
+  （单格均价默认 19 项，`WeightTable.digest_sha256()`）。详见
+  [storage/README.md](../storage/README.md) §4 与
+  [models/README.md](../models/README.md)。
 - `RunConfig` 会校验策略使用的仪器属于所选仪器组；`InstrumentPolicy` 条件最多 3 条；
   `ConditionRule` 按类型拒绝无关字段；`TimingConfig.bid_reserve_seconds` 必须小于
   每回合预算。
@@ -93,7 +113,8 @@ system_estimate, assets, used_instrument_this_round: InstrumentId | None
   安全门结果与 `RoundOutcome (BID_CONFIRMED/EXITED)`。
 - `GameRecord`：`run_id/game_id/game_index/config/started_at/finished_at/end_kind/
   result/rounds/settlement`；正常结算每回合为 `BID_CONFIRMED`，退出局最后回合为
-  `EXITED` 且无 `settlement/result`，没有真值网格。
+  `EXITED` 且无 `settlement/result`，没有真值网格。`config` 携带可选的
+  `RunProvenance`，因此 P5 历史库的完整往返包含运行溯源。
 - `RunRecord`：一次运行的汇总，包含已保存 `games` 与可选 `unsaved_game`；
   `RunSnapshot` 给 UI；`RunEvent` 有递增序号与状态；`RunOutcome` 是 `run()` 返回值。
 

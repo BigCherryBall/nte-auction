@@ -19,6 +19,7 @@ from nte_auction.models.bidding.simple_linear import SimpleLinearBiddingModel
 
 model = SimpleLinearBiddingModel()  # 默认使用 SimpleLinearSettings()
 output = model.forward(bidding_input)
+snapshot = model.config_snapshot()  # 装配时实际生效参数的只读快照
 ```
 
 ## 1. 定位与目的
@@ -61,6 +62,59 @@ output = model.forward(bidding_input)
 `opponent_scenario_probabilities` 每项 `∈ (0,1]` 且和为 1；`opening_h_ratios` 非负且
 非递减；`first_raise_ratio` / `high_extra_raise_ratio` / `trend_weight` 非负。
 构造后只读，无运行时切换/预制配置档。
+
+### 2.1 参数快照 `config_snapshot()`
+
+`SimpleLinearBiddingModel.config_snapshot()` 返回只读的
+[`ModelSnapshot`](../../snapshot.py)（公共契约见 [`../README.md`](../README.md) §4.1）：
+`model_id="simple_linear"`、`config_name=""`（本模型无命名配置档）。参数**全部取自
+`self._settings`**（构造时注入的实际有效设置，不是新建默认值），名称与
+`SimpleLinearSettings` 字段完全一致，固定按以下顺序输出全部 11 个字段：
+
+| # | 参数名 | `ParameterKind` | 值字段 | 对应设置 |
+|---|---|---|---|---|
+| 1 | `exit_small_grid_max` | `INT` | `int_value` | `settings.exit_small_grid_max` |
+| 2 | `exit_low_mean_max` | `INT` | `int_value` | `settings.exit_low_mean_max` |
+| 3 | `exit_street_premium` | `INT` | `int_value` | `settings.exit_street_premium` |
+| 4 | `exit_unknown_ratio` | `FLOAT` | `float_value` | `settings.exit_unknown_ratio` |
+| 5 | `first_raise_ratio` | `FLOAT` | `float_value` | `settings.first_raise_ratio` |
+| 6 | `high_extra_raise_ratio` | `FLOAT` | `float_value` | `settings.high_extra_raise_ratio` |
+| 7 | `trend_weight` | `FLOAT` | `float_value` | `settings.trend_weight` |
+| 8 | `dark_bid_percentages` | `INT_TUPLE` | `int_values` | `settings.dark_bid_percentages` |
+| 9 | `opening_h_ratios` | `FLOAT_TUPLE` | `float_values` | `settings.opening_h_ratios` |
+| 10 | `opening_h_probabilities` | `FLOAT_TUPLE` | `float_values` | `settings.opening_h_probabilities` |
+| 11 | `opponent_scenario_probabilities` | `FLOAT_TUPLE` | `float_values` | `settings.opponent_scenario_probabilities` |
+
+```python
+from nte_auction.models.bidding import ParameterKind
+from nte_auction.models.bidding.simple_linear import (
+    SimpleLinearBiddingModel,
+    SimpleLinearSettings,
+)
+
+model = SimpleLinearBiddingModel(
+    settings=SimpleLinearSettings(
+        trend_weight=0.5,
+        dark_bid_percentages=(50, 60, 70, 80, 90, 100),
+    )
+)
+snapshot = model.config_snapshot()
+assert snapshot.model_id == "simple_linear"
+assert snapshot.config_name == ""
+assert len(snapshot.parameters) == 11
+by_name = {parameter.name: parameter for parameter in snapshot.parameters}
+assert by_name["trend_weight"].kind is ParameterKind.FLOAT
+assert by_name["trend_weight"].float_value == 0.5
+assert by_name["dark_bid_percentages"].kind is ParameterKind.INT_TUPLE
+assert by_name["dark_bid_percentages"].int_values == (50, 60, 70, 80, 90, 100)
+```
+
+- 快照取自**实际生效**的 `_settings`：覆盖全部 11 个字段，不遗漏、不改名、不截断
+  或重排 tuple，也不包含预算规则（`budget_rule` 通过 `BiddingModelInput` 输入）。
+- 每次调用返回新对象但值相等；快照不可变，确定性、无副作用、不读屏、不做 IO；
+  在 `forward` 前后调用不改变出价结果与既有行为。
+- 注入不同的 `SimpleLinearSettings` 后，新模型的快照反映所注入的值（包括 0、空
+  tuple 等边界值）；已构造模型的设置冻结，不受外部修改影响。
 
 ## 3. 算法管线
 
@@ -213,7 +267,8 @@ R1 无历史为 `False`。`street_price = previous_other_max_bid`：
 | 文件 | 职责 |
 |---|---|
 | `contracts.py`（公共层 `../contracts.py`） | 共享 `AssistantRole` / `BiddingIntent` / `Player` / `BiddingModelInput` / `BiddingModelOutput` |
-| `base.py`（公共层 `../base.py`） | 共享抽象基类 `BiddingModel` |
+| `base.py`（公共层 `../base.py`） | 共享抽象基类 `BiddingModel`（`forward` + `config_snapshot`） |
+| `snapshot.py`（公共层 `../snapshot.py`） | 只读参数快照 `ParameterKind` / `ModelParameter` / `ModelSnapshot` |
 | `budget.py` / `value_view.py`（公共层） | 共享 `BudgetRule` / `BudgetView` / `compute_budget` 与 `ValueView` |
 | `settings.py` | 本模型只读 `SimpleLinearSettings` 与默认参数校验 |
 | `context.py` | 本模型 `BiddingContext`、`build_context`：历史解析、Pm、street_price、本人上回合出价 |
@@ -221,16 +276,18 @@ R1 无历史为 `False`。`street_price = previous_other_max_bid`：
 | `candidates.py` | 本模型 `CandidateSource` / `BidCandidate` / `CandidateSet`、黏人条件与候选生成 |
 | `selection.py` | 胜率/期望利润/风险评估、平手规则、`SelectionResult` 与 intent 归类 |
 | `exit_policy.py` | 退出条件 A/B 与 `ExitAssessment` |
-| `model.py` | `SimpleLinearBiddingModel.forward` 管线、暗牌分支、退出、异常兜底、日志/trace；`compute_dark_bid` / `fallback_bid` |
+| `model.py` | `SimpleLinearBiddingModel.forward` 管线、暗牌分支、退出、异常兜底、日志/trace；`config_snapshot` 11 字段映射；`compute_dark_bid` / `fallback_bid` |
 | `__init__.py` | 本模型公开导出 |
 
 测试：`tests/test_bidding_simple_linear.py`，覆盖对手场景、Q13 两个拿下示例与严格
 比较 `+1`、R6/系数 1.0、天黑了六回合比例与 R6 沿用 R5、黏人/观望/自然低价装糖、
-退出条件 A/B 边界、异常兜底/确定性/trace/日志。共享契约与公共工具测试见
-`tests/test_bidding.py`。
+退出条件 A/B 边界、异常兜底/确定性/trace/日志，以及参数快照（默认 11 字段精确值/
+顺序/类型、自定义设置反射、重复调用相等且返回新对象/不可变、不影响 `forward`）。
+共享契约、`BiddingModel` 抽象约束与公共工具测试见 `tests/test_bidding.py`；快照
+契约测试见 `tests/test_model_snapshot.py`。
 
 ```bash
-PYTHONPATH=src python3 -m unittest tests.test_bidding tests.test_bidding_simple_linear -q
+PYTHONPATH=src python3 -m unittest tests.test_model_snapshot tests.test_bidding tests.test_bidding_simple_linear -q
 ```
 
 ## 5. 默认参数下的示例与已知限制

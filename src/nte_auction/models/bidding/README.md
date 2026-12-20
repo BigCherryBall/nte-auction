@@ -16,19 +16,21 @@
 ```text
 src/nte_auction/models/bidding/
 ├─ README.md            # 本文：所有出价模型公共要求/契约/共享工具
-├─ __init__.py          # 共享层导出（契约、BiddingModel 基类、BudgetRule/ValueView）
+├─ __init__.py          # 共享层导出（契约、BiddingModel、快照类型、BudgetRule/ValueView）
 ├─ contracts.py         # 共享契约：AssistantRole/BiddingIntent/Player/Input/Output
-├─ base.py              # 共享抽象基类 BiddingModel（只要求 forward）
+├─ base.py              # 共享抽象基类 BiddingModel（要求 forward + config_snapshot）
 ├─ budget.py            # 通用预算：BudgetRule / BudgetView / compute_budget
 ├─ value_view.py        # 通用价值视图：ValueView / 下行风险近似
 └─ simple_linear/       # 当前模型：simple_linear
    ├─ README.md         # 该模型专属设计、默认参数、公式与示例
    ├─ __init__.py
-   ├─ model.py          # SimpleLinearBiddingModel（实现 forward）
+   ├─ model.py          # SimpleLinearBiddingModel（实现 forward + config_snapshot）
    ├─ settings.py       # SimpleLinearSettings（模型只读参数）
    └─ context / opponent / candidates / selection / exit_policy
 ```
 
+- 只读参数快照契约（`ParameterKind` / `ModelParameter` / `ModelSnapshot`）位于公共层
+  [`../snapshot.py`](../snapshot.py)，由 `BiddingModel.config_snapshot()` 返回，见 §4.1。
 - **本层只放所有出价模型通用的内容**：要求、契约、抽象基类、通用预算与价值视图。
 - **单个模型放在 `bidding/<model_name>/`**：目录名用 `lower_snake_case`；必须有
   `README.md`、`__init__.py`、模型实现与模型专属设置/算法；测试放
@@ -37,7 +39,8 @@ src/nte_auction/models/bidding/
   [`SimpleLinearBiddingModel`](simple_linear/README.md)，可执行
   `from nte_auction.models.bidding.simple_linear import SimpleLinearBiddingModel`。
 - 共享层导出：`from nte_auction.models.bidding import (...)`（契约、`BiddingModel`、
-  `BudgetRule`/`BudgetView`/`compute_budget`、`ValueView`）。具体模型请从各自子包导入。
+  `ParameterKind`/`ModelParameter`/`ModelSnapshot`、`BudgetRule`/`BudgetView`/
+  `compute_budget`、`ValueView`）。具体模型请从各自子包导入。
 
 ### 当前模型
 
@@ -66,8 +69,9 @@ src/nte_auction/models/bidding/
   第一版不建模对手心理反应。
 - **无隐藏状态 / 无在线训练**：不保存“上回合计划”等跨回合策略状态；模型每回合只根据
   完整输入决定；同一完整输入输出确定。参数只在局外离线校准或在构造时注入。
-- 只实现 `forward`：出价模型**不提供 `config_apply` / `config_list`**（那是可配置估价
-  模型的接口）；参数用构造时的只读设置对象传入。
+- 实现 `forward` 与 `config_snapshot`：出价模型**不提供 `config_apply` /
+  `config_list`**（那是可配置估价模型的接口）；参数用构造时的只读设置对象传入，
+  并通过只读参数快照暴露装配时实际生效的值（见 §4.1）。
 - 只消费估价模型公开输出（`value_distribution` 与透传字段）与公开历史，不反向依赖
   估价模型内部实现。
 
@@ -193,20 +197,92 @@ class BiddingModelOutput:
 
 输出不可变；`intent` / `reason` 为通用扩展字段，所有模型保留。
 
-## 4. 共享模型接口
+## 4. 共享模型接口（`forward` 与 `config_snapshot`）
 
 ```python
 # nte_auction.models.bidding.base
 class BiddingModel(ForwardModel[BiddingModelInput, BiddingModelOutput], ABC):
-    """所有出价模型的抽象基类：子类只需实现 forward。"""
+    """所有出价模型的抽象基类：子类实现 forward 与 config_snapshot。"""
+
+    @abstractmethod
+    def forward(self, model_input: BiddingModelInput) -> BiddingModelOutput: ...
+
+    @abstractmethod
+    def config_snapshot(self) -> ModelSnapshot:
+        """返回模型装配时生效的只读参数快照。"""
 ```
 
-- 继承 `nte_auction.models.base.ForwardModel`（只要求 `forward`）；没有
-  `config_apply` / `config_list`。
+- 继承 `nte_auction.models.base.ForwardModel`（要求 `forward`），并要求实现
+  `config_snapshot`；没有 `config_apply` / `config_list`。只实现 `forward` 的子类
+  不能实例化（`TypeError`）。
 - 各模型在自身子包导出实现类，例如 `simple_linear.__init__` 导出
   `SimpleLinearBiddingModel`；模型可由 `isinstance(model, BiddingModel)` 检查。
 - 模型构造时可注入模型自己的只读设置与可替换组件（如对手先验预测器）；这些属于
   各模型子包的公开接口，不是公共层契约。
+
+### 4.1 只读参数快照 `config_snapshot()`
+
+**用途**：P5 历史库必须固化所选出价模型**实际生效的参数**，供历史复盘/重放；P6/P7
+装配时也通过同一接口取得只读参数快照写入运行记录。快照描述“这一局选中的模型与
+参数是什么”，不是新建的默认值，也不是界面草稿。
+
+**何时调用**：模型装配完成（选定模型与参数已注入）后、开始对局/落库之前调用；
+存储层、回放/复盘侧或测试可在任意时刻再次调用。多次调用不得改变 `forward` 行为。
+
+**只读要求**：
+
+- 返回冻结 dataclass + tuple 组成的不可变对象；调用方只能读取，不得修改。
+- 必须确定性、无副作用、不读屏、不做任何 IO；不得依赖环境/时间/随机数/文件。
+- 每次调用可返回新对象；调用方不得依赖对象同一性（`is`），只按值比较（`==`）。
+- 模型仍不提供 `config_apply` / `config_list`；参数只在构造时通过只读设置注入。
+
+**契约类型**：`nte_auction.models.snapshot`，同时从 `nte_auction.models` 与
+`nte_auction.models.bidding` 导出（`__all__` 同步）。
+
+```python
+class ParameterKind(Enum):
+    INT = "int"
+    FLOAT = "float"
+    BOOL = "bool"
+    STRING = "string"
+    INT_TUPLE = "int_tuple"
+    FLOAT_TUPLE = "float_tuple"
+
+@dataclass(frozen=True, slots=True)
+class ModelParameter:
+    name: str
+    kind: ParameterKind
+    int_value: int = 0
+    float_value: float = 0.0
+    bool_value: bool = False
+    string_value: str = ""
+    int_values: tuple[int, ...] = ()
+    float_values: tuple[float, ...] = ()
+
+@dataclass(frozen=True, slots=True)
+class ModelSnapshot:
+    model_id: str
+    config_name: str = ""
+    parameters: tuple[ModelParameter, ...] = ()
+```
+
+- 工厂：`ModelParameter.from_int / from_float / from_bool / from_string /
+  from_int_tuple / from_float_tuple`，均返回 `ModelParameter`；直接构造等价。
+- 构造校验（非法均抛 `ValueError`）：`name` 非空；`kind` 必须是 `ParameterKind`；
+  **只允许当前 `kind` 对应的值字段非默认**，其余五个值字段必须保持默认值（含类型），
+  避免“多余字段”导致存读不等值。`INT` / `INT_TUPLE` 元素为非 `bool` 的 `int`；
+  `FLOAT` / `FLOAT_TUPLE` 只接受有限 `float`（不接受 `int`/`bool`）；`BOOL` 仅
+  `bool`；`STRING` 仅 `str`（允许空串）；tuple 允许为空。
+- `ModelSnapshot.model_id`：稳定模型标识（非空 str，与模型登记名一致，如
+  `simple_linear`）。`config_name`：命名配置档（预制配置）名；**出价模型没有命名
+  预设，当前固定用空串 `""`**；未来模型若引入命名预设则写对应名称。
+  `parameters`：`ModelParameter` 的有序 tuple，参数名不得重名；保持模型给出的固定
+  业务顺序（不排序、不去重），空 tuple 合法。
+- 快照**不包含**预算规则（`budget_rule` 已属于 `BiddingModelInput`，随输入传入）、
+  运行期输入或可替换组件；只记录模型设置参数。
+
+`simple_linear` 默认模型示例与全部 11 个字段的映射见
+[`simple_linear/README.md`](simple_linear/README.md)。
 
 ## 5. 共享工具
 
@@ -235,15 +311,21 @@ class BiddingModel(ForwardModel[BiddingModelInput, BiddingModelOutput], ABC):
    **不要**在子目录重复公共要求/契约全文，链接到本文即可。
 3. 新增 `tests/test_bidding_<model_name>.py`；共享契约测试在 `tests/test_bidding.py`。
 4. 在本文“当前模型”表、根 `README.md`、`models/README.md` 与测试命令中登记新模型。
-5. 确认：只实现 `forward`；输入输出符合共享契约；同一输入确定性；异常兜底不抛异常；
+5. 实现 `config_snapshot()`：返回装配时实际生效参数的只读 `ModelSnapshot`（字段取自
+   实际设置、按模型固定顺序、无 IO/副作用），并在模型 README 列出全部参数映射。
+6. 确认：只提供 `forward` 与 `config_snapshot`，不提供 `config_apply` /
+   `config_list`；输入输出符合共享契约；同一输入确定性；异常兜底不抛异常；
    `bid_decision >= 1`；不使用被第一版禁止的信息（角色/仪器等）。
 
 ## 7. 测试
 
 ```bash
-PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_average tests.test_bidding tests.test_bidding_simple_linear -q
+PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_average tests.test_model_snapshot tests.test_bidding tests.test_bidding_simple_linear -q
 ```
 
-- `tests/test_bidding.py`：共享契约校验、`BudgetRule`/`compute_budget`/`ValueView`。
-- `tests/test_bidding_simple_linear.py`：`simple_linear` 模型算法、示例、边界与兜底。
+- `tests/test_model_snapshot.py`：快照契约（六种工厂、校验、不可变、顺序与导出）。
+- `tests/test_bidding.py`：共享契约校验、`BiddingModel` 抽象约束、`BudgetRule`/
+  `compute_budget`/`ValueView`。
+- `tests/test_bidding_simple_linear.py`：`simple_linear` 模型算法、示例、边界、兜底与
+  参数快照（默认 11 字段、自定义设置反射、重复调用确定性与不可变）。
 - `tests/bidding_test_helpers.py`：出价模型测试共用输入构造辅助（非产品代码）。

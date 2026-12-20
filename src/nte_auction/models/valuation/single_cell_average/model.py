@@ -10,6 +10,7 @@ from pathlib import Path
 from nte_auction.common.debug import DebugTrace, TraceLevel, current_trace
 from nte_auction.common.log import get_logger
 from nte_auction.models.catalog import CatalogView, JsonCatalog
+from nte_auction.models.snapshot import ModelParameter, ModelSnapshot
 from nte_auction.models.valuation.config import (
     DEFAULT_CONFIG_NAME,
     ConfigError,
@@ -26,7 +27,7 @@ from nte_auction.models.valuation.contracts import (
     ValueDistribution,
     clamp_price_estimate,
 )
-from nte_auction.models.valuation.model import EstimationModel
+from nte_auction.models.valuation.model import EstimationModel, _config_parameters
 
 from .distribution import build_value_distribution
 from .parameters import SingleCellAverageParameters
@@ -104,6 +105,79 @@ class SingleCellAverageModel(EstimationModel):
     def current_config(self) -> ValuationConfig | None:
         with self._lock:
             return self._active_config
+
+    def config_snapshot(self) -> ModelSnapshot:
+        """返回装配时实际生效的配置/参数/权重摘要的只读快照。
+
+        参数固定顺序：6 个配置字段（与占位模型相同）→ 特殊剥离与推断规则参数
+        （每条 ``inference_rules`` 按原顺序展开 4 项）→ MC/隐藏参数 → 权重表
+        SHA-256 摘要与显式权重项数。``config_name`` 只出现在顶层，不重复进参数；
+        ``display_name`` / ``description`` / ``source`` 不参与算法，不进入快照。
+        权重只保存摘要与数量，不保存裸权重表（复盘/重放需对应权重资源版本）。
+        无激活配置时与 ``forward`` 一致抛 ``ConfigError``。
+        """
+        with self._lock:
+            config: ValuationConfig | None = self._active_config
+            parameters: SingleCellAverageParameters = self._parameters
+            weights: WeightTable = self._weights
+        if config is None:
+            raise ConfigError("没有可用配置：默认配置文件缺失或损坏")
+
+        snapshot_parameters: list[ModelParameter] = list(_config_parameters(config))
+        snapshot_parameters.extend(
+            (
+                ModelParameter.from_int(
+                    "special_value_threshold", parameters.special_value_threshold
+                ),
+                ModelParameter.from_int(
+                    "special_per_cell_threshold",
+                    parameters.special_per_cell_threshold,
+                ),
+                ModelParameter.from_int_tuple(
+                    "explicit_special_item_ids",
+                    tuple(sorted(parameters.explicit_special_item_ids)),
+                ),
+                ModelParameter.from_int(
+                    "inference_rule_count", len(parameters.inference_rules)
+                ),
+            )
+        )
+        for index, rule in enumerate(parameters.inference_rules):
+            prefix: str = f"inference_rules.{index}"
+            snapshot_parameters.extend(
+                (
+                    ModelParameter.from_int(f"{prefix}.cells", rule.cells),
+                    ModelParameter.from_int(
+                        f"{prefix}.avg_threshold", rule.avg_threshold
+                    ),
+                    ModelParameter.from_int(
+                        f"{prefix}.inferred_item_id", rule.inferred_item_id
+                    ),
+                    ModelParameter.from_string(
+                        f"{prefix}.description", rule.description
+                    ),
+                )
+            )
+        snapshot_parameters.extend(
+            (
+                ModelParameter.from_int("mc_samples", parameters.mc_samples),
+                ModelParameter.from_float(
+                    "d_total_cells_std", parameters.d_total_cells_std
+                ),
+                ModelParameter.from_float(
+                    "hidden_relative_std", parameters.hidden_relative_std
+                ),
+                ModelParameter.from_string(
+                    "weights_digest", weights.digest_sha256()
+                ),
+                ModelParameter.from_int("weights_count", len(weights)),
+            )
+        )
+        return ModelSnapshot(
+            model_id=_MODEL_NAME,
+            config_name=config.name,
+            parameters=tuple(snapshot_parameters),
+        )
 
     def forward(self, model_input: EstimationModelInput) -> EstimationModelOutput:
         start_time: float = time.perf_counter()

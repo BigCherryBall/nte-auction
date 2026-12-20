@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import unittest
 from dataclasses import FrozenInstanceError, replace
 from decimal import Decimal
@@ -9,10 +10,12 @@ from decimal import Decimal
 from nte_auction.models.bidding import (
     AssistantRole,
     BiddingIntent,
+    BiddingModel,
     BiddingModelInput,
     BiddingModelOutput,
     BudgetRule,
     BudgetView,
+    ModelSnapshot,
     Player,
     ValueView,
     compute_budget,
@@ -202,6 +205,52 @@ class BiddingContractTest(unittest.TestCase):
             BiddingModelOutput(bid_decision=1, suggest_exit=False, intent="win")
         with self.assertRaises(FrozenInstanceError):
             output.bid_decision = 2
+
+
+class BiddingModelAbstractionTest(unittest.TestCase):
+    def test_config_snapshot_is_abstract(self) -> None:
+        class ForwardOnlyBiddingModel(BiddingModel):
+            def forward(self, model_input: BiddingModelInput) -> BiddingModelOutput:
+                return BiddingModelOutput(bid_decision=1, suggest_exit=False)
+
+        with self.assertRaises(TypeError):
+            ForwardOnlyBiddingModel()
+        self.assertTrue(inspect.isabstract(ForwardOnlyBiddingModel))
+        self.assertEqual(
+            BiddingModel.__abstractmethods__,
+            frozenset({"forward", "config_snapshot"}),
+        )
+        self.assertFalse(hasattr(BiddingModel, "config_apply"))
+        self.assertFalse(hasattr(BiddingModel, "config_list"))
+
+    def test_subclass_with_forward_and_config_snapshot_instantiates(self) -> None:
+        class SnapshotBiddingModel(BiddingModel):
+            def forward(self, model_input: BiddingModelInput) -> BiddingModelOutput:
+                return BiddingModelOutput(bid_decision=1, suggest_exit=False)
+
+            def config_snapshot(self) -> ModelSnapshot:
+                return ModelSnapshot(
+                    model_id="stub_model",
+                    config_name="",
+                    parameters=(),
+                )
+
+        self.assertFalse(inspect.isabstract(SnapshotBiddingModel))
+        model: SnapshotBiddingModel = SnapshotBiddingModel()
+        snapshot: ModelSnapshot = model.config_snapshot()
+        self.assertEqual(snapshot.model_id, "stub_model")
+        self.assertEqual(snapshot.parameters, ())
+        self.assertFalse(hasattr(model, "config_apply"))
+        self.assertFalse(hasattr(model, "config_list"))
+        model_input: BiddingModelInput = _normal_input(
+            1,
+            2.0,
+            my_bid_history=_hist(),
+            opponent_bid_histories=(_hist(), _hist(), _hist()),
+        )
+        output: BiddingModelOutput = model.forward(model_input)
+        self.assertEqual(output.bid_decision, 1)
+        self.assertIs(output.intent, BiddingIntent.WAIT)
 
 
 class BudgetAndValueViewTest(unittest.TestCase):

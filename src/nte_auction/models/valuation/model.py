@@ -1,6 +1,7 @@
 """估计模型抽象与框架占位实现。
 
-``EstimationModel`` 是估价模型的公开接口；``PlaceholderEstimationModel``
+``EstimationModel`` 是估价模型的公开接口（``forward`` / ``config_apply`` /
+``config_list`` / ``config_snapshot``）；``PlaceholderEstimationModel``
 用于打通框架/配置/日志/调试链路，**不是**最终估值算法。
 """
 
@@ -9,13 +10,14 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from abc import ABC
+from abc import ABC, abstractmethod
 from pathlib import Path
 
 from nte_auction.common.debug import DebugTrace, TraceLevel, current_trace
 from nte_auction.common.log import get_logger
 from nte_auction.models.base import BaseModel
 from nte_auction.models.catalog import CatalogItem, CatalogView, JsonCatalog, Quality
+from nte_auction.models.snapshot import ModelParameter, ModelSnapshot
 
 from .config import (
     DEFAULT_CONFIG_NAME,
@@ -42,7 +44,25 @@ _LOGGER_NAME: str = "models.valuation"
 class EstimationModel(
     BaseModel[EstimationModelInput, EstimationModelOutput], ABC
 ):
-    """估计模型抽象基类（统一接口：forward / config_apply / config_list）。"""
+    """估计模型抽象基类。
+
+    统一接口：``forward`` / ``config_apply`` / ``config_list`` / ``config_snapshot``。
+    """
+
+    @abstractmethod
+    def config_snapshot(self) -> ModelSnapshot:
+        """返回模型装配时生效的只读配置/参数快照。
+
+        用于 P5 ``RunProvenance.valuation_model`` 与 P6/P7 运行快照，在模型装配
+        完成后、开始对局/落库之前调用。实现要求：
+
+        - 快照取自当前激活配置与模型装配时实际生效的参数/权重（不是新建的默认值、
+          不是界面草稿）；
+        - 只读、不可变；确定性、无副作用、不读屏、不做 IO；
+        - 可在任意时刻重复调用，每次可返回新对象，调用方不得依赖对象同一性；
+        - 没有激活配置时抛 ``ConfigError``（不得返回空快照冒充已采集）。
+        """
+        raise NotImplementedError
 
 
 class PlaceholderEstimationModel(EstimationModel):
@@ -110,6 +130,23 @@ class PlaceholderEstimationModel(EstimationModel):
     def current_config(self) -> ValuationConfig | None:
         with self._lock:
             return self._active_config
+
+    def config_snapshot(self) -> ModelSnapshot:
+        """返回当前激活配置的只读快照（6 个配置参数，固定顺序）。
+
+        ``model_id="placeholder_estimation"``，``config_name`` 为当前激活配置的
+        ``name``；无激活配置时与 ``forward`` 一致抛 ``ConfigError``。快照不读屏、
+        不做 IO、无副作用。
+        """
+        with self._lock:
+            config: ValuationConfig | None = self._active_config
+        if config is None:
+            raise ConfigError("没有可用配置：默认配置文件缺失或损坏")
+        return ModelSnapshot(
+            model_id="placeholder_estimation",
+            config_name=config.name,
+            parameters=_config_parameters(config),
+        )
 
     def forward(self, model_input: EstimationModelInput) -> EstimationModelOutput:
         start_time: float = time.perf_counter()
@@ -227,3 +264,25 @@ def _pick_quantile(distribution: ValueDistribution, quantile: float) -> int:
     if quantile <= 0.75:
         return distribution.p75
     return distribution.p90
+
+
+def _config_parameters(config: ValuationConfig) -> tuple[ModelParameter, ...]:
+    """配置字段到快照参数的公共映射（占位与单格均价模型共用，固定顺序）。
+
+    只包含参与报告/算法的配置字段：``config_schema_version``、``point_estimator``、
+    ``report_quantile``、``bounds_min_estimate``、``bounds_max_estimate``、
+    ``calibration_version``；不包含 ``name``（已在顶层 ``config_name``）、
+    ``display_name``、``description``、``source``。
+    """
+    return (
+        ModelParameter.from_int("config_schema_version", config.schema_version),
+        ModelParameter.from_string(
+            "point_estimator", config.report.point_estimator.value
+        ),
+        ModelParameter.from_float("report_quantile", config.report.quantile),
+        ModelParameter.from_int("bounds_min_estimate", config.bounds.min_estimate),
+        ModelParameter.from_int("bounds_max_estimate", config.bounds.max_estimate),
+        ModelParameter.from_string(
+            "calibration_version", config.prior.calibration_version
+        ),
+    )

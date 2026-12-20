@@ -3,6 +3,7 @@
 具体出价模型位于各自的子包，例如 ``nte_auction.models.bidding.simple_linear``。
 """
 
+from ..snapshot import ModelParameter, ModelSnapshot, ParameterKind
 from .base import BiddingModel
 from .budget import BudgetRule, BudgetView, compute_budget, compute_special_adjust
 from .contracts import (
@@ -22,6 +23,9 @@ __all__: list[str] = [
     "BiddingModelOutput",
     "BudgetRule",
     "BudgetView",
+    "ModelParameter",
+    "ModelSnapshot",
+    "ParameterKind",
     "Player",
     "ValueView",
     "compute_budget",

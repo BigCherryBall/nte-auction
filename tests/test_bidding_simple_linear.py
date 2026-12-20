@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import unittest
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError, fields, replace
 from decimal import Decimal
 
 from nte_auction.common.debug import DebugTrace, TraceEvent, TraceLevel, trace_scope
@@ -16,6 +16,9 @@ from nte_auction.models.bidding import (
     BiddingModelOutput,
     BudgetRule,
     BudgetView,
+    ModelParameter,
+    ModelSnapshot,
+    ParameterKind,
     Player,
     ValueView,
     compute_budget,
@@ -631,6 +634,156 @@ class SimpleLinearSettingsTest(unittest.TestCase):
             SimpleLinearSettings(first_raise_ratio=-0.1)
         with self.assertRaises(FrozenInstanceError):
             SimpleLinearSettings().exit_low_mean_max = 1
+
+
+class ConfigSnapshotTest(unittest.TestCase):
+    _EXPECTED_ORDER: tuple[tuple[str, ParameterKind], ...] = (
+        ("exit_small_grid_max", ParameterKind.INT),
+        ("exit_low_mean_max", ParameterKind.INT),
+        ("exit_street_premium", ParameterKind.INT),
+        ("exit_unknown_ratio", ParameterKind.FLOAT),
+        ("first_raise_ratio", ParameterKind.FLOAT),
+        ("high_extra_raise_ratio", ParameterKind.FLOAT),
+        ("trend_weight", ParameterKind.FLOAT),
+        ("dark_bid_percentages", ParameterKind.INT_TUPLE),
+        ("opening_h_ratios", ParameterKind.FLOAT_TUPLE),
+        ("opening_h_probabilities", ParameterKind.FLOAT_TUPLE),
+        ("opponent_scenario_probabilities", ParameterKind.FLOAT_TUPLE),
+    )
+
+    def test_default_snapshot_exact(self) -> None:
+        model: SimpleLinearBiddingModel = SimpleLinearBiddingModel()
+        snapshot: ModelSnapshot = model.config_snapshot()
+        self.assertIsInstance(snapshot, ModelSnapshot)
+        self.assertEqual(snapshot.model_id, "simple_linear")
+        self.assertEqual(snapshot.model_id, MODEL_NAME)
+        self.assertEqual(snapshot.config_name, "")
+        self.assertEqual(
+            snapshot.parameters,
+            (
+                ModelParameter.from_int("exit_small_grid_max", 100),
+                ModelParameter.from_int("exit_low_mean_max", 800_000),
+                ModelParameter.from_int("exit_street_premium", 500_000),
+                ModelParameter.from_float("exit_unknown_ratio", 0.10),
+                ModelParameter.from_float("first_raise_ratio", 0.05),
+                ModelParameter.from_float("high_extra_raise_ratio", 0.12),
+                ModelParameter.from_float("trend_weight", 1.0),
+                ModelParameter.from_int_tuple(
+                    "dark_bid_percentages", (55, 65, 80, 95, 100, 100)
+                ),
+                ModelParameter.from_float_tuple(
+                    "opening_h_ratios", (0.20, 0.30, 0.45)
+                ),
+                ModelParameter.from_float_tuple(
+                    "opening_h_probabilities", (0.30, 0.45, 0.25)
+                ),
+                ModelParameter.from_float_tuple(
+                    "opponent_scenario_probabilities", (0.30, 0.45, 0.25)
+                ),
+            ),
+        )
+
+    def test_default_snapshot_covers_all_eleven_settings_fields(self) -> None:
+        snapshot: ModelSnapshot = SimpleLinearBiddingModel().config_snapshot()
+        parameters: tuple[ModelParameter, ...] = snapshot.parameters
+        self.assertEqual(len(parameters), 11)
+        self.assertEqual(
+            [(parameter.name, parameter.kind) for parameter in parameters],
+            list(self._EXPECTED_ORDER),
+        )
+        names: list[str] = [parameter.name for parameter in parameters]
+        settings_names: set[str] = {
+            field.name for field in fields(SimpleLinearSettings)
+        }
+        self.assertEqual(len(settings_names), 11)
+        self.assertEqual(set(names), settings_names)
+        self.assertNotIn("budget_rule", names)
+        self.assertFalse(any("budget" in name for name in names))
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_custom_settings_are_reflected_exactly(self) -> None:
+        custom: SimpleLinearSettings = SimpleLinearSettings(
+            exit_small_grid_max=0,
+            exit_low_mean_max=1,
+            exit_street_premium=0,
+            exit_unknown_ratio=1.0,
+            dark_bid_percentages=(1, 100, 1, 100, 1, 100),
+            opening_h_ratios=(0.0, 0.0, 0.0),
+            opening_h_probabilities=(0.98, 0.01, 0.01),
+            opponent_scenario_probabilities=(0.01, 0.01, 0.98),
+            first_raise_ratio=0.0,
+            high_extra_raise_ratio=0.0,
+            trend_weight=0.0,
+        )
+        model: SimpleLinearBiddingModel = SimpleLinearBiddingModel(
+            settings=custom,
+            opponent_forecaster=OpponentForecaster(custom),
+        )
+        snapshot: ModelSnapshot = model.config_snapshot()
+        self.assertEqual(
+            snapshot,
+            ModelSnapshot(
+                model_id="simple_linear",
+                config_name="",
+                parameters=(
+                    ModelParameter.from_int("exit_small_grid_max", 0),
+                    ModelParameter.from_int("exit_low_mean_max", 1),
+                    ModelParameter.from_int("exit_street_premium", 0),
+                    ModelParameter.from_float("exit_unknown_ratio", 1.0),
+                    ModelParameter.from_float("first_raise_ratio", 0.0),
+                    ModelParameter.from_float("high_extra_raise_ratio", 0.0),
+                    ModelParameter.from_float("trend_weight", 0.0),
+                    ModelParameter.from_int_tuple(
+                        "dark_bid_percentages", (1, 100, 1, 100, 1, 100)
+                    ),
+                    ModelParameter.from_float_tuple(
+                        "opening_h_ratios", (0.0, 0.0, 0.0)
+                    ),
+                    ModelParameter.from_float_tuple(
+                        "opening_h_probabilities", (0.98, 0.01, 0.01)
+                    ),
+                    ModelParameter.from_float_tuple(
+                        "opponent_scenario_probabilities", (0.01, 0.01, 0.98)
+                    ),
+                ),
+            ),
+        )
+        self.assertNotEqual(
+            snapshot, SimpleLinearBiddingModel().config_snapshot()
+        )
+
+    def test_repeated_calls_equal_fresh_objects_and_immutable(self) -> None:
+        model: SimpleLinearBiddingModel = SimpleLinearBiddingModel()
+        model_input: BiddingModelInput = _normal_input(
+            2,
+            1.6,
+            my_bid_history=_hist(790_000),
+            opponent_bid_histories=(_hist(660_000), _hist(500_000), _hist(450_000)),
+        )
+        before: BiddingModelOutput = model.forward(model_input)
+        first: ModelSnapshot = model.config_snapshot()
+        second: ModelSnapshot = model.config_snapshot()
+        after: BiddingModelOutput = model.forward(model_input)
+        self.assertEqual(before, after)
+        self.assertEqual(first, second)
+        self.assertEqual(hash(first), hash(second))
+        self.assertIsNot(first, second)
+        self.assertIsNot(first.parameters, second.parameters)
+        for left, right in zip(first.parameters, second.parameters):
+            self.assertEqual(left, right)
+            self.assertIsNot(left, right)
+        self.assertIsInstance(first.parameters, tuple)
+        with self.assertRaises(FrozenInstanceError):
+            first.model_id = "other"
+        with self.assertRaises(FrozenInstanceError):
+            first.config_name = "standard"
+        with self.assertRaises(FrozenInstanceError):
+            first.parameters = ()
+        with self.assertRaises(FrozenInstanceError):
+            first.parameters[0].int_value = 1
+        with self.assertRaises(FrozenInstanceError):
+            first.parameters[7].int_values = (1, 2)
+        self.assertEqual(first, model.config_snapshot())
 
 
 class BiddingModelTest(unittest.TestCase):
