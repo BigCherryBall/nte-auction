@@ -1,6 +1,7 @@
 # 适配器（adapter）
 
-> 状态：P2 纯输入装配（`inputs.py`）已完成；**P3 真实感知适配（`perception.py`）已完成**。
+> 状态：P2 纯输入装配（`inputs.py`）已完成；**P3 真实感知适配（`perception.py`）已完成并验收；
+> P4 感知读出适配补强已完成待验收（2026-12-20）**。
 > 本目录不读图、不抓屏、不点击、不写库；读图/OCR/网格在 `perception/`，这里只做
 > “已读到的观测 → 领域对象/模型输入”的严格校验与组装。
 
@@ -80,11 +81,24 @@
     人工复核/调试，不应放行入历史库；
   - **本仓新截图“结算-网格”三页**对账 `MISMATCH`（见 perception README §4.4），
     默认会被拒绝作为真值。
-- `setup_observation_from_read(read, *, available_instrument_ids)`：P3 不猜可用
-  仪器，必须由 P4 从仪器栏“已使用”语义读到后显式传入；主页/弹层字段来自
-  `SetupHudObservation`。
+- `setup_observation_from_read(read, *, available_instrument_ids=None,
+  instrument_panel=None)`：不猜可用仪器；主页/弹层字段来自 `SetupHudObservation`。
+  P4 起要求 `overlay=NONE`；HUD `instrument_group_absent_confirmed=True` 且
+  group=None 时 `available_instrument_ids` 必须为空，可构造
+  “已确认未装备仪器组”的 `SetupObservation(group=None, available=())`。
+  group 已装备且需报可用时，可显式传非空 `available_instrument_ids`（P3 接口兼容）；
+  **完整面板确认全部已使用**时必须传 `instrument_panel=完整 InstrumentPanelObservation`
+  （`complete=True`、`panel.group` 与 HUD 一致、无 issue），此时 `available=()`
+  合法；只传空 tuple 没有完整面板证据仍拒绝。面板 `issues` 已并入 setup/read 顶层
+  issues（例如滚动失配、5/6 行、像素/OCR 矛盾）。
+- `bid_amount_observation_from_read(read, quality) -> BidAmountObservation | None`
+  （P4）：仅回合页 `BID_ENTRY` 且 `read.bid_amount_hud.read_ok=True` 才返回；
+  精确金额/合法空输入（amount=0）与 frame stable/foreground/window_ok 原样交给
+  中枢 `is_trustworthy` 判断。读取失败、页/回合不符返回 None，不猜金额；不校验
+  资产上限或目标一致性（中枢安全门/`_verify_amount` 负责）。真实
+  `EyePort.read_bid_amount` 仍待 P7 接线。
 
-## 3. 与后续 P4/P5/P7 的边界
+## 3. 与后续 P5/P7 的边界
 
 - 翻页/重叠对齐/覆盖检查、截断块丢弃、与当前估价对账在 `perception.grid`；
 - 识别质量、冲突观测的等待/重采决策属于中枢；
@@ -93,6 +107,13 @@
   `observe.merge_observed_grid` 校验三帧同一 batch、质量可信、来源一致；CLI 再
   逐页 OCR 校验页面/回合。P4/P7 必须走这些高层入口，不能把三张任意图配同参数。
 - 道具/退出/预算策略仍在 `automation`；
-- 真实 `EyePort` 的完整接线（尤其 `read_bid_amount`、`read_setup` 可用仪器、
-  跨回合上下文与 `EyePort` 的稳定轮询）属于 P4/P7；P3 的 `ReadOnlyInterpreter` /
-  `observe` 是只读观察与回放入口。
+- 真实 `EyePort` 的完整接线（`read_setup` 的可用仪器读取与打开/关闭仪器弹层
+  的编排、`read_bid_amount`、跨回合上下文、稳定轮询/超时预算）仍属于 P7；P4
+  已交付固定手 `agent.GameHand`、`read_bid_amount_hud`、
+  `bid_amount_observation_from_read`、`read_instrument_panel_hud` 与无仪器组
+  适配。P3 的 `ReadOnlyInterpreter` / `observe` 是只读观察与回放入口。
+- 仪器 UI 文案与领域旧枚举的别名只在 `perception.observations.INSTRUMENT_UI_LABELS`
+  维护；不改 `InstrumentId` 值。真实 UI “二格均价仪器”对应
+  `TWO_CELL_AVERAGE`（兼容 OCR 的“2格均价仪器”）。
+- `used_instrument_this_round` 仍由 P7 从本回合手回执显式传入；DARK R2+
+  `own_bidding_history` 的生产者仍未接入 `round_flow`（P7）。

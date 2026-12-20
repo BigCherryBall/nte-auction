@@ -23,6 +23,7 @@ from nte_auction.adapter.inputs import (
 )
 from nte_auction.domain.enums import GameResult, InstrumentId, PageKind
 from nte_auction.domain.observations import (
+    BidAmountObservation,
     PageObservation,
     PlayerLevelObservation,
     ReportObservation,
@@ -46,6 +47,7 @@ from nte_auction.perception.grid import (
     GridReconciliationStatus,
 )
 from nte_auction.perception.hud import (
+    BidAmountHudObservation,
     ReportHudObservation,
     ReportRowObservation,
     RoundHudObservation,
@@ -53,8 +55,11 @@ from nte_auction.perception.hud import (
     SettlementHudObservation,
     SetupHudObservation,
 )
-from nte_auction.perception.observations import RoundDisplayMode
-from nte_auction.perception.page import RoundOverlay
+from nte_auction.perception.observations import (
+    InstrumentPanelObservation,
+    RoundDisplayMode,
+)
+from nte_auction.perception.page import HomeOverlay, RoundOverlay
 
 __all__: list[str] = [
     "PerceptionAssemblyError",
@@ -62,6 +67,7 @@ __all__: list[str] = [
     "round_observation_from_read",
     "estimation_input_from_read",
     "bidding_input_from_read",
+    "bid_amount_observation_from_read",
     "report_observation_from_read",
     "settlement_observation_from_read",
     "setup_observation_from_read",
@@ -87,6 +93,46 @@ def page_observation_from_read(
         foreground=quality.foreground,
         window_ok=quality.window_ok,
     )
+
+
+def bid_amount_observation_from_read(
+    read: ScreenRead,
+    quality: FrameQuality,
+) -> BidAmountObservation | None:
+    """出价输入层读屏 → 中枢 ``BidAmountObservation``；未读到/不可信结构时返回 None。
+
+    - 仅回合页 ``BID_ENTRY`` 且 ``bid_amount_hud.read_ok=True`` 才可返回；
+    - ``empty=True`` 的合法空输入用 ``amount=0`` 返回（自动化会与正数目标比对为
+      不一致再清空重输，不会把 0 当作“没读到”而跳过比对）；
+    - 帧的 ``stable/foreground/window_ok`` 原样带出；中枢以 ``is_trustworthy``
+      再决定是否接受。读取失败、页面/回合不一致返回 None，绝不猜金额；
+    - 本函数不校验资产上限或“与提交目标相等”，那是中枢的职责。
+    """
+    _require_read(read)
+    if not isinstance(quality, FrameQuality):
+        raise PerceptionAssemblyError("bid_amount_observation_from_read 需要 FrameQuality")
+    hud: BidAmountHudObservation | None = read.bid_amount_hud
+    if (
+        read.page.page is not PageKind.AUCTION_ROUND
+        or hud is None
+        or not hud.read_ok
+    ):
+        return None
+    if hud.page is not read.page.page or hud.round_no != read.page.round_no:
+        return None
+    try:
+        return BidAmountObservation(
+            page=hud.page,
+            round_no=hud.round_no,
+            amount=hud.amount,
+            stable=quality.stable,
+            foreground=quality.foreground,
+            window_ok=quality.window_ok,
+        )
+    except ValueError as exc:
+        raise PerceptionAssemblyError(
+            f"出价金额观测不满足领域契约：{exc}"
+        ) from exc
 
 
 def round_observation_from_read(
@@ -461,27 +507,88 @@ def settlement_observation_from_read(
 def setup_observation_from_read(
     read: ScreenRead,
     *,
-    available_instrument_ids: tuple[InstrumentId, ...],
+    available_instrument_ids: tuple[InstrumentId, ...] | None = None,
+    instrument_panel: InstrumentPanelObservation | None = None,
 ) -> SetupObservation:
     """拍卖主页读屏 + 由仪器组弹层/后续手读到的可用仪器 → ``SetupObservation``。
 
-    P3 仅解析主页/弹层可见字段；``available_instrument_ids`` 属于仪器栏弹层的
-    “已使用”语义（P4 补充读取），这里必须由调用方提供，不从 group 猜测。
+    ``available_instrument_ids`` 属于仪器栏弹层的“已使用”语义（P4 补充读取），
+    不从 group 猜测。三种合法输入：
+
+    - 未装备：HUD ``instrument_group_absent_confirmed=True`` 且 group=None，
+      available 为空（可不传或传 ``()``），返回合法的“未装备仪器组”观测；
+    - 已装备且有可用：显式传非空 ``available_instrument_ids``（向后兼容）；
+    - 已装备且**全部已使用**：必须同时传 ``instrument_panel``，且
+      ``panel.complete=True``、``panel.group`` 与 HUD 一致、无阻断 issue；
+      此时 ``available=()`` 是合法完整结果。仅传空 tuple 而没有完整面板证据
+      会拒绝——空 tuple 本身不能区分“全部已使用”与“没读到”。
     """
     _require_read(read)
     hud: SetupHudObservation | None = read.setup_hud
     if read.page.page is not PageKind.AUCTION_HOME or hud is None:
         raise PerceptionAssemblyError("read 不是拍卖主页的读取结果")
+    if instrument_panel is not None and not isinstance(
+        instrument_panel, InstrumentPanelObservation
+    ):
+        raise PerceptionAssemblyError(
+            "instrument_panel 必须是 InstrumentPanelObservation 或 None"
+        )
+    if available_instrument_ids is not None and not isinstance(
+        available_instrument_ids, tuple
+    ):
+        raise PerceptionAssemblyError("available_instrument_ids 必须是 tuple 或 None")
+    if hud.overlay is not HomeOverlay.NONE:
+        raise PerceptionAssemblyError(
+            f"拍卖主页存在弹层 {hud.overlay.value}，不能当作可核对的主页准备状态"
+        )
     if hud.venue is None:
         raise PerceptionAssemblyError("拍卖主页未读到当前会场，不能构造 SetupObservation")
     if hud.assistant is AssistantRole.UNKNOWN:
         raise PerceptionAssemblyError("拍卖主页未读到角色/竞拍帮手")
+    if hud.instrument_group is None and not hud.instrument_group_absent_confirmed:
+        raise PerceptionAssemblyError(
+            "拍卖主页既未读到仪器组，也未确认“请选择仪器组合”未装备占位"
+        )
+    effective_available: tuple[InstrumentId, ...]
     if hud.instrument_group is None:
-        raise PerceptionAssemblyError("拍卖主页未读到仪器组")
-    if len(available_instrument_ids) == 0:
-        raise PerceptionAssemblyError("available_instrument_ids 不能为空")
+        if instrument_panel is not None:
+            raise PerceptionAssemblyError(
+                "HUD 确认未装备仪器组，不能同时提供已装备组面板观测"
+            )
+        if available_instrument_ids not in (None, ()):
+            raise PerceptionAssemblyError(
+                "未装备仪器组时 available_instrument_ids 必须为空，不能虚报可用仪器"
+            )
+        effective_available = ()
+    elif instrument_panel is not None:
+        if instrument_panel.group is not hud.instrument_group:
+            raise PerceptionAssemblyError(
+                f"仪器面板的组 {instrument_panel.group!r} 与主页 HUD 的 "
+                f"{hud.instrument_group.value!r} 不一致"
+            )
+        if not instrument_panel.complete or instrument_panel.issues:
+            raise PerceptionAssemblyError(
+                "仪器面板不完整或存在阻断 issue，不能据此确认可用仪器（包括全部已使用）"
+            )
+        if (
+            available_instrument_ids is not None
+            and available_instrument_ids
+            != instrument_panel.available_instrument_ids
+        ):
+            raise PerceptionAssemblyError(
+                "available_instrument_ids 与完整仪器面板的可用列表不一致"
+            )
+        effective_available = instrument_panel.available_instrument_ids
+    elif not available_instrument_ids:
+        raise PerceptionAssemblyError(
+            "已装备仪器组时 available_instrument_ids 不能为空；"
+            "若完整面板确认全部已使用，请传 instrument_panel=完整面板观测"
+        )
+    else:
+        effective_available = available_instrument_ids
+
     validated_instruments: list[InstrumentId] = []
-    for item in available_instrument_ids:
+    for item in effective_available:
         if not isinstance(item, InstrumentId):
             raise PerceptionAssemblyError("available_instrument_ids 元素必须是 InstrumentId")
         validated_instruments.append(item)

@@ -20,6 +20,7 @@ from PIL import Image
 from nte_auction.domain.enums import (
     BoxType,
     InstrumentGroup,
+    InstrumentId,
     PageKind,
     Venue,
 )
@@ -35,11 +36,16 @@ from nte_auction.perception.ocr import (
     RapidOcrReader,
 )
 from nte_auction.perception.observations import (
+    INSTRUMENT_UI_LABELS,
+    BidAmountHudObservation,
     InfoParseResult,
+    InstrumentPanelObservation,
+    InstrumentPanelRow,
     RevealedBid,
     RevealedBidKind,
     RoundDisplayMode,
     RoundHudObservation,
+    instrument_id_from_ui_text,
     merge_info_observations,
     parse_info_observations,
     parse_info_statement,
@@ -96,6 +102,11 @@ __all__: list[str] = [
     "RoundDisplayMode",
     "RevealedBidKind",
     "RevealedBid",
+    "INSTRUMENT_UI_LABELS",
+    "instrument_id_from_ui_text",
+    "InstrumentPanelRow",
+    "InstrumentPanelObservation",
+    "BidAmountHudObservation",
     "SettlementHudObservation",
     "SetupHudObservation",
     "ReportRowObservation",
@@ -105,6 +116,8 @@ __all__: list[str] = [
     "read_settlement_hud",
     "read_setup_hud",
     "read_report_hud",
+    "read_bid_amount_hud",
+    "read_instrument_panel_hud",
     "ReadOnlyInterpreter",
     "parse_info_observations",
     "parse_info_statement",
@@ -121,6 +134,16 @@ ASSETS_REGION: OcrRegion = OcrRegion(1400, 25, 1880, 105)
 COUNTDOWN_REGION: OcrRegion = OcrRegion(880, 50, 1045, 110)
 BUFF_REGION: OcrRegion = OcrRegion(840, 920, 1120, 980)
 BOX_REGION: OcrRegion = OcrRegion(740, 980, 1190, 1045)
+
+# 出价输入层金额框（1080p）：精确金额行与空输入「可输入范围」提示所在行。
+# 上方「推荐出价参考：150,000」在 y≈649..676，下方绿色 K/M 缩写行在 y≈806..837；
+# 两者都不得当精确金额（token 区域额外覆盖缩写行以便识别并拒绝只读到的缩写）。
+BID_AMOUNT_REGION: OcrRegion = OcrRegion(1140, 735, 1500, 845)
+# rec-only 兜底只读精确金额/空位提示这一行（不含下方缩写行）。
+BID_AMOUNT_REC_REGION: OcrRegion = OcrRegion(1140, 735, 1500, 804)
+
+# 仪器组弹层右侧清单区（行标题与右侧「已使用」标记）。
+INSTRUMENT_PANEL_REGION: OcrRegion = OcrRegion(560, 275, 1100, 905)
 
 # 四位玩家名牌（1~4 楼）；行1 的 y 带略高，其余按房间列表。
 ROUND_NAME_BANDS: tuple[OcrRegion, ...] = (
@@ -197,6 +220,32 @@ _SELF_RATIO_EPS: float = 1e-9
 _FULL_SLOT_DIGIT_RE: re.Pattern[str] = re.compile(r"^[1-5]$")
 _UID_DIGITS_RE: re.Pattern[str] = re.compile(r"UID[:：]?(\d{6,})")
 _PLAIN_DIGITS_RE: re.Pattern[str] = re.compile(r"(\d{9,})")
+_EXACT_INT_AMOUNT_RE: re.Pattern[str] = re.compile(
+    r"^(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)$"
+)
+_ABBREVIATED_AMOUNT_RE: re.Pattern[str] = re.compile(r"^(?:0|[1-9]\d*)(?:\.\d+)?[KkMm]$")
+_BID_AMOUNT_RANGE_MARKER: str = "可输入范围"
+_BID_EMPTY_HINT_RE: re.Pattern[str] = re.compile(
+    r"^可输入范围0?[~～\-—–](?:\d{1,3}(?:,\d{3})+|\d{1,3})(?:\.\d+)?$"
+)
+_ASSETS_LABEL: str = "我的资产"
+_INSTRUMENT_PLACEHOLDER_MARKER: str = "请选择仪器"
+_INSTRUMENT_PANEL_USED_MARKER: str = "已使用"
+_INSTRUMENT_PANEL_HEADER: str = "内含下列仪器"
+_INSTRUMENT_PANEL_REFILL_TEXT: str = "一键补全"
+
+# P4 仪器清单每行的「已使用」视觉徽标区域（相对仪器行标题中心）。
+# 实测（2026-12-20）：已使用行徽标区暗像素占比 ≈0.89、平均亮度≈70；
+# 未使用行同区域纯背景暗像素占比 0.00、平均亮度≈176。用像素状态独立核对
+# OCR：不能仅凭“没读到已使用文字”就推定该行可用（OCR 可能漏掉徽标文字）。
+_INSTRUMENT_BADGE_X0: int = 960
+_INSTRUMENT_BADGE_X1: int = 1065
+_INSTRUMENT_BADGE_TOP_OFFSET: int = -36
+_INSTRUMENT_BADGE_BOTTOM_OFFSET: int = 4
+_INSTRUMENT_BADGE_DARK_LUMA: float = 120.0
+_INSTRUMENT_BADGE_BRIGHT_LUMA: float = 150.0
+_INSTRUMENT_BADGE_USED_FRACTION: float = 0.35
+_INSTRUMENT_BADGE_UNUSED_FRACTION: float = 0.70
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,7 +326,15 @@ class SettlementHudObservation:
 
 @dataclass(frozen=True, slots=True)
 class SetupHudObservation:
-    """拍卖主页（含会场选择/仪器组/确认弹层）的结构化观测。"""
+    """拍卖主页（含会场选择/仪器组/确认弹层）的结构化观测。
+
+    - ``instrument_group_absent_confirmed=True`` 表示主页正常显示「请选择仪器
+      组合」占位，确认当前未装备仪器组（``instrument_group=None`` 是正常状态，
+      不是没读到）；为 False 且 ``instrument_group=None`` 才是未读到/无法确认。
+    - ``instrument_panel`` 仅在 ``overlay=INSTRUMENT_GROUP`` 时填充，给出可见
+      仪器行、同行「已使用」归属与（完整时的）可用仪器；不完整/未知组时
+      ``available_instrument_ids`` 恒为空且 ``complete=False``。
+    """
 
     overlay: HomeOverlay
     venue: Venue | None
@@ -285,6 +342,8 @@ class SetupHudObservation:
     instrument_group: InstrumentGroup | None
     assets: int
     issues: tuple[str, ...] = ()
+    instrument_group_absent_confirmed: bool = False
+    instrument_panel: InstrumentPanelObservation | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.overlay, HomeOverlay):
@@ -298,11 +357,22 @@ class SetupHudObservation:
         _ensure_int("SetupHudObservation.assets", self.assets)
         if not isinstance(self.issues, tuple):
             raise ValueError("SetupHudObservation.issues 必须是 tuple")
+        if not isinstance(self.instrument_group_absent_confirmed, bool):
+            raise ValueError("SetupHudObservation.instrument_group_absent_confirmed 必须是 bool")
+        if self.instrument_panel is not None and not isinstance(
+            self.instrument_panel, InstrumentPanelObservation
+        ):
+            raise ValueError(f"非法 instrument_panel：{self.instrument_panel!r}")
 
 
 @dataclass(frozen=True, slots=True)
 class ScreenRead:
-    """一次只读解释的完整结果；对应页面之外 HUD 字段为 None。"""
+    """一次只读解释的完整结果；对应页面之外 HUD 字段为 None。
+
+    ``bid_amount_hud`` 仅在回合页且 ``round_hud.overlay=BID_ENTRY`` 时填充；
+    仪器面板观测在 ``setup_hud.instrument_panel``（或直接调
+    ``read_instrument_panel_hud``）。
+    """
 
     page: PageMatch
     tokens: tuple[OcrToken, ...]
@@ -311,6 +381,7 @@ class ScreenRead:
     settlement_hud: SettlementHudObservation | None = None
     report_hud: ReportHudObservation | None = None
     issues: tuple[str, ...] = ()
+    bid_amount_hud: BidAmountHudObservation | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.page, PageMatch):
@@ -319,6 +390,10 @@ class ScreenRead:
             raise ValueError("ScreenRead.tokens 必须是 tuple")
         if not isinstance(self.issues, tuple):
             raise ValueError("ScreenRead.issues 必须是 tuple")
+        if self.bid_amount_hud is not None and not isinstance(
+            self.bid_amount_hud, BidAmountHudObservation
+        ):
+            raise ValueError(f"非法 bid_amount_hud：{self.bid_amount_hud!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,6 +471,16 @@ class _IntRead:
 
 
 @dataclass(frozen=True, slots=True)
+class _BidAmountRead:
+    """出价金额内部读取结果；issue 非空说明为何不能采信。"""
+
+    read_ok: bool
+    amount: int = 0
+    empty: bool = False
+    issue: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class _ReadContext:
     """一次 HUD 读取共享的图/token/OCR 读取器。"""
 
@@ -430,14 +515,82 @@ def _read_estimate(ctx: _ReadContext) -> _IntRead:
     return _IntRead(ok=False)
 
 
+def _vertical_overlap_ratio(first: OcrToken, second: OcrToken) -> float:
+    """两个 token 纵向重叠占较矮者高度的比例（同行关联用）。"""
+    overlap: int = min(first.y1, second.y1) - max(first.y0, second.y0)
+    if overlap <= 0:
+        return 0.0
+    min_height: int = max(1, min(first.y1 - first.y0, second.y1 - second.y0))
+    return overlap / min_height
+
+
+def _parse_exact_int_token(text: str) -> _IntRead:
+    """整段必须是精确非负整数金额（千分位正确或纯数字），缩写/负数/小数拒绝。"""
+    literal: str = compact_text(text).strip("。.")
+    if _EXACT_INT_AMOUNT_RE.fullmatch(literal) is None:
+        return _IntRead(ok=False)
+    return _IntRead(ok=True, value=int(literal.replace(",", "")))
+
+
+def _read_assets_from_label_tokens(tokens: Sequence[OcrToken]) -> _IntRead:
+    """按「我的资产」标签同排空间关联右侧最近的精确整数金额 token。
+
+    不依赖 token 阅读顺序，也不要求紧邻：中间夹「低保金」等非金额 token 仍可读。
+    「推荐出价参考：150,000」「可输入范围0~…」不是整段纯整数，绝不当资产；同一
+    标签找不到唯一最近候选时 fail-closed（返回 ok=False），交给 rec-only 兜底。
+    """
+    ordered: tuple[OcrToken, ...] = ordered_tokens(tokens)
+    labels: list[OcrToken] = []
+    for token in ordered:
+        if _ASSETS_LABEL in compact_text(token.text):
+            labels.append(token)
+    if len(labels) != 1:
+        return _IntRead(ok=False)
+    label: OcrToken = labels[0]
+    label_text: str = compact_text(label.text)
+    tail_start: int = label_text.find(_ASSETS_LABEL) + len(_ASSETS_LABEL)
+    tail: str = label_text[tail_start:].lstrip(":：").rstrip("。.")
+    if tail:
+        # 标签与金额合成同一个 token（如「我的资产 228,251,331」）。
+        inline_read: _IntRead = _parse_exact_int_token(tail)
+        if inline_read.ok:
+            return inline_read
+    candidates: list[tuple[int, int]] = []
+    for token in ordered:
+        if token is label:
+            continue
+        if token.x0 < label.x1 - 4:
+            continue
+        if _vertical_overlap_ratio(label, token) < 0.5:
+            continue
+        token_read: _IntRead = _parse_exact_int_token(token.text)
+        if not token_read.ok:
+            continue
+        candidates.append((token.x0 - label.x1, token_read.value))
+    if not candidates:
+        return _IntRead(ok=False)
+    candidates.sort(key=lambda candidate: (candidate[0], candidate[1]))
+    best_distance: int = candidates[0][0]
+    nearest_values: list[int] = []
+    for distance, value in candidates:
+        if distance == best_distance:
+            nearest_values.append(value)
+    if len(nearest_values) != 1:
+        return _IntRead(ok=False)
+    return _IntRead(ok=True, value=nearest_values[0])
+
+
 def _read_assets(ctx: _ReadContext) -> _IntRead:
-    """回合/结算页的「我的资产」；rec-only 优先，全图 token 兜底。"""
+    """回合/结算页的「我的资产」；rec-only 优先，全图 token 同行关联兜底。"""
     rec_text: str = ctx.rec(ASSETS_REGION)
     if "资产" in compact_text(rec_text):
         try:
             return _IntRead(ok=True, value=parse_assets_text(rec_text))
         except AmountParseError:
             pass
+    token_read: _IntRead = _read_assets_from_label_tokens(ctx.tokens)
+    if token_read.ok:
+        return token_read
     region_texts: list[str] = list(ctx.full_texts(ASSETS_REGION))
     page_texts: list[str] = [token.text for token in ordered_tokens(ctx.tokens)]
     for token_texts in (region_texts, page_texts):
@@ -806,13 +959,15 @@ def read_settlement_hud(
 
 
 def _read_setup_assets(ctx: _ReadContext) -> _IntRead:
-    """拍卖主页资产：全图 token 的「我的资产」最可靠（主页 rec-only 会丢首位）。"""
-    page_texts: list[str] = [token.text for token in ordered_tokens(ctx.tokens)]
-    try:
-        value: int = extract_amount_after_label(page_texts, "我的资产")
-        return _IntRead(ok=True, value=value)
-    except AmountParseError:
-        pass
+    """拍卖主页资产：先按「我的资产」同行空间关联；rec-only 兜底。
+
+    当前真实截图里「我的资产」与金额之间会夹「低保金」token，P3 的紧邻
+    ``extract_amount_after_label`` 因此失败把资产读成 0。这里改用坐标：同一行
+    右侧最近的精确整数 token 才是资产；主页 rec-only 会丢首位，只作兜底。
+    """
+    token_read: _IntRead = _read_assets_from_label_tokens(ctx.tokens)
+    if token_read.ok:
+        return token_read
     for region in SETUP_ASSETS_REGIONS:
         rec_text: str = ctx.rec(region)
         if "资产" not in compact_text(rec_text):
@@ -822,6 +977,11 @@ def _read_setup_assets(ctx: _ReadContext) -> _IntRead:
         except AmountParseError:
             continue
     return _IntRead(ok=False)
+
+
+def _has_instrument_placeholder(tokens: Sequence[OcrToken]) -> bool:
+    """主页是否显示「请选择仪器组合」占位（确认未装备仪器组）。"""
+    return _INSTRUMENT_PLACEHOLDER_MARKER in tokens_compact(tokens)
 
 
 def _read_setup_instrument_group(
@@ -847,6 +1007,303 @@ def _read_setup_instrument_group(
         if group is not None:
             return group, rec_text
     return None, best_text
+
+
+def _tag_belongs_to_row(tag: OcrToken, row: OcrToken) -> bool:
+    """「已使用」标记是否与仪器行同行：纵向重叠过半，或标记中心落在行带内。"""
+    if _vertical_overlap_ratio(tag, row) >= 0.5:
+        return True
+    return row.y0 <= tag.center_y <= row.y1
+
+
+@dataclass(frozen=True, slots=True)
+class _BadgeRead:
+    """单行“已使用”徽标的像素状态；known=False 表示无法判定。"""
+
+    known: bool
+    used: bool
+
+
+def _read_instrument_badge_pixels(
+    image: Image.Image, row_tokens: Sequence[OcrToken]
+) -> tuple[_BadgeRead, ...]:
+    """逐行检查徽标区域像素，避免仅凭 OCR 漏读“已使用”文字就推定可用。"""
+    if image.size != (DESIGN_WIDTH, DESIGN_HEIGHT):
+        return tuple(_BadgeRead(known=False, used=False) for _ in row_tokens)
+    rgb: np.ndarray = np.asarray(image.convert("RGB"), dtype=np.int16)
+    results: list[_BadgeRead] = []
+    for row_token in row_tokens:
+        center_y: int = int(round(row_token.center_y))
+        y0: int = center_y + _INSTRUMENT_BADGE_TOP_OFFSET
+        y1: int = center_y + _INSTRUMENT_BADGE_BOTTOM_OFFSET
+        x0: int = _INSTRUMENT_BADGE_X0
+        x1: int = _INSTRUMENT_BADGE_X1
+        if y0 < 0 or y1 > rgb.shape[0] or x0 < 0 or x1 > rgb.shape[1] or y1 <= y0:
+            results.append(_BadgeRead(known=False, used=False))
+            continue
+        patch: np.ndarray = rgb[y0:y1, x0:x1]
+        luma: np.ndarray = patch.mean(axis=2)
+        dark_fraction: float = float((luma < _INSTRUMENT_BADGE_DARK_LUMA).mean())
+        bright_fraction: float = float(
+            (luma > _INSTRUMENT_BADGE_BRIGHT_LUMA).mean()
+        )
+        if dark_fraction >= _INSTRUMENT_BADGE_USED_FRACTION:
+            results.append(_BadgeRead(known=True, used=True))
+        elif bright_fraction >= _INSTRUMENT_BADGE_UNUSED_FRACTION:
+            results.append(_BadgeRead(known=True, used=False))
+        else:
+            results.append(_BadgeRead(known=False, used=False))
+    return tuple(results)
+
+
+def _resolve_instrument_group(
+    title_group: InstrumentGroup | None,
+    row_ids: Sequence[InstrumentId | None],
+    group_text: str,
+) -> tuple[InstrumentGroup | None, list[str]]:
+    """由标题 + 右侧仪器行共同确认当前组；滚动面板不能只看顶部可见文字。
+
+    仪器组列表可滚动，顶部 y≈220-300 的“选中组标题”在滚动后会变成可见的
+    普通列表项（例如 `...底部.png` 顶部可见“高级品鉴仪器组”，实际右侧仍是
+    初级泛用）。因此：有右侧行时，必须由右侧行的映射/顺序与标题互相印证；
+    只有完全没有右侧行时才沿用旧的标题读取（兼容 P3 的 rec-only 测试）。
+    """
+    issues: list[str] = []
+    all_mapped: bool = all(row_id is not None for row_id in row_ids)
+    mapped: list[InstrumentId] = [
+        row_id for row_id in row_ids if row_id is not None
+    ]
+    candidates: list[InstrumentGroup] = []
+    if all_mapped and mapped:
+        ids: tuple[InstrumentId, ...] = tuple(mapped)
+        for candidate in InstrumentGroup:
+            expected: tuple[InstrumentId, ...] = candidate.instruments
+            if len(ids) <= len(expected) and ids == expected[: len(ids)]:
+                candidates.append(candidate)
+
+    if title_group is not None:
+        if not row_ids:
+            return title_group, issues
+        if all_mapped:
+            indices: list[int] = []
+            all_in_group: bool = True
+            for row_id in mapped:
+                if row_id not in title_group.instruments:
+                    all_in_group = False
+                    break
+                indices.append(title_group.instruments.index(row_id))
+            if all_in_group and all(
+                indices[i] < indices[i + 1] for i in range(len(indices) - 1)
+            ):
+                return title_group, issues
+        issues.append(
+            f"instrument_panel: 标题 {title_group.value} 与右侧仪器行顺序/映射不一致"
+            "（不能确认当前选中组）"
+        )
+        return None, issues
+
+    if row_ids:
+        if len(candidates) == 1:
+            return candidates[0], issues
+        if len(candidates) > 1:
+            issues.append(
+                "instrument_panel: 顶部标题未读到，右侧仪器行可匹配多个仪器组，"
+                "不能确认当前组"
+            )
+            return None, issues
+        if group_text:
+            issues.append(
+                f"instrument_panel: 顶部选中项 {group_text!r} 不在 InstrumentGroup"
+                " 枚举中，且右侧行不能确认目标组/可用仪器"
+            )
+        else:
+            issues.append(
+                "instrument_panel: 未读到顶部选中项，且右侧仪器行不能确认当前组"
+            )
+        return None, issues
+
+    if group_text:
+        issues.append(
+            f"instrument_panel: 顶部选中项 {group_text!r} 不在 InstrumentGroup 枚举中，"
+            "不能确认仪器组/可用仪器"
+        )
+    else:
+        issues.append("instrument_panel: 未读到顶部选中项，不能确认仪器组/可用仪器")
+    return None, issues
+
+
+def _build_instrument_panel(
+    image: Image.Image,
+    tokens: Sequence[OcrToken],
+    *,
+    title_group: InstrumentGroup | None,
+    group_text: str,
+) -> InstrumentPanelObservation:
+    """由仪器组弹层的图 + 全图 token 构建清单观测（不依赖 rec-only）。
+
+    - 行 = 右侧清单区内以「仪器」结尾的 token（排除「内含下列仪器」标题）；
+    - 组必须由标题 + 右侧行共同确认（滚动列表时顶部可见项不等于选中组）；
+    - 「已使用」同时核验 OCR 同行归属 **与逐行徽标像素**：像素无法判定、
+      OCR 与像素矛盾、归属不明都记 issue 且 complete=False，不报告可用仪器；
+    - 只有组已确认、行数/映射/顺序都与 ``group.instruments`` 一致、所有行
+      使用状态均确认时才 complete；不完整时 available 恒为空。
+    """
+    issues: list[str] = []
+    row_tokens: list[OcrToken] = []
+    used_tags: list[OcrToken] = []
+    for token in ordered_tokens(tokens):
+        if not token_in_region(token, INSTRUMENT_PANEL_REGION):
+            continue
+        text: str = compact_text(token.text)
+        if _INSTRUMENT_PANEL_USED_MARKER in text:
+            used_tags.append(token)
+        elif text.endswith("仪器") and text != _INSTRUMENT_PANEL_HEADER:
+            row_tokens.append(token)
+    row_tokens.sort(key=lambda row_token: (row_token.center_y, row_token.x0))
+    row_ids: list[InstrumentId | None] = [
+        instrument_id_from_ui_text(row_token.text.strip())
+        for row_token in row_tokens
+    ]
+    group: InstrumentGroup | None
+    group, group_issues = _resolve_instrument_group(title_group, row_ids, group_text)
+    issues.extend(group_issues)
+
+    ocr_used: list[bool] = [False for _ in row_tokens]
+    attribution_ok: bool = True
+    for tag in used_tags:
+        matched_indices: list[int] = []
+        for index, row_token in enumerate(row_tokens):
+            if _tag_belongs_to_row(tag, row_token):
+                matched_indices.append(index)
+        if len(matched_indices) == 1:
+            ocr_used[matched_indices[0]] = True
+            continue
+        attribution_ok = False
+        if not matched_indices:
+            issues.append(
+                f"instrument_panel: 「已使用」标记 ({tag.x0},{tag.y0},{tag.x1},{tag.y1}) "
+                "无法归属到任何仪器行（不猜）"
+            )
+        else:
+            for index in matched_indices:
+                ocr_used[index] = True
+            issues.append("instrument_panel: 「已使用」标记同时命中多行，无法确定归属（不猜）")
+
+    badges: tuple[_BadgeRead, ...] = _read_instrument_badge_pixels(image, row_tokens)
+    used_flags: list[bool] = []
+    for index, row_token in enumerate(row_tokens):
+        ocr_flag: bool = ocr_used[index]
+        badge: _BadgeRead = badges[index]
+        row_label: str = row_token.text.strip()
+        if not badge.known:
+            issues.append(
+                f"instrument_panel: 第 {index + 1} 行 {row_label!r} 的「已使用」徽标"
+                "无法由像素/OCR 确认，不报告可用仪器"
+            )
+            used_flags.append(ocr_flag)
+        elif ocr_flag and not badge.used:
+            issues.append(
+                f"instrument_panel: 第 {index + 1} 行 {row_label!r} OCR 有“已使用”"
+                "但像素为未使用，证据矛盾（不猜）"
+            )
+            used_flags.append(True)
+        else:
+            # 像素明确为已使用（即使 OCR 漏读徽标文字）也按已使用处理。
+            used_flags.append(ocr_flag or badge.used)
+
+    rows: list[InstrumentPanelRow] = []
+    for index, row_token in enumerate(row_tokens):
+        row_text: str = row_token.text.strip()
+        row_id: InstrumentId | None = row_ids[index]
+        if row_id is None:
+            issues.append(
+                f"instrument_panel: 第 {index + 1} 行 {row_text!r} 无法映射到 InstrumentId"
+            )
+        rows.append(
+            InstrumentPanelRow(
+                instrument_id=row_id,
+                text=row_text,
+                used=used_flags[index],
+            )
+        )
+
+    rows_complete: bool = False
+    if group is not None:
+        expected: tuple[InstrumentId, ...] = group.instruments
+        if len(rows) != len(expected):
+            issues.append(
+                f"instrument_panel: 仅读到 {len(rows)}/{len(expected)} 行"
+                "（弹层未完整显示或 OCR 漏行），不报告可用仪器"
+            )
+        else:
+            order_ok: bool = True
+            for index, row in enumerate(rows):
+                if row.instrument_id is None:
+                    order_ok = False
+                elif row.instrument_id is not expected[index]:
+                    issues.append(
+                        f"instrument_panel: 第 {index + 1} 行 {row.instrument_id.value!r} "
+                        f"与 {group.value} 的仪器顺序不符（期望 {expected[index].value!r}）"
+                    )
+                    order_ok = False
+            rows_complete = order_ok
+
+    complete: bool = group is not None and rows_complete and attribution_ok and not issues
+    available: list[InstrumentId] = []
+    if complete:
+        for row in rows:
+            if row.used:
+                continue
+            if row.instrument_id is not None:
+                available.append(row.instrument_id)
+    can_refill: bool = _INSTRUMENT_PANEL_REFILL_TEXT in tokens_compact(tokens)
+    return InstrumentPanelObservation(
+        group=group,
+        rows=tuple(rows),
+        available_instrument_ids=tuple(available),
+        complete=complete,
+        can_refill=can_refill,
+        issues=tuple(issues),
+        group_text=group_text,
+    )
+
+
+def read_instrument_panel_hud(
+    image: Image.Image,
+    tokens: Sequence[OcrToken],
+    ocr: OcrReader,
+) -> InstrumentPanelObservation:
+    """读取拍卖主页「仪器组合」弹层的仪器清单与可用仪器（P4）。
+
+    仅当页面为 AUCTION_HOME 且 ``classify_home_overlay`` 为 INSTRUMENT_GROUP 时
+    解析；否则返回 fail-closed 结果（group=None、rows=()、complete=False、
+    available 为空）。完整可见且顺序与 ``InstrumentGroup.instruments`` 一致时
+    ``available_instrument_ids`` 才给出未使用仪器；被底部遮挡/OCR 漏行时只给
+    ``complete=False`` 与 issues，绝不猜隐藏行。
+    """
+    token_tuple: tuple[OcrToken, ...] = tuple(tokens)
+    ctx: _ReadContext = _ReadContext(image=image, tokens=token_tuple, ocr=ocr)
+    page: PageMatch = classify_page(token_tuple)
+    overlay: HomeOverlay = classify_home_overlay(token_tuple)
+    if page.page is not PageKind.AUCTION_HOME or overlay is not HomeOverlay.INSTRUMENT_GROUP:
+        return InstrumentPanelObservation(
+            group=None,
+            rows=(),
+            available_instrument_ids=(),
+            complete=False,
+            can_refill=False,
+            issues=(
+                "instrument_panel: 当前不在拍卖主页仪器组弹层"
+                f"（page={page.page.value}, overlay={overlay.value}）",
+            ),
+            group_text="",
+        )
+    title_group: InstrumentGroup | None
+    top_text: str
+    title_group, top_text = _read_setup_instrument_group(ctx, token_tuple)
+    return _build_instrument_panel(
+        image, token_tuple, title_group=title_group, group_text=top_text
+    )
 
 
 def read_setup_hud(
@@ -877,6 +1334,8 @@ def read_setup_hud(
     venue: Venue | None = None
     assistant: AssistantRole = AssistantRole.UNKNOWN
     instrument_group: InstrumentGroup | None = None
+    instrument_group_absent_confirmed: bool = False
+    instrument_panel: InstrumentPanelObservation | None = None
 
     if overlay is HomeOverlay.NONE:
         venue: Venue | None = find_current_venue(tokens_compact(token_tuple))
@@ -889,18 +1348,23 @@ def read_setup_hud(
             issues.append("assistant: 未读到")
         instrument_group: InstrumentGroup | None = _find_instrument_group_in_tokens(token_tuple)
         if instrument_group is None:
-            issues.append("instrument_group: 未读到")
-    elif overlay is HomeOverlay.INSTRUMENT_GROUP:
-        instrument_group: InstrumentGroup | None
-        top_text: str
-        instrument_group, top_text = _read_setup_instrument_group(ctx, token_tuple)
-        if instrument_group is None:
-            if top_text:
-                issues.append(
-                    f"instrument_group: 顶部选中项 {top_text!r} 不在 InstrumentGroup 枚举中"
-                )
+            if _has_instrument_placeholder(token_tuple):
+                # 主页显示「请选择仪器组合」是正常的“未装备”状态，不是未读到。
+                instrument_group_absent_confirmed = True
             else:
-                issues.append("instrument_group: 未读到顶部选中项")
+                issues.append("instrument_group: 未读到")
+    elif overlay is HomeOverlay.INSTRUMENT_GROUP:
+        title_group: InstrumentGroup | None
+        top_text: str
+        title_group, top_text = _read_setup_instrument_group(ctx, token_tuple)
+        instrument_panel: InstrumentPanelObservation | None = _build_instrument_panel(
+            image, token_tuple, title_group=title_group, group_text=top_text
+        )
+        # 顶部可见文字在列表滚动后可能不是选中组；以“标题+右侧行”共同确认的
+        # panel.group 为准，并把面板的阻断问题并入 setup/read 的 issues，避免
+        # 错误组以“干净读取”的外观外泄。
+        instrument_group = instrument_panel.group
+        issues.extend(instrument_panel.issues)
 
     return SetupHudObservation(
         overlay=overlay,
@@ -909,6 +1373,8 @@ def read_setup_hud(
         instrument_group=instrument_group,
         assets=assets.value if assets.ok else 0,
         issues=tuple(issues),
+        instrument_group_absent_confirmed=instrument_group_absent_confirmed,
+        instrument_panel=instrument_panel,
     )
 
 
@@ -1057,6 +1523,177 @@ def read_report_hud(
     return ReportHudObservation(rows=tuple(rows), issues=tuple(issues))
 
 
+def _bid_amount_from_tokens(tokens: Sequence[OcrToken]) -> _BidAmountRead | None:
+    """从出价输入层的全图 token 判定金额/空输入。
+
+    返回 None 表示输入框区域完全没有任何金额/空位证据（交给 rec-only 兜底）。
+    一旦看到数字 token 就做整段严格判定：精确整数只接受 ``123456`` / ``123,456``
+    这类格式；K/M 缩写只作为辅助显示，不能单独当精确金额；畸形格式、多个精确
+    候选、金额与「可输入范围」同时出现都 fail-closed。
+    """
+    exact_literals: list[str] = []
+    abbrev_literals: list[str] = []
+    malformed_literals: list[str] = []
+    has_range_hint: bool = False
+    for token in ordered_tokens(tokens):
+        if not token_in_region(token, BID_AMOUNT_REGION):
+            continue
+        text: str = compact_text(token.text)
+        if _BID_AMOUNT_RANGE_MARKER in text:
+            if _BID_EMPTY_HINT_RE.fullmatch(text) is not None:
+                has_range_hint = True
+            else:
+                # “可输入范围…”里夹带额外金额/畸形内容时不能当作空输入。
+                malformed_literals.append(text)
+            continue
+        has_digit: bool = False
+        for char in text:
+            if char.isdigit():
+                has_digit = True
+                break
+        if not has_digit:
+            continue
+        if _EXACT_INT_AMOUNT_RE.fullmatch(text) is not None:
+            exact_literals.append(text)
+        elif _ABBREVIATED_AMOUNT_RE.fullmatch(text) is not None:
+            abbrev_literals.append(text)
+        else:
+            malformed_literals.append(text)
+    if not exact_literals and not abbrev_literals and not malformed_literals and not has_range_hint:
+        return None
+    if len(exact_literals) > 1:
+        return _BidAmountRead(
+            read_ok=False,
+            issue=f"bid_amount: 输入框出现多个精确金额候选 {exact_literals!r}，拒绝猜测",
+        )
+    if len(exact_literals) == 1:
+        if has_range_hint:
+            return _BidAmountRead(
+                read_ok=False,
+                issue="bid_amount: 同时出现已输入金额与「可输入范围」空位提示，证据矛盾",
+            )
+        if malformed_literals:
+            return _BidAmountRead(
+                read_ok=False,
+                issue=(
+                    f"bid_amount: 输入框同时出现畸形金额候选 {malformed_literals!r}，"
+                    "拒绝猜测"
+                ),
+            )
+        literal: str = exact_literals[0]
+        return _BidAmountRead(
+            read_ok=True,
+            amount=int(literal.replace(",", "")),
+            empty=False,
+        )
+    if malformed_literals:
+        return _BidAmountRead(
+            read_ok=False,
+            issue=f"bid_amount: 输入框金额格式不合法：{malformed_literals[0]!r}",
+        )
+    if abbrev_literals:
+        if has_range_hint:
+            return _BidAmountRead(
+                read_ok=False,
+                issue="bid_amount: 仅识别到 K/M 缩写且同时出现「可输入范围」提示，证据矛盾",
+            )
+        return _BidAmountRead(
+            read_ok=False,
+            issue=(
+                f"bid_amount: 仅识别到 K/M 缩写 {abbrev_literals[0]!r}，"
+                "不能当精确金额"
+            ),
+        )
+    # 只剩「可输入范围」空位提示：清空是合法空输入，不是没读到。
+    return _BidAmountRead(read_ok=True, amount=0, empty=True)
+
+
+def _bid_amount_from_rec(rec_text: str) -> _BidAmountRead:
+    """rec-only 兜底：整段文本必须是精确整数、K/M 缩写或「可输入范围」空位提示。"""
+    text: str = compact_text(rec_text)
+    if not text:
+        return _BidAmountRead(
+            read_ok=False,
+            issue="bid_amount: 输入框区域未读到已输入金额或「可输入范围」空位提示",
+        )
+    if _BID_AMOUNT_RANGE_MARKER in text:
+        if _BID_EMPTY_HINT_RE.fullmatch(text) is not None:
+            return _BidAmountRead(read_ok=True, amount=0, empty=True)
+        return _BidAmountRead(
+            read_ok=False,
+            issue=(
+                "bid_amount: 「可输入范围」空位提示夹带额外金额/畸形内容，"
+                f"拒绝判为空输入：{text!r}"
+            ),
+        )
+    if _EXACT_INT_AMOUNT_RE.fullmatch(text) is not None:
+        return _BidAmountRead(read_ok=True, amount=int(text.replace(",", "")), empty=False)
+    if _ABBREVIATED_AMOUNT_RE.fullmatch(text) is not None:
+        return _BidAmountRead(
+            read_ok=False,
+            issue=f"bid_amount: 仅识别到 K/M 缩写 {text!r}，不能当精确金额",
+        )
+    return _BidAmountRead(
+        read_ok=False,
+        issue=f"bid_amount: 输入框区域读数不是合法精确整数：{text!r}",
+    )
+
+
+def read_bid_amount_hud(
+    image: Image.Image,
+    tokens: Sequence[OcrToken],
+    ocr: OcrReader,
+) -> BidAmountHudObservation:
+    """回读回合页出价输入层的精确整数金额 / 合法空输入（P4）。
+
+    - 仅当 ``classify_page`` 为 AUCTION_ROUND 且 ``classify_round_overlay`` 为
+      BID_ENTRY 时才可能 ``read_ok=True``；否则 fail-closed（amount=0、
+      empty=False、issues 说明原因）。
+    - 全图 token 优先：只在输入框区域（``BID_AMOUNT_REGION``）内按整段严格格式
+      解析；推荐出价、可输入范围数值、K/M 缩写都不得当精确金额。区域完全没有
+      数字/空位证据时才用 rec-only 兜底。
+    - 空输入（看到「可输入范围0~…」）= ``read_ok=True, empty=True, amount=0``，
+      与“没读到”（read_ok=False）严格区分。
+    """
+    token_tuple: tuple[OcrToken, ...] = tuple(tokens)
+    page: PageMatch = classify_page(token_tuple)
+    if page.page is not PageKind.AUCTION_ROUND:
+        return BidAmountHudObservation(
+            page=page.page,
+            round_no=0,
+            amount=0,
+            read_ok=False,
+            empty=False,
+            issues=(f"bid_amount: 当前页面 {page.page.value} 不是拍卖回合页",),
+        )
+    overlay: RoundOverlay = classify_round_overlay(token_tuple)
+    if overlay is not RoundOverlay.BID_ENTRY:
+        return BidAmountHudObservation(
+            page=page.page,
+            round_no=page.round_no,
+            amount=0,
+            read_ok=False,
+            empty=False,
+            issues=(f"bid_amount: 当前不在出价输入层（overlay={overlay.value}）",),
+        )
+    tokens_read: _BidAmountRead | None = _bid_amount_from_tokens(token_tuple)
+    evidence: _BidAmountRead
+    if tokens_read is not None:
+        evidence = tokens_read
+    else:
+        ctx: _ReadContext = _ReadContext(image=image, tokens=token_tuple, ocr=ocr)
+        evidence = _bid_amount_from_rec(ctx.rec(BID_AMOUNT_REC_REGION))
+    read_issues: tuple[str, ...] = (evidence.issue,) if evidence.issue else ()
+    return BidAmountHudObservation(
+        page=page.page,
+        round_no=page.round_no,
+        amount=evidence.amount,
+        read_ok=evidence.read_ok,
+        empty=evidence.empty,
+        issues=read_issues,
+    )
+
+
 def _image_digest(image: Image.Image) -> str:
     payload: bytes = f"{image.width}x{image.height}:{image.mode}:".encode("ascii")
     payload: bytes = payload + image.tobytes()
@@ -1106,11 +1743,15 @@ class ReadOnlyInterpreter:
             setup_hud: SetupHudObservation | None = None
             settlement_hud: SettlementHudObservation | None = None
             report_hud: ReportHudObservation | None = None
+            bid_amount_hud: BidAmountHudObservation | None = None
             if page.page is PageKind.AUCTION_ROUND:
                 round_hud: RoundHudObservation | None = read_round_hud(
                     image, tokens, self._ocr, page=page
                 )
                 issues.extend(round_hud.issues)
+                if round_hud.overlay is RoundOverlay.BID_ENTRY:
+                    bid_amount_hud = read_bid_amount_hud(image, tokens, self._ocr)
+                    issues.extend(bid_amount_hud.issues)
             elif page.page is PageKind.AUCTION_HOME:
                 setup_hud: SetupHudObservation | None = read_setup_hud(
                     image, tokens, self._ocr
@@ -1136,4 +1777,5 @@ class ReadOnlyInterpreter:
                 settlement_hud=settlement_hud,
                 report_hud=report_hud,
                 issues=tuple(issues),
+                bid_amount_hud=bid_amount_hud,
             )

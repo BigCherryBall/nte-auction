@@ -61,6 +61,9 @@ system_estimate, assets, used_instrument_this_round: InstrumentId | None
 ```
 
 `SetupObservation` 是拍卖主页的场地/角色/仪器组/可用仪器/资产观测；
+`instrument_group=None` 表示已确认当前**未装备**仪器组（主页“请选择仪器组合”
+占位；不是读取失败），此时 `available_instrument_ids` 必须为空。主界面上的
+“选择会场/仪器组弹层”等真实确认框仍需被识别为对应弹层，不能当正常准备页。
 `SettlementObservation` 含 `GameResult`（自己赢/他人赢/流拍）、胜者、成交价、
 实际价值、收益、奖励金、最终真值网格；`ReportObservation` 的等级 0 表示已退出；
 `BidAmountObservation` 是金额回读的页面/回合/金额/质量。

@@ -57,11 +57,16 @@ class PageObservation:
 
 @dataclass(frozen=True, slots=True)
 class SetupObservation:
-    """拍卖主页/准备页的场地、角色、仪器组与当前可用仪器观测。"""
+    """拍卖主页/准备页的场地、角色、仪器组与当前可用仪器观测。
+
+    ``instrument_group=None`` 表示已确认当前**未装备**仪器组（主页显示
+    「请选择仪器组合」占位；真实状态，不是读取失败）。此时
+    ``available_instrument_ids`` 必为空；中枢据此进入选择仪器组分支。
+    """
 
     venue: Venue
     assistant: AssistantRole
-    instrument_group: InstrumentGroup
+    instrument_group: InstrumentGroup | None
     available_instrument_ids: tuple[InstrumentId, ...]
     assets: int = 0
 
@@ -70,7 +75,9 @@ class SetupObservation:
             raise ValueError(f"非法 setup venue：{self.venue!r}")
         if not isinstance(self.assistant, AssistantRole):
             raise ValueError(f"非法 setup assistant：{self.assistant!r}")
-        if not isinstance(self.instrument_group, InstrumentGroup):
+        if self.instrument_group is not None and not isinstance(
+            self.instrument_group, InstrumentGroup
+        ):
             raise ValueError(f"非法 setup instrument_group：{self.instrument_group!r}")
         if not isinstance(self.available_instrument_ids, tuple):
             raise ValueError("available_instrument_ids 必须是 tuple")
@@ -81,6 +88,10 @@ class SetupObservation:
             self.available_instrument_ids
         ):
             raise ValueError("available_instrument_ids 不能重复")
+        if self.instrument_group is None and self.available_instrument_ids:
+            raise ValueError(
+                "未装备仪器组时 available_instrument_ids 必须为空"
+            )
         if (
             not isinstance(self.assets, int)
             or isinstance(self.assets, bool)

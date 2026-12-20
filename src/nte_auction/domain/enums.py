@@ -217,6 +217,7 @@ class ActionKind(Enum):
     CLEAR_BID_AMOUNT = "clear_bid_amount"
     ENTER_BID_AMOUNT = "enter_bid_amount"
     SUBMIT_BID = "submit_bid"
+    SCROLL_GRID = "scroll_grid"
     LEAVE_SETTLEMENT = "leave_settlement"
 
 

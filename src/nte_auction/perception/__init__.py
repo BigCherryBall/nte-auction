@@ -1,6 +1,7 @@
 """感知层“眼睛”：窗口定位/只读抓屏、OCR/HUD、三页网格采集与只读观察模式。
 
-P3 已完成。主要入口：
+P3 已完成并验收；P4 补强无仪器组主页/资产、出价金额回读与仪器清单读出。
+主要入口：
 - 归一化与坐标：``frame`` 的 ``Frame`` / ``normalize_frame`` / ``load_frame_file``；
 - 窗口与截图：``window.find_game_window``、``capture.find_and_capture_game``；
 - 页面/HUD：``hud.ReadOnlyInterpreter``（输入 1920×1080 RGB 客户区图）；
@@ -62,6 +63,9 @@ from .grid import (
     recognize_single_grid_page,
 )
 from .hud import (
+    BidAmountHudObservation,
+    InstrumentPanelObservation,
+    InstrumentPanelRow,
     ReadOnlyInterpreter,
     ReportHudObservation,
     ReportRowObservation,
@@ -71,13 +75,17 @@ from .hud import (
     SetupHudObservation,
     detect_self_player,
     measure_nameplate_orange_ratios,
+    read_bid_amount_hud,
+    read_instrument_panel_hud,
 )
 from .observations import (
+    INSTRUMENT_UI_LABELS,
     InfoParseResult,
     RevealedBid,
     RevealedBidKind,
     RoundDisplayMode,
     RoundHudObservation,
+    instrument_id_from_ui_text,
     merge_info_observations,
     parse_info_observations,
     parse_info_statement,
@@ -115,6 +123,7 @@ from .window import (
 
 __all__: list[str] = [
     "CaptureOutcome",
+    "BidAmountHudObservation",
     "CatalogLookup",
     "CurrentWindowCheck",
     "DEFAULT_GRID",
@@ -138,7 +147,10 @@ __all__: list[str] = [
     "GridReconciliation",
     "GridReconciliationStatus",
     "HomeOverlay",
+    "INSTRUMENT_UI_LABELS",
     "InfoParseResult",
+    "InstrumentPanelObservation",
+    "InstrumentPanelRow",
     "LegacyCatalogBridge",
     "LocatedWindow",
     "MinValueResult",
@@ -182,6 +194,7 @@ __all__: list[str] = [
     "find_game_window",
     "find_game_windows",
     "find_round_number",
+    "instrument_id_from_ui_text",
     "grid_items_from_recognized",
     "load_frame_file",
     "match_round_number",
@@ -193,6 +206,8 @@ __all__: list[str] = [
     "parse_info_statement",
     "parse_info_window",
     "reconcile_grid",
+    "read_bid_amount_hud",
+    "read_instrument_panel_hud",
     "recognize_single_grid_page",
     "recheck_located_window",
 ]

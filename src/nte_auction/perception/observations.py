@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 
-from nte_auction.domain.enums import BoxType, InstrumentId, Venue
+from nte_auction.domain.enums import BoxType, InstrumentGroup, InstrumentId, PageKind, Venue
 from nte_auction.models.bidding import AssistantRole, Player
 from nte_auction.models.catalog import Quality
 from nte_auction.models.contracts import FieldBuff
@@ -32,6 +32,11 @@ from nte_auction.perception.textutil import compact_text, token_in_region
 __all__: list[str] = [
     "HomeOverlay",
     "RoundOverlay",
+    "INSTRUMENT_UI_LABELS",
+    "instrument_id_from_ui_text",
+    "InstrumentPanelRow",
+    "InstrumentPanelObservation",
+    "BidAmountHudObservation",
     "RoundDisplayMode",
     "RevealedBidKind",
     "RevealedBid",
@@ -64,6 +69,50 @@ _KNOWN_HEADER_TEXTS: frozenset[str] = frozenset(
     | {role.value for role in AssistantRole if role is not AssistantRole.UNKNOWN}
     | {"拍卖师公开情报"}
 )
+
+# 仪器清单界面文案 → InstrumentId 的显式映射（不改 domain 枚举值）。
+# 当前版本 UI 与领域枚举存在 4 处命名差异：
+#   金品估值仪器↔GOLD_TOTAL（枚举旧值“金色总额”）、
+#   金品均价仪器↔GOLD_AVERAGE（旧值“金色均价”）、
+#   二格均价仪器↔TWO_CELL_AVERAGE（旧值“2格均价”；OCR 的“2格均价仪器”也兼容）、
+#   九格均价仪器↔NINE_CELL_AVERAGE（旧值“9格均价”）。
+# 其余同名文案一一对应。只做整段显式匹配，不做包含/模糊猜测。
+INSTRUMENT_UI_LABELS: dict[str, InstrumentId] = {
+    "大型品鉴仪器": InstrumentId.LARGE_APPRAISAL,
+    "大型尺寸仪器": InstrumentId.LARGE_SIZE,
+    "大型鉴定仪器": InstrumentId.LARGE_IDENTIFY,
+    "金品估值仪器": InstrumentId.GOLD_TOTAL,
+    "金品占格仪器": InstrumentId.GOLD_CELLS,
+    "二格均价仪器": InstrumentId.TWO_CELL_AVERAGE,
+    "紫品计数仪器": InstrumentId.PURPLE_COUNT,
+    "金品均价仪器": InstrumentId.GOLD_AVERAGE,
+    "特殊品鉴仪器": InstrumentId.SPECIAL_APPRAISAL,
+    "特殊鉴定仪器": InstrumentId.SPECIAL_IDENTIFY,
+    "超级品鉴仪器": InstrumentId.SUPER_APPRAISAL,
+    "超级尺寸仪器": InstrumentId.SUPER_SIZE,
+    "超级鉴定仪器": InstrumentId.SUPER_IDENTIFY,
+    "金品计数仪器": InstrumentId.GOLD_COUNT,
+    "至尊鉴定仪器": InstrumentId.SUPREME_IDENTIFY,
+    "九格均价仪器": InstrumentId.NINE_CELL_AVERAGE,
+}
+
+_INSTRUMENT_UI_ALIASES: dict[str, InstrumentId] = {
+    # 实机列表/使用后日志为中文“二格均价仪器”；兼容 OCR 把“二”认成阿拉伯数字。
+    "2格均价仪器": InstrumentId.TWO_CELL_AVERAGE,
+}
+
+
+def instrument_id_from_ui_text(text: str) -> InstrumentId | None:
+    """把仪器清单里的一行 UI 文案映射为 ``InstrumentId``。
+
+    仅接受 ``INSTRUMENT_UI_LABELS`` 里的整段文案（先去空白/NFKC）；
+    未知文案（如初级泛用的「微型品鉴仪器」）返回 None，绝不模糊猜。
+    """
+    compact: str = compact_text(text)
+    canonical: InstrumentId | None = INSTRUMENT_UI_LABELS.get(compact)
+    if canonical is not None:
+        return canonical
+    return _INSTRUMENT_UI_ALIASES.get(compact)
 
 
 class RoundDisplayMode(Enum):
@@ -135,6 +184,152 @@ class RevealedBid:
 def _ensure_int(name: str, value: int, minimum: int = 0) -> None:
     if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
         raise ValueError(f"{name} 必须是 >= {minimum} 的 int：{value!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentPanelRow:
+    """仪器组弹层里的一行仪器。
+
+    ``instrument_id=None`` 表示该行 UI 文案不在 ``INSTRUMENT_UI_LABELS`` 里
+    （例如初级泛用的「微型品鉴仪器」），仍保留原文但不冒充某个已知仪器。
+    """
+
+    instrument_id: InstrumentId | None
+    text: str
+    used: bool
+
+    def __post_init__(self) -> None:
+        if self.instrument_id is not None and not isinstance(self.instrument_id, InstrumentId):
+            raise ValueError(f"非法 instrument_id：{self.instrument_id!r}")
+        if not isinstance(self.text, str):
+            raise ValueError(f"InstrumentPanelRow.text 必须是 str：{self.text!r}")
+        if not isinstance(self.used, bool):
+            raise ValueError("InstrumentPanelRow.used 必须是 bool")
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentPanelObservation:
+    """拍卖主页「仪器组合」弹层（仪器清单）的结构化观测。
+
+    - ``group``：由标题与右侧仪器行共同确认的当前选中组；滚动后顶部可见行
+      不等于选中组；不在枚举/无法确认（如初级泛用、滚动失配）时为 None；
+    - ``rows``：右侧清单按纵坐标顺序；每行带映射后的 InstrumentId（或 None）、
+      原文与同行「已使用」判定；
+    - ``complete``：仅当组已确认、可见行数与 ``group.instruments`` 完全一致、
+      每行文案可映射且顺序一致、每行「已使用」状态均由 OCR 与徽标像素互证且
+      无归属不明/矛盾时为 True；
+    - ``available_instrument_ids``：**仅当 complete=True 且无阻断 issue 时**给出
+      按组顺序排列的未使用仪器；不完整/未知组时恒为空 tuple（不猜隐藏行）；
+      完整面板全部已使用时 complete=True 且为空 tuple；
+    - ``can_refill``：画面底部是否存在「一键补全」按钮；
+    - ``issues``：分组/行缺失/顺序/「已使用」归属等阻断原因。
+    """
+
+    group: InstrumentGroup | None
+    rows: tuple[InstrumentPanelRow, ...]
+    available_instrument_ids: tuple[InstrumentId, ...]
+    complete: bool
+    can_refill: bool
+    issues: tuple[str, ...] = ()
+    group_text: str = ""
+
+    def __post_init__(self) -> None:
+        if self.group is not None and not isinstance(self.group, InstrumentGroup):
+            raise ValueError(f"非法 group：{self.group!r}")
+        if not isinstance(self.rows, tuple):
+            raise ValueError("InstrumentPanelObservation.rows 必须是 tuple")
+        for row in self.rows:
+            if not isinstance(row, InstrumentPanelRow):
+                raise ValueError(f"rows 元素必须是 InstrumentPanelRow：{row!r}")
+        if not isinstance(self.available_instrument_ids, tuple):
+            raise ValueError("InstrumentPanelObservation.available_instrument_ids 必须是 tuple")
+        for instrument_id in self.available_instrument_ids:
+            if not isinstance(instrument_id, InstrumentId):
+                raise ValueError(
+                    "available_instrument_ids 元素必须是 InstrumentId："
+                    f"{instrument_id!r}"
+                )
+        if not isinstance(self.complete, bool):
+            raise ValueError("InstrumentPanelObservation.complete 必须是 bool")
+        if not isinstance(self.can_refill, bool):
+            raise ValueError("InstrumentPanelObservation.can_refill 必须是 bool")
+        if not isinstance(self.issues, tuple):
+            raise ValueError("InstrumentPanelObservation.issues 必须是 tuple")
+        for issue in self.issues:
+            if not isinstance(issue, str):
+                raise ValueError(f"issues 元素必须是 str：{issue!r}")
+        if not isinstance(self.group_text, str):
+            raise ValueError("InstrumentPanelObservation.group_text 必须是 str")
+        if not self.complete and self.available_instrument_ids:
+            raise ValueError("不完整的仪器清单不得报告 available_instrument_ids")
+        if self.complete and self.group is None:
+            raise ValueError("complete=True 时必须确认 group")
+        if self.group is not None:
+            for instrument_id in self.available_instrument_ids:
+                if instrument_id not in self.group.instruments:
+                    raise ValueError(
+                        f"available_instrument_ids 含不属于 {self.group.value} 的仪器："
+                        f"{instrument_id.value}"
+                    )
+
+
+@dataclass(frozen=True, slots=True)
+class BidAmountHudObservation:
+    """回合页出价输入层的精确金额回读（P4）。
+
+    - ``read_ok=True, empty=False``：``amount`` 是输入框内整段严格格式的精确整数
+      （``0`` 也是合法的已输入金额）；
+    - ``read_ok=True, empty=True``：输入框为空（看到「可输入范围」空位提示），
+      ``amount=0``；清空是合法状态，不是“没读到”，自动化可据此清空重输；
+    - ``read_ok=False``：非回合页、非 ``BID_ENTRY``、金额畸形、多候选/矛盾证据或
+      完全没读到；此时 ``amount=0``、``empty=False``，绝不拿推荐价、K/M 缩写或
+      可输入范围当精确金额。
+    """
+
+    page: PageKind
+    round_no: int
+    amount: int
+    read_ok: bool
+    empty: bool
+    issues: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.page, PageKind):
+            raise ValueError(f"BidAmountHudObservation.page 必须是 PageKind：{self.page!r}")
+        if (
+            not isinstance(self.round_no, int)
+            or isinstance(self.round_no, bool)
+            or self.round_no < 0
+        ):
+            raise ValueError(
+                f"BidAmountHudObservation.round_no 必须是非负 int：{self.round_no!r}"
+            )
+        if self.page is PageKind.AUCTION_ROUND:
+            if not 1 <= self.round_no <= 6:
+                raise ValueError(
+                    f"回合页的 round_no 必须在 1..6：{self.round_no}"
+                )
+        elif self.round_no != 0:
+            raise ValueError(f"非回合页的 round_no 必须为 0：{self.round_no}")
+        if not isinstance(self.amount, int) or isinstance(self.amount, bool) or self.amount < 0:
+            raise ValueError(
+                f"BidAmountHudObservation.amount 必须是非负 int：{self.amount!r}"
+            )
+        if not isinstance(self.read_ok, bool):
+            raise ValueError("BidAmountHudObservation.read_ok 必须是 bool")
+        if not isinstance(self.empty, bool):
+            raise ValueError("BidAmountHudObservation.empty 必须是 bool")
+        if not isinstance(self.issues, tuple):
+            raise ValueError("BidAmountHudObservation.issues 必须是 tuple")
+        for issue in self.issues:
+            if not isinstance(issue, str):
+                raise ValueError(f"issues 元素必须是 str：{issue!r}")
+        if self.empty and not self.read_ok:
+            raise ValueError("empty=True 只能表示 read_ok=True 的合法空输入")
+        if self.empty and self.amount != 0:
+            raise ValueError(f"空输入的 amount 必须为 0：{self.amount}")
+        if not self.read_ok and self.amount != 0:
+            raise ValueError(f"read_ok=False 时 amount 必须为 0：{self.amount}")
 
 
 @dataclass(frozen=True, slots=True)

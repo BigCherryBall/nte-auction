@@ -35,6 +35,7 @@ class RoundOverlay(Enum):
 
     NONE = "none"
     BID_ENTRY = "bid_entry"
+    INSTRUMENT_LIST = "instrument_list"
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,11 +282,17 @@ def classify_page(tokens: Sequence[OcrToken]) -> PageMatch:
 
 
 def classify_home_overlay(tokens: Sequence[OcrToken]) -> HomeOverlay:
-    """拍卖主界面/其弹层的细分；判定顺序避免把仪器组页的一键补全按钮当确认框。"""
+    """拍卖主界面/其弹层的细分；判定顺序避免把仪器组页的一键补全按钮当确认框。
+
+    主页未装备仪器组时只显示占位文案「请选择仪器组合」，它不是弹层：真正的
+    仪器组弹层必须有「内含下列仪器」等强证据（或「仪器组合」标题 + 已使用/
+    剩余等弹层元素）。只有「仪器组合」字样一律不判 INSTRUMENT_GROUP。
+    """
     text: str = tokens_compact(tokens)
     if "请选择一个拍卖场" in text:
         return HomeOverlay.VENUE_SELECT
-    if "仪器组合" in text or "内含下列仪器" in text:
+    has_group_title: bool = "仪器组合" in text and "请选择仪器组合" not in text
+    if "内含下列仪器" in text or (has_group_title and ("已使用" in text or "剩余" in text)):
         return HomeOverlay.INSTRUMENT_GROUP
     if "一键补全" in text:
         return HomeOverlay.REFILL_CONFIRM
@@ -297,8 +304,14 @@ def classify_home_overlay(tokens: Sequence[OcrToken]) -> HomeOverlay:
 
 
 def classify_round_overlay(tokens: Sequence[OcrToken]) -> RoundOverlay:
-    """回合页里的出价输入弹层（确认出价 + 请输入你愿意出的价格）。"""
+    """回合页里的弹层：仪器列表 / 出价输入层（确认出价 + 请输入你愿意出的价格）。
+
+    两个弹层互斥；「仪器列表」先判，即使 OCR 同时带出价层文字也不会把仪器列表
+    误当 BID_ENTRY。
+    """
     text: str = tokens_compact(tokens)
+    if "仪器列表" in text:
+        return RoundOverlay.INSTRUMENT_LIST
     if "确认出价" in text and "请输入你愿意出的价格" in text:
         return RoundOverlay.BID_ENTRY
     return RoundOverlay.NONE

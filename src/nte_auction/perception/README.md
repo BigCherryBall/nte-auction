@@ -1,7 +1,8 @@
-# 感知层（眼睛）——P3 实现与使用说明
+# 感知层（眼睛）——P3/P4 实现与使用说明
 
-> 状态：**P3 已完成，等待验收（2026-12-19）**。只读获取并组装模型输入；不点击、
-> 不滚动、不激活窗口、不写对局历史库。真实手（输入）、存储与 UI 分别属于 P4/P5/P6。
+> 状态：**P3 已完成并验收；P4 的感知读出补强已完成待验收（2026-12-20）**。只读获取
+> 并组装模型输入；不点击、不滚动、不激活窗口、不写对局历史库。真实手（输入）见
+> [agent/README.md](../agent/README.md)，存储与 UI 分别属于 P5/P6。
 >
 > 相关文档：[领域对象](../domain/README.md)、[适配器](../adapter/README.md)、
 > [自动化中枢](../automation/README.md)、[模型契约](../models/README.md)、
@@ -35,8 +36,9 @@ src/nte_auction/perception/
 ├─ README.md               # 本文
 ```
 
-第三方许可见 §10。`vendor/grid_recognizer.py` 与 `vendor/ocr.py` 只作为被内部
-桥接的第三方算法/资源，不是本仓契约；新代码不通过 vendor 的类型/字典外泄。
+`vendor/grid_recognizer.py` 与 `vendor/ocr.py` 只作为被内部桥接的第三方算法/
+资源，不是本仓契约；新代码不通过 vendor 的类型/字典外泄，来源/许可元数据随原
+文件保留。P4 新增内容见 §10。
 
 ## 2. 一帧与坐标（`frame.py` / `window.py` / `capture.py`）
 
@@ -416,6 +418,11 @@ P1–P3 默认套件共 **368 项**：P1 69 + P2 94 + P3 205（帧/坐标 48、O
 跳过 2 项（游戏未运行时实机窗口定位；需显式开启的全量页面分类）。全部通过时
 约为 100~120 秒（OCR 真实图测试为主）。
 
+P4 另增 `tests/test_perception_p4.py`（59 项：P4 读出/适配）；与 `agent` 58 项
+一起，当前 P1–P4 全量套件 485 项通过，游戏窗口在运行时 skipped=1（仅可选全量
+OCR 回放），详见根 README 与验收汇报。P4 实机采集截图在
+`tests/fixtures/p4_extra/`（21 张 1920×1080 客户区图）。
+
 - `test_perception_frames`：坐标往返/裁剪/缩放/窗口定位/只读抓屏守卫。
 - `test_perception_hud`：页面分类、金额/历史/公示/情报纯解析 + 代表图真实 OCR。
 - `test_perception_grid`：对齐/覆盖/转换/227 旧名桥/最低价/对账/三组真实图 +
@@ -450,11 +457,16 @@ P1–P3 默认套件共 **368 项**：P1 69 + P2 94 + P3 205（帧/坐标 48、O
   `recheck_located_window`, `capture_client`, `find_and_capture_game`, `CaptureOutcome`。
 - `ocr`: `OcrToken`, `OcrRegion`, `OcrReader`, `RapidOcrReader`。
 - `page`: `classify_page`, `classify_home_overlay`, `classify_round_overlay`,
-  `PageMatch`, `HomeOverlay`, `RoundOverlay`, `find_round_number`.
+  `PageMatch`, `HomeOverlay`, `RoundOverlay`（含 `INSTRUMENT_LIST`）,
+  `find_round_number`.
 - `hud`: `ReadOnlyInterpreter`, `ScreenRead`, `RoundHudObservation`,
   `RoundDisplayMode`, `RevealedBid`, `RevealedBidKind`, `SetupHudObservation`,
   `SettlementHudObservation`, `ReportHudObservation`, `ReportRowObservation`,
-  `detect_self_player`.
+  `detect_self_player`, `read_bid_amount_hud`, `read_instrument_panel_hud`,
+  `BidAmountHudObservation`, `InstrumentPanelObservation`,
+  `InstrumentPanelRow`。
+- `observations`: `INSTRUMENT_UI_LABELS`, `instrument_id_from_ui_text`（P4 仪器
+  文案→枚举显式映射）；`RoundOverlay` 等页面枚举由 `page` 导出。
 - `grid`: `merge_grid_pages`, `recognize_single_grid_page`, `reconcile_grid`,
   `grid_items_from_recognized`, `evaluate_grid_coverage`, `GridCaptureResult`,
   `GridReconciliationStatus`, `GridGeometry`, `DEFAULT_GRID`.
@@ -463,18 +475,21 @@ P1–P3 默认套件共 **368 项**：P1 69 + P2 94 + P3 205（帧/坐标 48、O
   `describe_screen`, `describe_grid`, CLI `main`。
 - `adapter.perception`: 见 §5。
 
-## 9. 已知限制与后续（P3 验收边界）
+## 9. 已知限制与后续（P3 遗留 + P4/P7 更新）
 
-1. **只读；无输入手**。不点击/滚动/激活，`--live` 窗口不在前台直接拒绝。网格三页
-   采集需要 P4 把滚动条准确滚到顶/中/底；当前 P3 只接受符合协议的 3 张图。
+1. **本包仍只读；输入由 `agent` 提供**。`perception` 不点击/滚动/激活，`--live`
+   窗口不在前台直接拒绝。P4 的真实手 `agent.GameHand` 已提供滚动条定点采页
+   （0/8/15 行）与全部固定动作，见 [agent/README.md](../agent/README.md)；P7 仍需
+   把它们接入真实 `EyePort`/采集编排。本包只接受符合协议的 3 张同回合图。
 2. **实机只读核对的覆盖范围**：`--live` 已成功只读当前拍卖主界面和 R1 回合
    单帧（公开情报面板可见，但该两局只显示“随机展示…”提示，未解析到
    `InfoObservation` 数值条目；顶部网格可见），全程无输入。P3 不滚动，因此**没有**在同一次
    实机进程里连续抓取三页；完整三页网格、对账和模型重放来自本轮在真实游戏里
    拍下的 `网格-顶/中/底.png` 离线回放。若验收要求“同一轮实机三次滚动抓屏”，
-   需要 P4 的滚动动作/滚动条落点能力配合后再做（当前不属于 P3）。
+   P4 已由 `agent.GameHand.scroll_grid` 提供滚动条定点落点，并在实机单步中验证
+   顶/中/底三页（0/8/15 行）；自动整局内“同轮三次抓屏+合并”仍需 P7 接线。
 3. **完整网格协议的边界**：首=顶、末=底是采集协议假设；若底页未真正滚到底，
-   coverage/对账可能错判，需 P4 点击/滚动校验或人工确认。中间页必须与至少一页
+   coverage/对账可能错判，需 P7 用眼睛校验对齐/覆盖或人工确认。中间页必须与至少一页
    有足够重叠，否则无法对齐。`merge_observed_grid` 只校验同一 batch、质量可信、
    来源一致；三页回合号由 CLI 逐页 OCR 校验。库调用方直接使用 `merge_grid_pages`
    时 round/estimate/buff 是声明值，必须自行保证同回合。
@@ -485,28 +500,28 @@ P1–P3 默认套件共 **368 项**：P1 69 + P2 94 + P3 205（帧/坐标 48、O
    官方角色名（截图显示“下午茶”等技能名），局内 `assistant=UNKNOWN`；Setup/结算
    可读“小吱”等。adapter 允许由上一帧 Setup 提供本人 assistant。其它玩家的
    assistant 未解析；`instrument_history` 仅占位 0（现行模型不参与计算）。
-   **`used_instrument_this_round` 在 P3 没有可靠画面来源，默认 None**；P4/P7 需
+   **`used_instrument_this_round` 在画面中没有可靠来源，默认 None**；P7 需
    由“刚发出的仪器动作/回执”确认（adapter 已预留显式参数），否则道具效果确认
    无法从真实适配器升级为 CONFIRMED。
 6. **天黑了历史槽**：只验证了公示动画里的“第N名”（complete/partial）与正常局
    金额槽；下一回合正常槽位显示“第N名”的历史读取按容错逻辑实现，但没有本轮
-   截图夹具，P4/P7 实机需确认。更重要的是：**DARK R2+ 的 `bidding_history` 是
+   截图夹具，P7 实机需确认。更重要的是：**DARK R2+ 的 `bidding_history` 是
    名次而非金额**，`BiddingModelInput.own_bidding_history` 必须由调用方另行提供
    本人实际出价金额（本人自己的出价记录）；未提供时 `bidding_input_from_read` /
    `build_bidding_input` 直接拒绝，不拿名次冒充金额。估价输入/回归不受影响。
    **集成缺口**：P2 的 `round_flow` 目前仍按原四参调用 `build_bidding_input`，
    尚无实际金额生产者；P7 接线前 DARK R2+ 会安全失败为 `BIDDING_FAILED`，不能
-   视为可端到端运行。P2 的 DARK 集成测试只覆盖 R1。P4/P7 应从本人出价计划/
+   视为可端到端运行。P2 的 DARK 集成测试只覆盖 R1。P7 应从本人出价计划/
    动作记录建立实际金额列表并传入（不能继续用名次）。
 7. **举报映射**：当前举报页只列 3 名对手、不含自己；要求昵称唯一匹配，匹配失败
    或重名一律拒绝（不再按位置猜）。若 UI 调换顺序/允许4行/昵称重复，需要重新
    提供夹具与映射规则。等级 `0` 必须数字且同一框二次重读仍为 0；`O/o/〇/○`
    等歧义字形不猜成 0。
-8. **出价面板输入框回读**：P3 不实现 `read_bid_amount`（P3 任务未要求金额回读，
-   现有截图只有弹层打开状态）；只有 `BID_ENTRY` 标记与玩家历史读取。P4 接入
-   输入/回读时需补。
+8. **出价面板回读**：P4 已补 `read_bid_amount_hud` / `ScreenRead.bid_amount_hud`
+   与适配器 `bid_amount_observation_from_read`，见 §10.4；真实 `EyePort` 接线
+   仍属 P7。生产手提交前仍要求中枢完成回读一致。
 9. **性能**：全图 OCR ~3~4s/张；三页网格 ~1s（旧/新）/4.2s（结算密集勾选图）。
-   没有像素指纹轮询、检测区域裁剪优化；实时轮询需 P4/P7 前优化，P3 只读观察
+   没有像素指纹轮询、检测区域裁剪优化；实时轮询需 P7 前优化，P3 只读观察
    和离线回放不承诺帧率。
 10. **窗口/多屏**：`PixelPoint` 非负，负屏幕坐标（左侧副屏/最大化的不可见边框）
    不支持；只验证了 1920×1080 窗口化 + DPI aware 的当前游戏。独占全屏/其它
@@ -531,3 +546,112 @@ P1–P3 默认套件共 **368 项**：P1 69 + P2 94 + P3 205（帧/坐标 48、O
 17. **历史/资产等冲突**：历史槽全图与局部冲突已 fail-closed；其它字段优先
     rec-only，全图仅兜底，未逐项记录“两者同时可读但冲突”。adapter 只接受
     HUD 报告的 issues；若未来增强区域 OCR，应为 buff/估价/资产等补冲突规则。
+
+## 10. P4 感知读出补强（2026-12-20）
+
+P4 只补“手里需要、眼睛原来没有”的读出；本包仍不导入输入/不点击。真实夹具见
+`tests/fixtures/p4_extra/`（本轮实机采集的 21 张 1920×1080 客户区截图）。
+
+### 10.1 主页/回合弹层与资产修正
+
+- **无仪器组主页不是弹层**：`classify_home_overlay` 不再见到“仪器组合”就判
+  `INSTRUMENT_GROUP`。主页正常占位“请选择仪器组合”判 `NONE`；真实仪器组弹层
+  需 `内含下列仪器`，或“仪器组合”标题且出现已使用/剩余等弹层元素。
+  `拍卖主界面-无仪器组.png` 实测：`AUCTION_HOME / 海贝场 / 小吱 / group=None /
+  assets=221,846,547 / issues=()`。`SetupHudObservation` 新增
+  `instrument_group_absent_confirmed: bool=False`：`True` 才表示“确认未装备”，
+  `False` 且 group=None 仍按未读到处理。
+- **资产同行关联**：`_read_setup_assets` / `_read_assets` 改为标签“我的资产”
+  同一行右侧的合法精确金额 token（不要求紧邻、不依赖 token 顺序），仍保留
+  rec-only 兜底；`低保金`、推荐出价、可输入范围等不会被误当资产。覆盖真实截图
+  中 token 顺序为 `我的资产 → 低保金 → 221,846,547` 的情况。
+- **局内仪器列表弹层**：`RoundOverlay` 新增 `INSTRUMENT_LIST`；
+  `classify_round_overlay` 先判“仪器列表”再判出价输入层。该帧仍会有玩家名被
+  面板遮挡等 HUD issues；`round_observation_from_read` 已按 `overlay!=NONE`
+  拒绝，绝不把仪器列表帧当完整回合快照。
+
+### 10.2 仪器清单与可用仪器（`read_instrument_panel_hud`）
+
+- 新增 `INSTRUMENT_UI_LABELS`（16 项显式映射）、`instrument_id_from_ui_text`。
+  不改 domain 的 `InstrumentId` 枚举值；当前 UI 与旧值的对应：
+  `金品估值仪器→GOLD_TOTAL`（旧“金色总额”）、`金品均价仪器→GOLD_AVERAGE`
+  （旧“金色均价”）、`二格均价仪器→TWO_CELL_AVERAGE`（旧“2格均价”；同时兼容
+  OCR 的 `2格均价仪器`）、`九格均价仪器→NINE_CELL_AVERAGE`（旧“9格均价”）。
+  实机列表/使用后日志原文为“二格均价仪器”（中文“二”），以该原文为准。
+- 新增 `InstrumentPanelRow(instrument_id, text, used)` 与
+  `InstrumentPanelObservation(group, rows, available_instrument_ids, complete,
+  can_refill, issues, group_text)`；`read_instrument_panel_hud` 仅在
+  `AUCTION_HOME + INSTRUMENT_GROUP` 时解析。规则：
+  - **当前组由标题与右侧仪器行共同确认**：列表可滚动，顶部 y≈220–300 的可见
+    标题可能是滚上来的普通列表项，不等于当前选中组。右侧行必须能按顺序与
+    标题/某一组一致；`拍卖主界面-仪器组弹层-底部.png` 这类“顶部可见高级品鉴、
+    右侧仍是初级泛用”的滚动帧现在得到 `group=None`、阻断 issue，不再报错组；
+  - **“已使用”同时核验 OCR 同行归属与逐行徽标像素**：已使用行徽标区暗像素
+    占比≈0.89/平均亮度≈70，未使用行同区域≈0/≈176；像素无法判定或 OCR 与像素
+    矛盾都记 issue、不报 available。OCR 漏掉“已使用”文字时仍能由像素识别该行
+    已使用（不再把“没读到文字”当作未使用）；
+  - 行顺序与 `InstrumentGroup.instruments` 完全一致、全部行可映射、组可确认、
+    每行使用状态均由像素/OCR 确认且无歧义，才 `complete=True`；
+  - `available_instrument_ids` **仅 complete 且无阻断 issue** 时给出未使用项，
+    否则恒为空，绝不把被遮住的第 6 行猜成可用；**完整面板全部已使用时**
+    `complete=True, available=()`、`can_refill=True`；
+  - `can_refill` 来自画面是否出现“一键补全”；
+  - 未知组（如初级泛用）`group=None, complete=False`，保留可读行但不硬映射。
+- 实测：
+  - `拍卖主界面-仪器组部分使用.png`：`GENERAL_ADVANCED`，5/6 行可见，
+    `大型品鉴仪器` used=True，其余可见行未用；`complete=False`、
+    `available=()`、`can_refill=True`（隐藏的 `二格均价仪器` 不报可用）；
+    面板 issues 也并入 `SetupHudObservation.issues`/`ScreenRead.issues`，顶层不再
+    以“干净读取”外观出现。
+  - 旧夹具至尊组使用后：5/5 完整，`超级品鉴仪器` 与 `超级鉴定仪器` used=True，
+    `available=(SUPREME_IDENTIFY, SUPER_SIZE, NINE_CELL_AVERAGE)`，
+    `complete=True`、`can_refill=True`、issues=()。
+- `SetupHudObservation` 末尾新增可选
+  `instrument_panel: InstrumentPanelObservation | None = None`；
+  `read_setup_hud` 在真实仪器弹层填充。`ScreenRead` 仍不自动打开弹层。
+
+### 10.3 未装备仪器组的领域适配
+
+- 领域 `SetupObservation.instrument_group` 允许 `None`（引用类型；**未装备**
+  不是值类型缺失）；此时 `available_instrument_ids` 必须为空。
+- `setup_observation_from_read`：要求 `overlay=NONE`；group=None 时必须
+  `instrument_group_absent_confirmed=True` 且 `available_instrument_ids` 为空，
+  否则拒绝。group 已确认且需要报可用时，可显式传非空 `available_instrument_ids`；
+  **完整面板确认全部已使用**时必须传 `instrument_panel=完整 InstrumentPanelObservation`
+  （`complete=True`、组与 HUD 一致、无 issue），此时 `available=()` 合法；
+  仅传空 tuple 而无限定面板证据仍拒绝（空 tuple 不能区分全已使用与没读到）。
+  真实“无仪器组”主页可映射为
+  `venue=海贝场, assistant=小吱, instrument_group=None, available=(), assets=
+  221,846,547`。P2 `_prepare_setup` 原有的 `setup.instrument_group != config...`
+  判断因此可进入选择仪器组分支；真实读取可用仪器的编排仍属 P7（见 §9.1 与
+  `agent/README.md` §8）。
+
+### 10.4 出价金额回读（`read_bid_amount_hud`）
+
+- 新增 `BidAmountHudObservation(page, round_no, amount, read_ok, empty, issues)`；
+  仅 `AUCTION_ROUND + BID_ENTRY` 可 `read_ok=True`。输入框区域整段严格整数；
+  `K/M` 缩写、推荐价、可输入范围、畸形金额、多精确候选/矛盾证据均拒绝。
+  合法空输入（看到“可输入范围”空位且无金额）为 `read_ok=True, empty=True,
+  amount=0`；未读到为 `read_ok=False, empty=False, amount=0`。“可输入范围”
+  必须整段就是 `0~数字` 空位提示；夹带额外金额（如 `... 123,456`）在 token 与
+  rec-only 两条路径都拒绝，不再误判为空输入。
+- `ReadOnlyInterpreter.interpret` 仅在出价输入层填充 `ScreenRead.bid_amount_hud`；
+  `adapter.perception.bid_amount_observation_from_read(read, quality)` 再转成领域
+  `BidAmountObservation`（携带帧的 stable/foreground/window_ok，交由中枢
+  `is_trustworthy` 判断；读取失败/页回合不符返回 None，不猜金额）。真实读数：
+  `已输入123456.png→amount=123456, empty=False`；`打开/已清空→amount=0,
+  read_ok=True, empty=True`；绿色 `123.46K`、推荐 `150,000`、范围上限
+  `221,854,249` 均未被当精确金额。
+- P4 感知仍不比较“回读金额==提交目标”或资产上限（中枢 `_verify_amount` /
+  出价安全门负责）；真实 `EyePort.read_bid_amount` 接线属 P7。
+
+### 10.5 测试与 P4 边界
+
+- 新增 `tests/test_perception_p4.py`：现 **59 项**（整页/资产/仪器面板/组分辨/
+  像素徽标/全已使用/金额/Setup 可空组/全已使用适配/bid→领域适配）；与
+  `test_perception_hud/adapter/cli` 一并运行通过。全量 P1–P4 为 485 项，日志见验收报告。
+- 仍未解决/不属于感知：滚动后顶部可见项不再被当作选中组（现在 fail-closed），
+  但单帧不能看到被遮住的仪器行；真实读取可用仪器仍需 P7 打开/滚动/回顶/关闭
+  的编排。`used_instrument_this_round` 不从局内日志猜；
+  `read_setup` 自动打开/关闭仪器面板与 P2 引擎接线仍属 P7。DARK R2+ 金额、
+  真实匹配/加载超时预算见 `agent/README.md` §8。
