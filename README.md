@@ -1,11 +1,15 @@
 # nte-auction（异环《即刻落槌》竞拍辅助）
 
-《异环》「即刻落槌」竞拍玩法的辅助工具。当前处于 **P1–P5 已验收、P6 已完成并提交
-验收** 阶段：P1 模型/公共契约、P2 领域对象/中枢状态机/动作账本、P3 感知层“眼睛”
-与真实适配器、P4 真实手、P5 SQLite 对局历史库均已验收；P6 的 PySide6 三标签
-桌面 UI（主界面/自动拍卖/对局数据）、显式模型目录与 `RunProvenance` 装配、运行
-宿主/停止/单实例锁与完整只读历史页已完成并提交验收。下一步为 **P7 联调、验收与
-打包**（P6 待验收，尚未开始 P7）。
+《异环》「即刻落槌」竞拍玩法的辅助工具。当前处于 **P1–P6 已验收、P7 实现与实机
+调试进行中** 阶段：P1 模型/公共契约、P2 领域对象/中枢状态机/动作账本、P3 感知层
+“眼睛”与真实适配器、P4 真实手、P5 SQLite 对局历史库、P6 PySide6 三标签桌面 UI
+与运行宿主均已验收。P7 已接入真实 `EyePort`/`HandPort`、会话工厂、预检/自检、
+日志与 UI 实机运行态，并完成区域的性能重构与多轮受控实机调试；**尚未完成整局
+实机验收、源码冻结与最终 exe 重建**，当前 `dist/` 为旧构建。2026-12-20 18:xx
+已按最新官方清单合入 **JSON 仪器图鉴（6 组/20 仪器/顺序/费用）**与**单面板
+实时准备编排**（先补全当前组再切目标组、小区域 OCR 等待），合入后尚未实机
+复测；打包按用户要求暂停，等代码调好后再重建。真实状态、证据与
+边界以 [docs/P7实现报告.md](docs/P7实现报告.md) 为准。
 
 ## 当前完成部分
 
@@ -17,6 +21,7 @@
   - [src/nte_auction/domain/README.md](src/nte_auction/domain/README.md)：只读领域对象、策略结果、动作回执与对局记录
   - [docs/P5实现报告.md](docs/P5实现报告.md)：P5 速览（契约、接口、P6/P7 用法、边界与模型快照契约）
   - [docs/P6实现报告.md](docs/P6实现报告.md)：P6 速览（桌面 UI、模型目录/溯源、运行宿主、历史页、测试与 P7 边界）
+  - [docs/P7实现报告.md](docs/P7实现报告.md)：P7 速览（真实接线、实机调试、性能定位、bug1 仪器确认流程、打包与边界）
   - [src/nte_auction/app/README.md](src/nte_auction/app/README.md)：应用层：路径/模型目录/草稿映射/快照溯源/历史服务/AutoRunWorker/单实例锁
   - [src/nte_auction/ui/README.md](src/nte_auction/ui/README.md)：桌面 UI：三标签、自动拍卖表单与状态、对局数据页、主题/入口与测试
   - [src/nte_auction/automation/README.md](src/nte_auction/automation/README.md)：神经中枢分块、两级状态机、安全门、时间预算、动作账本与停止语义
@@ -73,13 +78,15 @@
   - 运行溯源：`RunConfig.provenance`（可选 `RunProvenance`）保存应用/图鉴/权重/校准/布局版本与两个 `ModelSnapshot`；出价模型契约新增只读 `config_snapshot()`，`simple_linear` 从实际设置输出全部 11 个参数；未装配/未提供时明确为“未采集”，不伪造默认值；
   - 边界：P5 交付时无 UI/真实装配/P7 路径与版本采集；P6 已接入对局数据页与模型/溯源装配，真实 Eye/Hand、整局运行与打包仍属 P7。最后一回合对手出价、DARK 对手金额、他人逐回合道具当前上游不可得，不补造；跨进程未落库崩溃按用户决定不设 outbox，只损失当前一局。详细 schema、API 与边界见 [src/nte_auction/storage/README.md](src/nte_auction/storage/README.md) 与 [docs/P5实现报告.md](docs/P5实现报告.md)；
 - **桌面 UI 与应用层** `src/nte_auction/ui/`、`src/nte_auction/app/`（P6）
-  - PySide6 6.12 三标签桌面端：**主界面**（欢迎/版本/更新说明/环境状态/开始前核对，无必要配置输入）；**自动拍卖**（完整表单、运行状态、最后错误、开始/停止）；**对局数据**（只读筛选/分页/列表/完整结构化详情/真值藏品统计）；
-  - 自动拍卖表单：场地/角色（显式占位不替用户猜）/仪器组；`ModelCatalog` 显式模型目录与只读介绍（`single_cell_average` 的 `standard/conservative/aggressive` 配置档、`simple_linear` 高级参数）；公共预算（修正系数 %→`budget_ratio`、修正值、特别关注藏品预算六项）与模型私有参数不重复；退出策略/六回合阈值、举报逃跑判定（默认关）、一次性启动确认；
+  - PySide6 6.12 三标签桌面端；**2026-12-20 按用户反馈重做 UI**（紧凑、无滚轮调值、无模型私有参数界面）：**主界面**为欢迎标题 + 单行就绪摘要（就绪 pill、估价/出价模型名、图鉴数与两个入口）；**自动拍卖**为紧凑配置 + 状态条；**对局数据**为紧凑四行筛选 + 分页列表 + 面向用户的摘要详情 + 真值藏品统计；
+  - 自动拍卖表单：基础三字段/模型与配置档/预算修正与六项特别预算/退出策略与 R1~R6 阈值/举报开关/R1~R5 道具/最多连续局数与一次性确认均压紧同排；**原“出价模型高级参数”（11 项，含“天黑了”R1~R6 百分比）整块从界面移除**，`collect_draft` 固定取所选目录模型的 `default_settings`（后端配置能力按用户指示后续再删）；按重发的原提示词恢复 **? 帮助图标**（估价/出价模型、使用道具、总格数、举报逃跑判定、出价修正值与系数、特别关注藏品预算）和**所选模型只读介绍**；其余旧长帮助/口径/检查清单/更新说明全部删除；
+  - **全局滚轮**：`ui/wheel_guard.py` 拦截数值框、下拉、日期与标签栏（含其内部编辑器）的滚轮并转发给所在滚动区；滚动时不会改值，表格/详情滚动与键盘/程序性设置不受影响；
   - R1~R5 道具页（**无 R6 道具页**，R6 恒 `no_instrument`）：有序勾选/顺序号/上移下移/取消重选排最后；直接使用/条件使用/候补；最多 3 条条件（6 类条件、完整 25 形状、6 品质、箱子/buff、0=不设限、不限制互斥）与 ALL/ANY；仪器组变更清理失效道具并提示；未选道具时方式置灰、只条件模式显示条件区；运行中锁表单；开始防重复、停止在安全检查点生效；
   - 应用层：`ModelCatalog`/`assemble_models` 从**实际模型**生成快照与 `RunProvenance`（应用/图鉴 schema+规范摘要/权重摘要/校准/布局版本；`provenance=None` 明确未采集）；`build_run_config` 把草稿映射为不可变 `RunConfig` 并聚合字段级中文错误；`AutoRunWorker` 单 daemon 工作线程 + `poll()` 增量事件/终态，run_id 隔离、停止/重启/异常/关闭有测试；运行中关闭窗口会请求安全停止并在终态后自动关闭；Windows 命名互斥量单实例锁；
-  - 对局数据页：本地自然日→UTC aware 闭区间、全部筛选字段/范围/负收益/空 vs 0 校验、分页保持已提交筛选、详情覆盖结算/完整配置/provenance/每回合快照与决策动作/真值网格、EXITED 不伪造结算/真值、同筛选跨页真值统计、空态/错态/坏库不崩溃、HTML 转义；详情/列表只读；
-  - P6 新增 **236 项测试**（应用层 123：目录 15、草稿映射 16、runner 30、单实例 9、bootstrap 4、历史服务 49；UI 113：自动拍卖 65、历史 34、shell 9、主界面 5）；P6 合计见根 README §测试与 [P6实现报告](docs/P6实现报告.md)；
-  - **P6 边界**：真实 `EyePort`/`HandPort`、会话工厂、动作账本与游戏未接线（属 P7）；当前点击“开始自动拍卖”只会完成校验/构建并显示“P6 未接线，未向游戏发送任何输入”，不会操作游戏；无实机 UI 验证/打包。`TimingConfig`、`max_games`、`required_min_assets` 未在 P6 界面暴露（默认/0）；估价私有规则/权重不做通用表单编辑（配置档 + 完整快照）；历史页无导出/排序/时区选择/异步查询；单实例仅当前 Windows 用户会话。详见 [app/README.md](src/nte_auction/app/README.md)、[ui/README.md](src/nte_auction/ui/README.md) 与 [P6实现报告](docs/P6实现报告.md)；
+  - 对局数据页：本地自然日→UTC aware 闭区间、全筛选/负收益/空 vs 0 校验、分页保持已提交筛选；**详情改为用户摘要**（结果、购买方、成交/实际价值/收益/奖励金、对局设置显示名、关键回合表、最终真值藏品），删除 `RunConfig` 明细、`RunProvenance`/参数快照、原始快照/动作回执/英文枚举/口径注脚；EXITED 只说明退出且不伪造结算/真值；同筛选跨页真值统计、空态/错态/坏库不崩溃、HTML 转义；列表/详情只读；
+  - P6 原 **236 项测试**为历史计数（见 [P6实现报告](docs/P6实现报告.md)）；UI 重做后的测试/验证见 [P7实现报告](docs/P7实现报告.md) §5.5 与 §6；
+- **P6 边界（历史，已由 P7 部分接线）**：P6 交付时真实 `EyePort`/`HandPort`、会话工厂、动作账本与游戏未接线；P7 已接入（见下一条与 [P7实现报告](docs/P7实现报告.md)）。P6 未暴露的 `required_min_assets` 在 P7 仍未暴露；`max_games` 已在 P7 自动拍卖页暴露（默认 1）；`TimingConfig` 仍未暴露。估价私有规则/权重不做通用表单编辑（配置档 + 完整快照）；历史页无导出/排序/时区选择/异步查询；单实例仅当前 Windows 用户会话。详见 [app/README.md](src/nte_auction/app/README.md)、[ui/README.md](src/nte_auction/ui/README.md) 与 [P6实现报告](docs/P6实现报告.md)；
+  - **P7（进行中，未验收）**：真实 `GameEye`/`GameHand`/`RealRunSessionFactory`、环境预检与启动自检、运行日志/失败帧、单实例/停止语义、UI 实机运行态、打包脚本与离线校验已实现；感知补强：结算勾选徽章遮罩 EXACT、R2 历史 K/M 缩写/0/合法小出价 1、结算可选胜者帮手、仪器实际卡片核对；性能：快速区域探针（页面约 95ms、金额回读约 61ms）、三页网格只抓屏+模板合并（约 1.15s）、回合页单次全图 OCR 与 1.5s 观察缓存，game4 无道具 R1 从页面确认到提交约 18.5s（旧 game2 约 51.3s）。**最新合入**：`resources/database/instruments.json` 成为唯一仪器图鉴（6 组/20 仪器/组内顺序/费用/说明，枚举/UI/策略/打包自动跟随；删除旧 `仪器.txt`）；`LiveSetupController` + `SetupPreparationPort` 接入真实会话，单面板按“先补全当前组→重载/滚动→目标组名+右侧前 5 行仪器指纹核对→使用/仅购买时确认→回主页确认”准备，含稳定抓屏 + 小区域 OCR 只读轮询与延迟等待；**2026-12-20 19:xx 按用户反馈重做 UI**（见上）。**UI 重做后尚未实机复测**；实机此前已跑到 R1 出价提交、R2 流程与结算读取，**尚无成功保存整局记录**，R2+ 完整流程、退出/补全/多局、最终 exe 与自检待完成。详见 [P7实现报告](docs/P7实现报告.md)；
 
 ## 目录结构
 
@@ -105,17 +112,29 @@ src/nte_auction/
 ├─ automation/             神经中枢：状态机、纯策略、安全账本、时间预算、端口
 ├─ storage/                SQLite 对局历史库（schema/迁移、写入、只读查询、溯源）
 └─ resources/
-   ├─ database/            原始图鉴/技能/仪器文本资料
+   ├─ database/            图鉴 SQLite、仪器图鉴 instruments.json（唯一数据源）、技能/藏品文本资料
    └─ models/              共用图鉴 JSON 与估价模型配置
 ```
 
 ## 测试
 
 ```bash
-PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_average tests.test_bidding tests.test_model_snapshot tests.test_valuation_snapshot tests.test_bidding_simple_linear tests.test_automation_engine tests.test_automation_policies tests.test_action_ledger tests.test_adapter_inputs tests.test_automation_integration tests.test_perception_frames tests.test_perception_hud tests.test_perception_grid tests.test_perception_adapter tests.test_perception_live_guard tests.test_perception_replay tests.test_perception_cli tests.test_agent_guard tests.test_agent_hand tests.test_perception_p4 tests.test_storage_store tests.test_storage_query tests.test_storage_provenance tests.test_storage_stress tests.test_storage_integration tests.test_app_model_catalog tests.test_app_config_builder tests.test_app_runner tests.test_app_single_instance tests.test_app_bootstrap tests.test_app_history tests.test_ui_home tests.test_ui_auto_page tests.test_ui_history tests.test_ui_shell -q
+PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_average tests.test_bidding tests.test_model_snapshot tests.test_valuation_snapshot tests.test_bidding_simple_linear tests.test_automation_engine tests.test_automation_policies tests.test_action_ledger tests.test_adapter_inputs tests.test_automation_integration tests.test_perception_frames tests.test_perception_hud tests.test_perception_grid tests.test_perception_adapter tests.test_perception_live_guard tests.test_perception_replay tests.test_perception_cli tests.test_agent_guard tests.test_agent_hand tests.test_perception_p4 tests.test_storage_store tests.test_storage_query tests.test_storage_provenance tests.test_storage_stress tests.test_storage_integration tests.test_app_model_catalog tests.test_app_config_builder tests.test_app_runner tests.test_app_single_instance tests.test_app_bootstrap tests.test_app_history tests.test_ui_home tests.test_ui_auto_page tests.test_ui_history tests.test_ui_shell tests.test_ui_wheel_guard tests.test_ui_layout_contract -q
 ```
 
 默认 P1–P6 套件共 **850 项测试通过**（P1–P5 原有 614 + P6 新增 236；194.7 秒）。
+**P7 后全量（UI 重做前历史记录，2026-12-20 18:21）**：
+`PYTHONPATH=src QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -B -m unittest discover -s tests -p "test_*.py" -q`
+→ **1017 项：1016 通过、4 跳过、1 失败（331.379 秒）**。唯一失败是旧
+`dist/妮夏宝贝.exe` 的静态校验：旧归档缺少新 `instruments.json`（用户要求暂停
+打包后的预期旧构建差异；源码/离线测试本身通过）。P7 新增覆盖包括真实接线/
+路径自检/UI 运行态/打包静态校验/快速探针/真实回合与结算夹具/bug1 顺序/限次失败/
+JSON 仪器图鉴/单面板实时准备等；跳过项为需显式开启的旧版全量 OCR 回放与实机
+exe 自检。此前 bug1 回归为 994 项通过、skipped=5（见 P7 报告 §6）。
+**2026-12-20 UI 重做（含 20:22 按原提示词补正）后**：UI 六个模块 **128 项 OK**（25.5 秒；含滚轮、紧凑布局、
+帮助图标/模型只读介绍、历史摘要/转义、无旧长文案）；应用/自检/P7 runtime **130 项 OK**（15.5 秒）。全量
+`unittest discover` 在本机被游戏高负载拖慢，两次运行 >17 分钟未结束且无失败输出，本轮
+未完成，不作全量通过结论；游戏空闲后应按全量命令补跑（详见 [P7 实现报告](docs/P7实现报告.md) §6）。
 P4 计数：agent 守卫/手 58 + P4 感知/适配 59；P5 存储 71 = 核心 34 + 查询 23 +
 溯源 11 + 压力/并发 2 + P2 引擎真实集成 1。P6 计数：应用层 123 + UI 113（见上
 与 [P6实现报告](docs/P6实现报告.md)）。运行 `skipped=1`（需显式开启的全量 35 张
@@ -133,10 +152,12 @@ OCR 页面分类）；若游戏未运行则再多跳过实机定位用例。设�
 
 ## 下一步
 
-1. **等待验收 P6**；验收后进入 P7：端口连线、真实 `EyePort`/`HandPort` 接线、
-   会话工厂/运行期动作账本、应用装配与 exe 运行目录固定
-   `data/` 路径、实机单步/短跑验收、PyInstaller 打包；P4 遗留的 P7 边界见
-   [agent/README.md](src/nte_auction/agent/README.md) §8，P5 的 P6/P7 待接见
-   [storage/README.md](src/nte_auction/storage/README.md) §8，P6 的 P7 待接见
-   [P6实现报告](docs/P6实现报告.md) §6 与 [app/README.md](src/nte_auction/app/README.md) §9；
-2. 真实数据积累后回填先验/权重与出价模型校准。
+1. **P7 实机收尾（按用户测试指导思想）**：先对最新合入做单点/主页准备实测
+   （测什么+正常现象先告知用户；当前主页 `超级估值仪器组` 未开局），再走完整流程；
+   遇 Bug 先定向复现/修复/单点验证。顺序：准备阶段单点 → 开始匹配 → R1 用仪器/
+   采集/估价/出价/提交 → R2+ 多回合（含“天黑了”）→ 结算保存/离开 → 退出阈值局 →
+   自动补全 → 连续多局/长时运行；
+2. **打包按用户指示暂停**：等代码调好/确认后再通知 packager 执行 `--clean` 重建、
+   静态校验、单次隐藏 `--self-test`（事先提醒 UAC/SmartScreen），更新 SHA/大小/证据；
+3. 最终全量回归、独立审查、更新根/模块 README 与 P7 报告、git 提交并提交验收；
+4. 真实数据积累后回填先验/权重与出价模型校准。

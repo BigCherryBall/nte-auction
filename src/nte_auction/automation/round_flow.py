@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 
 from nte_auction.adapter.inputs import (
     InputAssemblyError,
     build_bidding_input,
     build_estimation_input,
 )
-from nte_auction.domain.actions import ActionKind, DispatchStatus, InputReceipt
+from nte_auction.domain.actions import (
+    ActionKind,
+    ActionRecord,
+    DispatchStatus,
+    InputReceipt,
+)
 from nte_auction.domain.config import InstrumentPolicy, TimingConfig
 from nte_auction.domain.decisions import (
     BiddingRecord,
     ExitDecision,
+    FinalBidPlan,
     InstrumentDecision,
     ReportCheckRecord,
     ReportSkipReason,
@@ -22,6 +29,7 @@ from nte_auction.domain.enums import (
     EventKind,
     InstrumentSkipReason,
     PageKind,
+    RoundOutcome,
     RoundState,
     RunEndReason,
 )
@@ -37,6 +45,7 @@ from nte_auction.models.bidding import (
     BiddingModelOutput,
     Player,
 )
+from nte_auction.models.contracts import MAX_ROUND
 from nte_auction.models.valuation.contracts import (
     EstimationModelInput,
     EstimationModelOutput,
@@ -49,6 +58,149 @@ from .policies.players import effective_players, newly_exited_player_indices
 from .time_budget import TimeBudget
 
 from .flow_types import _AutomationAbort, _RoundAccumulator, _RoundRunResult
+
+
+def _proven_actual_bid(record: RoundRecord, expected_round: int) -> int:
+    """证明并返回一个已完成回合实际提交的出价金额。
+
+    只用本局真实动作链：允许的 ``FinalBidPlan.final_bid``（已含资产截断）必须与
+    金额输入/提交回执的目标金额一致；模型原值、OCR 历史或名次都不能当实际金额。
+    任何一环缺失或对不上都抛 ``ValueError``，由调用方 fail-closed。
+    """
+    if record.round_no != expected_round:
+        raise ValueError(
+            f"已完成回合记录顺序异常：期望第 {expected_round} 回合，"
+            f"实际是第 {record.round_no} 回合"
+        )
+    if record.outcome is not RoundOutcome.BID_CONFIRMED:
+        raise ValueError(
+            f"第 {expected_round} 回合不是已确认出价回合"
+            f"（{record.outcome.value}），无法证明实际出价金额"
+        )
+    plan: FinalBidPlan | None = record.final_bid_plan
+    if plan is None:
+        raise ValueError(
+            f"第 {expected_round} 回合缺少最终出价计划，无法证明实际出价金额"
+        )
+    if plan.round_no != expected_round:
+        raise ValueError(
+            f"第 {expected_round} 回合的最终出价计划回合号为 {plan.round_no}"
+        )
+    if not plan.allowed or plan.final_bid < 1:
+        raise ValueError(
+            f"第 {expected_round} 回合的最终出价计划未被允许或金额非正，"
+            "无法证明实际出价金额"
+        )
+    if plan.assets != record.final_snapshot.assets:
+        raise ValueError(
+            f"第 {expected_round} 回合最终出价计划的资产 {plan.assets} "
+            f"与回合快照资产 {record.final_snapshot.assets} 不一致"
+        )
+    if (
+        record.bidding is None
+        or record.bidding.bid_decision != plan.original_bid
+    ):
+        raise ValueError(
+            f"第 {expected_round} 回合最终出价计划原值 {plan.original_bid} "
+            "与出价模型记录不一致"
+        )
+    final_bid: int = plan.final_bid
+    if final_bid != min(plan.original_bid, plan.assets):
+        raise ValueError(
+            f"第 {expected_round} 回合最终出价 {final_bid} 与计划的"
+            f"原值 {plan.original_bid}/资产 {plan.assets} 不一致"
+        )
+    target: str = str(final_bid)
+    entered: tuple[ActionRecord, ...] = tuple(
+        action
+        for action in record.bid_actions
+        if action.receipt.action is ActionKind.ENTER_BID_AMOUNT
+    )
+    if not entered:
+        raise ValueError(
+            f"第 {expected_round} 回合缺少金额输入动作，无法证明实际出价金额"
+        )
+    for action in entered:
+        receipt: InputReceipt = action.receipt
+        if receipt.round_no != expected_round:
+            raise ValueError(
+                f"第 {expected_round} 回合金额输入动作的回合号为"
+                f" {receipt.round_no}"
+            )
+        if receipt.target != target:
+            raise ValueError(
+                f"第 {expected_round} 回合金额输入动作金额 {receipt.target!r} "
+                f"与最终出价 {final_bid} 不一致"
+            )
+        if receipt.dispatch_status is DispatchStatus.NOT_SENT:
+            raise ValueError(
+                f"第 {expected_round} 回合金额输入动作明确未发送，"
+                "无法证明实际出价金额"
+            )
+    submits: tuple[ActionRecord, ...] = tuple(
+        action
+        for action in record.bid_actions
+        if action.receipt.action is ActionKind.SUBMIT_BID
+    )
+    if len(submits) != 1:
+        raise ValueError(
+            f"第 {expected_round} 回合提交动作数量为 {len(submits)}，"
+            "必须恰好一次才能证明实际出价金额"
+        )
+    submit: ActionRecord = submits[0]
+    submit_receipt: InputReceipt = submit.receipt
+    if submit_receipt.round_no != expected_round:
+        raise ValueError(
+            f"第 {expected_round} 回合提交动作的回合号为 {submit_receipt.round_no}"
+        )
+    if submit_receipt.target != target:
+        raise ValueError(
+            f"第 {expected_round} 回合提交动作金额 {submit_receipt.target!r} "
+            f"与最终出价 {final_bid} 不一致"
+        )
+    if submit_receipt.dispatch_status is DispatchStatus.NOT_SENT:
+        raise ValueError(
+            f"第 {expected_round} 回合提交动作明确未发送，无法证明实际出价金额"
+        )
+    if not submit.effect_confirmed:
+        raise ValueError(
+            f"第 {expected_round} 回合提交动作没有通过下一回合/结算确认"
+        )
+    return final_bid
+
+
+def _own_bidding_history_from_completed_rounds(
+    completed_rounds: Sequence[RoundRecord],
+    round_no: int,
+) -> tuple[int, ...]:
+    """由本局已完成回合的真实出价计划/记录构造长度 6 的本人实际出价历史。
+
+    已完成回合取 ``final_bid_plan.final_bid``（含资产截断后的值）；当前/未来回合
+    占位 0。记录缺失、轮次缺口/乱序、退出回合或动作金额对不上时抛 ``ValueError``，
+    绝不拿 OCR 名次、模型原值或 0 冒充实际金额。
+    """
+    if (
+        not isinstance(round_no, int)
+        or isinstance(round_no, bool)
+        or not 1 <= round_no <= MAX_ROUND
+    ):
+        raise ValueError(f"当前回合号非法：{round_no!r}")
+    records: tuple[RoundRecord, ...] = tuple(completed_rounds)
+    expected_count: int = round_no - 1
+    if len(records) != expected_count:
+        raise ValueError(
+            f"第 {round_no} 回合前应恰有 {expected_count} 条已完成回合记录，"
+            f"实际 {len(records)} 条"
+        )
+    history: list[int] = [0] * MAX_ROUND
+    for expected_round, record in enumerate(records, start=1):
+        if not isinstance(record, RoundRecord):
+            raise ValueError(
+                f"第 {expected_round} 条已完成回合记录类型非法："
+                f"{type(record).__name__}"
+            )
+        history[expected_round - 1] = _proven_actual_bid(record, expected_round)
+    return tuple(history)
 
 
 class RoundFlowMixin:
@@ -418,11 +570,24 @@ class RoundFlowMixin:
         )
         accumulator.effective_players = players
         try:
+            own_bidding_history: tuple[int, ...] = (
+                _own_bidding_history_from_completed_rounds(
+                    self._current_round_records, accumulator.round_no
+                )
+            )
+        except ValueError as exc:
+            raise _AutomationAbort(
+                RunEndReason.BIDDING_FAILED,
+                f"本人实际出价历史不可用，拒绝构造/提交第 "
+                f"{accumulator.round_no} 回合出价：{exc}",
+            ) from exc
+        try:
             model_input: BiddingModelInput = build_bidding_input(
                 final_snapshot,
                 valuation_output,
                 self._config.budget_rule,
                 players,
+                own_bidding_history=own_bidding_history,
             )
         except (InputAssemblyError, ValueError) as exc:
             raise _AutomationAbort(

@@ -21,7 +21,7 @@ from nte_auction.domain.enums import (
     Venue,
 )
 
-CALIBRATION_VERSION: str = "2026-12-20.p4.2"
+CALIBRATION_VERSION: str = "2026-12-20.p7.2"
 """布局标定版本；改动任何目标/滚动落点都必须同步递增。"""
 
 DESIGN_WIDTH: int = 1920
@@ -66,6 +66,8 @@ class UiTarget(Enum):
     """集中维护的游戏界面语义目标。"""
 
     HOME_INSTRUMENT_CARD = "home_instrument_card"
+    HOME_INSTRUMENT_GROUP_LIST_SCROLL_AREA = "home_instrument_group_list_scroll_area"
+    HOME_INSTRUMENT_PANEL_SCROLL_AREA = "home_instrument_panel_scroll_area"
     HOME_SELECT_VENUE = "home_select_venue"
     HOME_START_MATCH = "home_start_match"
     HOME_CLOSE = "home_close"
@@ -74,6 +76,7 @@ class UiTarget(Enum):
     DIALOG_CANCEL = "dialog_cancel"
     INSTRUMENT_GROUP_ACTION = "instrument_group_action"
     ROUND_INSTRUMENT_BUTTON = "round_instrument_button"
+    ROUND_INSTRUMENT_LIST_SCROLL_TOP = "round_instrument_list_scroll_top"
     ROUND_INSTRUMENT_LIST_SCROLL_BOTTOM = "round_instrument_list_scroll_bottom"
     INSTRUMENT_USE_BUTTON = "instrument_use_button"
     ROUND_REPORT_BUTTON = "round_report_button"
@@ -96,6 +99,10 @@ class UiTarget(Enum):
 _TARGET_POINTS: dict[UiTarget, DesignPoint] = {
     # 主页：未装备/已装备仪器组两种状态共用（1400,900）在仪器组卡片内。
     UiTarget.HOME_INSTRUMENT_CARD: DesignPoint(1400, 900),
+    # 仪器组弹层左侧“仪器组列表”的滚动落点（滚轮只影响指针所在的左侧列表）。
+    UiTarget.HOME_INSTRUMENT_GROUP_LIST_SCROLL_AREA: DesignPoint(250, 650),
+    # P7 只读核对：仪器组弹层右侧清单区域（滚轮只影响指针下的清单，不点选）。
+    UiTarget.HOME_INSTRUMENT_PANEL_SCROLL_AREA: DesignPoint(800, 600),
     # 「选择会场」按钮文字中心；点击后进入三卡片会场选择页。
     UiTarget.HOME_SELECT_VENUE: DesignPoint(1764, 688),
     # 「开始匹配」按钮中心；点击后弹出扣入场费确认框。
@@ -111,6 +118,10 @@ _TARGET_POINTS: dict[UiTarget, DesignPoint] = {
     UiTarget.INSTRUMENT_GROUP_ACTION: DesignPoint(733, 965),
     # 回合页底部「仪器」按钮。
     UiTarget.ROUND_INSTRUMENT_BUTTON: DesignPoint(403, 1006),
+    # 局内仪器列表滚动条顶部小箭头（1920×1080 实测：与底部箭头 (682,899) 对称，
+    # 槽顶≈y223）。每次用仪器前先归零列表滚动位置，避免游戏记住上次滚到底而
+    # 让固定行坐标命中下一行（P7 实机曾把第 2 行大型尺寸误选成第 3 行大型鉴定）。
+    UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_TOP: DesignPoint(682, 223),
     # 局内「仪器列表」右侧滚动条底部箭头；向下滚到底以显示第 6 行（高级泛用/高级品鉴）。
     UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_BOTTOM: DesignPoint(682, 899),
     # 局内仪器列表底部「使用」按钮。
@@ -150,21 +161,50 @@ _VENUE_POINTS: Mapping[Venue, DesignPoint] = MappingProxyType(
     }
 )
 
-# 仪器组列表滚到最底部后，四个目标组的卡片点击点。点击只是预览，需再点底部按钮。
-# 说明：高级泛用仪器组在底部状态被截在顶端；从底部再向上滚 5 格后点击该行成功。
+# 仪器组列表定位后的目标卡片点击点。点击只是预览，需再点底部按钮。
+# 实测（2026-12-20）游戏列表共 10 组：往下滚到底可见
+# 高级品鉴（顶端截断）、超级品鉴、超级估值、至尊；往上滚到顶可见
+# 初级泛用、初级数据、中级泛用、中级价值（后三类旧组不在支持枚举中）。
 _GROUP_ROW_POINTS: Mapping[InstrumentGroup, DesignPoint] = MappingProxyType(
     {
+        InstrumentGroup.GENERAL_BASIC: DesignPoint(200, 300),
         InstrumentGroup.GENERAL_ADVANCED: DesignPoint(200, 300),
         InstrumentGroup.APPRAISAL_ADVANCED: DesignPoint(200, 300),
         InstrumentGroup.SUPER_APPRAISAL: DesignPoint(200, 440),
+        InstrumentGroup.SUPER_VALUATION: DesignPoint(200, 636),
         InstrumentGroup.SUPREME: DesignPoint(200, 790),
     }
 )
 
-# 仪器组列表滚动：先向下滚 80 格到底（实测 -72 已到底，留余量避免漏格）。
+# 仪器组列表滚动：向下 -80 格到底；向上 +80 格到顶（实测 -72 已到底，留余量）。
 _GROUP_SCROLL_POINT: DesignPoint = DesignPoint(250, 650)
 _GROUP_SCROLL_DOWN_NOTCHES: int = -80
+_GROUP_SCROLL_UP_NOTCHES: int = 80
 _GROUP_SCROLL_GENERAL_UP_NOTCHES: int = 5
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentGroupNavigation:
+    """从仪器组弹层当前状态定位到目标组：先后滚动序列 + 目标卡片点击点。"""
+
+    scrolls: tuple[tuple[DesignPoint, int], ...]
+    row_point: DesignPoint
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.scrolls, tuple) or not self.scrolls:
+            raise ValueError("InstrumentGroupNavigation.scrolls 必须是非空 tuple")
+        for point, notches in self.scrolls:
+            if not isinstance(point, DesignPoint):
+                raise ValueError("scrolls 元素必须是 (DesignPoint, int)")
+            if (
+                not isinstance(notches, int)
+                or isinstance(notches, bool)
+                or notches == 0
+                or abs(notches) > 80
+            ):
+                raise ValueError("scrolls.notches 必须在 -80..-1 / 1..80")
+        if not isinstance(self.row_point, DesignPoint):
+            raise ValueError("InstrumentGroupNavigation.row_point 必须是 DesignPoint")
 
 # 大世界/都市闲趣滚动（菜单本身仍用滚轮；网格采样不用滚轮）。
 _CITY_LIFE_SCROLL_POINT: DesignPoint = DesignPoint(960, 600)
@@ -322,12 +362,40 @@ DEFAULT_CALIBRATION: CalibrationProfile = CalibrationProfile(
 
 
 def round_instrument_group_scroll(group: InstrumentGroup) -> tuple[DesignPoint, int] | None:
-    """返回选中该组前的额外滚动（在已滚到底后的修正）；无需额外滚动返回 None。"""
+    """兼容旧接口：在已滚到底后，高级泛用还要向上滚 5 格；其余返回 None。
+
+    新代码请使用 :func:`instrument_group_navigation`，它同时覆盖初级泛用
+    （需要先滚到顶）与超级估值组（到底后第 3 张卡）。
+    """
     if not isinstance(group, InstrumentGroup):
         raise ValueError(f"group 必须是 InstrumentGroup：{group!r}")
     if group is InstrumentGroup.GENERAL_ADVANCED:
         return (_GROUP_SCROLL_POINT, _GROUP_SCROLL_GENERAL_UP_NOTCHES)
     return None
+
+
+def instrument_group_navigation(group: InstrumentGroup) -> InstrumentGroupNavigation:
+    """返回从任意列表位置定位到目标仪器组的滚动序列与点击点。
+
+    - 初级泛用：直接滚到顶，点第一张卡；
+    - 高级泛用：滚到底后向上 5 格，让该卡完整出现在顶部；
+    - 高级品鉴/超级品鉴/超级估值/至尊：滚到底后分别点第 1/2/3/4 张卡。
+    """
+    if not isinstance(group, InstrumentGroup):
+        raise ValueError(f"group 必须是 InstrumentGroup：{group!r}")
+    row_point: DesignPoint = _GROUP_ROW_POINTS[group]
+    if group is InstrumentGroup.GENERAL_BASIC:
+        scrolls: tuple[tuple[DesignPoint, int], ...] = (
+            (_GROUP_SCROLL_POINT, _GROUP_SCROLL_UP_NOTCHES),
+        )
+    elif group is InstrumentGroup.GENERAL_ADVANCED:
+        scrolls = (
+            (_GROUP_SCROLL_POINT, _GROUP_SCROLL_DOWN_NOTCHES),
+            (_GROUP_SCROLL_POINT, _GROUP_SCROLL_GENERAL_UP_NOTCHES),
+        )
+    else:
+        scrolls = ((_GROUP_SCROLL_POINT, _GROUP_SCROLL_DOWN_NOTCHES),)
+    return InstrumentGroupNavigation(scrolls=scrolls, row_point=row_point)
 
 
 def group_scroll_plan() -> tuple[DesignPoint, int, DesignPoint]:

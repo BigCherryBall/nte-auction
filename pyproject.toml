@@ -36,6 +36,7 @@ include = ["nte_auction*"]
 
 [tool.setuptools.package-data]
 nte_auction = [
+    "resources/database/*.json",
     "resources/database/*.txt",
     "resources/database/*.sqlite",
     "resources/models/catalog.json",

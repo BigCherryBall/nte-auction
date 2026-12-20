@@ -1,0 +1,223 @@
+{
+  "schema_version": 1,
+  "catalog_version": "2026-12-20.p7.2",
+  "updated_at": "2026-12-20",
+  "source": "用户 2026-12-20 官方仪器清单（与旧版本冲突时以此为准）",
+  "rules": [
+    "每局只能携带一套仪器组，每件仪器每局只能用一次，每回合只能用一件。",
+    "仪器组费用为全部仪器各使用一次的最高费用合计；均价类数值舍去小数取整。",
+    "只录入并支持本文件列出的 6 个仪器组 / 20 种仪器；同名仪器可属于多个组，视为同一种仪器。"
+  ],
+  "instruments": [
+    {
+      "id": "MICRO_APPRAISAL",
+      "name": "微型品鉴仪器",
+      "cost": 500,
+      "target": "",
+      "information": "随机展示 2 件藏品的品质"
+    },
+    {
+      "id": "MICRO_SIZE",
+      "name": "微型尺寸仪器",
+      "cost": 1000,
+      "target": "",
+      "information": "随机展示 4 件藏品的轮廓"
+    },
+    {
+      "id": "MICRO_IDENTIFY",
+      "name": "微型鉴定仪器",
+      "cost": 500,
+      "target": "",
+      "information": "随机展示 1 件藏品"
+    },
+    {
+      "id": "LARGE_APPRAISAL",
+      "name": "大型品鉴仪器",
+      "cost": 5000,
+      "target": "",
+      "information": "随机展示 8 件藏品的品质"
+    },
+    {
+      "id": "LARGE_SIZE",
+      "name": "大型尺寸仪器",
+      "cost": 5000,
+      "target": "",
+      "information": "随机展示 10 件藏品的轮廓"
+    },
+    {
+      "id": "LARGE_IDENTIFY",
+      "name": "大型鉴定仪器",
+      "cost": 5000,
+      "target": "",
+      "information": "随机展示 5 件藏品"
+    },
+    {
+      "id": "GOLD_TOTAL",
+      "name": "金品估值仪器",
+      "cost": 5000,
+      "target": "所有金色品质藏品",
+      "information": "显示所有金色品质藏品的总价值"
+    },
+    {
+      "id": "GOLD_CELLS",
+      "name": "金品占格仪器",
+      "cost": 5000,
+      "target": "所有金色品质藏品",
+      "information": "显示所有金色品质藏品的所占格数"
+    },
+    {
+      "id": "TWO_CELL_AVERAGE",
+      "name": "二格均价仪器",
+      "cost": 25000,
+      "target": "二格藏品",
+      "information": "显示二格藏品的平均价值"
+    },
+    {
+      "id": "PURPLE_COUNT",
+      "name": "紫品计数仪器",
+      "cost": 5000,
+      "target": "所有紫色藏品",
+      "information": "显示所有紫色藏品的总数量"
+    },
+    {
+      "id": "GOLD_AVERAGE",
+      "name": "金品均价仪器",
+      "cost": 5000,
+      "target": "所有金色藏品",
+      "information": "显示所有金色藏品的平均价值"
+    },
+    {
+      "id": "SPECIAL_APPRAISAL",
+      "name": "特殊品鉴仪器",
+      "cost": 25000,
+      "target": "所占格数最多的一件藏品",
+      "information": "随机展示所占格数最多的一件藏品的品质"
+    },
+    {
+      "id": "SPECIAL_IDENTIFY",
+      "name": "特殊鉴定仪器",
+      "cost": 50000,
+      "target": "所占格最多的 1 件藏品",
+      "information": "随机显示所占格最多的 1 件藏品"
+    },
+    {
+      "id": "SUPER_APPRAISAL",
+      "name": "超级品鉴仪器",
+      "cost": 10000,
+      "target": "",
+      "information": "随机展示 10 件藏品的品质"
+    },
+    {
+      "id": "SUPER_SIZE",
+      "name": "超级尺寸仪器",
+      "cost": 10000,
+      "target": "",
+      "information": "随机展示 12 件藏品的轮廓"
+    },
+    {
+      "id": "SUPER_IDENTIFY",
+      "name": "超级鉴定仪器",
+      "cost": 10000,
+      "target": "",
+      "information": "随机展示 6 件藏品"
+    },
+    {
+      "id": "GOLD_COUNT",
+      "name": "金品计数仪器",
+      "cost": 20000,
+      "target": "所有金色藏品",
+      "information": "显示所有金色藏品的总数量"
+    },
+    {
+      "id": "SPECIAL_VALUATION",
+      "name": "特殊估值仪器",
+      "cost": 100000,
+      "target": "所占格数最多的 1 件藏品",
+      "information": "随机显示所占格数最多的 1 件藏品的价值"
+    },
+    {
+      "id": "SUPREME_IDENTIFY",
+      "name": "至尊鉴定仪器",
+      "cost": 100000,
+      "target": "信息完全未知且品质最高的一件藏品",
+      "information": "随机显示信息完全未知且品质最高的一件藏品"
+    },
+    {
+      "id": "NINE_CELL_AVERAGE",
+      "name": "九格均价仪器",
+      "cost": 70000,
+      "target": "所有九格藏品",
+      "information": "显示所有九格藏品的平均价值"
+    }
+  ],
+  "groups": [
+    {
+      "id": "GENERAL_BASIC",
+      "name": "初级泛用仪器组",
+      "full_use_cost": 2000,
+      "instruments": ["MICRO_APPRAISAL", "MICRO_SIZE", "MICRO_IDENTIFY"]
+    },
+    {
+      "id": "GENERAL_ADVANCED",
+      "name": "高级泛用仪器组",
+      "full_use_cost": 50000,
+      "instruments": [
+        "LARGE_APPRAISAL",
+        "LARGE_SIZE",
+        "LARGE_IDENTIFY",
+        "GOLD_TOTAL",
+        "GOLD_CELLS",
+        "TWO_CELL_AVERAGE"
+      ]
+    },
+    {
+      "id": "APPRAISAL_ADVANCED",
+      "name": "高级品鉴仪器组",
+      "full_use_cost": 50000,
+      "instruments": [
+        "LARGE_APPRAISAL",
+        "LARGE_SIZE",
+        "LARGE_IDENTIFY",
+        "PURPLE_COUNT",
+        "GOLD_AVERAGE",
+        "SPECIAL_APPRAISAL"
+      ]
+    },
+    {
+      "id": "SUPER_APPRAISAL",
+      "name": "超级品鉴仪器组",
+      "full_use_cost": 100000,
+      "instruments": [
+        "SPECIAL_IDENTIFY",
+        "SUPER_APPRAISAL",
+        "SUPER_SIZE",
+        "SUPER_IDENTIFY",
+        "GOLD_COUNT"
+      ]
+    },
+    {
+      "id": "SUPER_VALUATION",
+      "name": "超级估值仪器组",
+      "full_use_cost": 150000,
+      "instruments": [
+        "SPECIAL_VALUATION",
+        "SUPER_APPRAISAL",
+        "SUPER_SIZE",
+        "SUPER_IDENTIFY",
+        "GOLD_COUNT"
+      ]
+    },
+    {
+      "id": "SUPREME",
+      "name": "至尊仪器组",
+      "full_use_cost": 200000,
+      "instruments": [
+        "SUPREME_IDENTIFY",
+        "SUPER_APPRAISAL",
+        "SUPER_SIZE",
+        "SUPER_IDENTIFY",
+        "NINE_CELL_AVERAGE"
+      ]
+    }
+  ]
+}

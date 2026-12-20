@@ -41,9 +41,8 @@ from .layout import (
     GridScrollTarget,
     UiTarget,
     city_life_scroll_plan,
-    group_scroll_plan,
+    instrument_group_navigation,
     map_key_vk,
-    round_instrument_group_scroll,
 )
 from .window import (
     GuardCheck,
@@ -256,13 +255,14 @@ class GameHand:
     def select_instrument_group(
         self, attempt_id: str, group: InstrumentGroup
     ) -> InputReceipt:
-        """主页 → 仪器组弹层 → 滚到底选中目标组 → 底部按钮 → 二级确认。
+        """主页 → 仪器组弹层 → 定位目标组 → 底部按钮 → 二级确认。
 
         目标组已有剩余次数时底部是「使用」，没有二级确认；购买时是
         「购买并使用」并弹确认框。两者底部按钮坐标相同；动作尾部固定点击确认
         位置：有确认框时确认购买，没有确认框时该点落在主页空白处（无害）。
-        实机验证了「使用」路径与补全二级确认框的坐标；购买路径按用户确认的
-        “购买同样有二级确认”及同一确认框布局实现，未实际扣款购买测试。
+        这是保留的完整盲操作兼容入口；实时 P7 编排走 ``open_instrument_panel``
+        → ``scroll_instrument_group_list`` → ``select_instrument_group_row`` →
+        ``activate_instrument_group``，每一步都由眼睛确认后再继续。
         """
         if not isinstance(group, InstrumentGroup):
             return self._refused(
@@ -276,18 +276,7 @@ class GameHand:
         )
         self._click_target(run, UiTarget.HOME_INSTRUMENT_CARD)
         run.pause(0.85)
-        scroll_point: DesignPoint
-        down_notches: int
-        _bottom_point: DesignPoint
-        scroll_point, down_notches, _bottom_point = group_scroll_plan()
-        run.scroll(scroll_point, down_notches)
-        run.pause(0.65)
-        extra = round_instrument_group_scroll(group)
-        if extra is not None:
-            run.scroll(extra[0], extra[1])
-            run.pause(0.5)
-        run.click(self._calibration.group_row_point(group))
-        run.pause(0.5)
+        self._append_group_navigation(run, group)
         self._click_target(run, UiTarget.INSTRUMENT_GROUP_ACTION)
         run.pause(1.25)
         self._click_target(run, UiTarget.DIALOG_CONFIRM)
@@ -302,9 +291,10 @@ class GameHand:
     ) -> InputReceipt:
         """主页 → 当前仪器组弹层（部分使用时置顶）→ 一键补全 → 确认。
 
-        调用前提：眼睛已确认当前配置组有已使用仪器（缺少的仪器）。手不判断
-        “缺少”，只在给定非空且属于当前配置组的列表时执行固定点击；补全以眼睛
-        复核为准。
+        调用前提：眼睛已确认**页面当前装备组**有已使用仪器（情况2），中枢传入
+        该组的缺失仪器列表。手不判断“缺少”、也不自行核对组名（P7 首次换组规则
+        允许先补全主页上的旧组再切换，旧组未必等于配置组）；补全效果以眼睛
+        复核为准。仍只做一次固定的“一键补全 → 确认”，绝不重复购买。
         """
         if not isinstance(instrument_ids, tuple) or not instrument_ids:
             return self._refused(
@@ -321,16 +311,6 @@ class GameHand:
                     "invalid_instrument",
                     f"missing 元素必须是 InstrumentId：{item!r}",
                 )
-            if (
-                self._instrument_group is None
-                or item not in self._instrument_group.instruments
-            ):
-                return self._refused(
-                    attempt_id,
-                    ActionKind.REFILL_INSTRUMENTS,
-                    item.value,
-                    f"{item.value} 不属于当前配置的仪器组，拒绝点击补全",
-                )
         group: InstrumentGroup | None = self._instrument_group
         if group is None:
             return self._refused(
@@ -345,11 +325,135 @@ class GameHand:
         )
         self._click_target(run, UiTarget.HOME_INSTRUMENT_CARD)
         run.pause(0.85)
+        self._append_refill_steps(run)
+        return run.finish()
+
+    def refill_instruments_in_open_panel(
+        self, attempt_id: str, group_label: str
+    ) -> InputReceipt:
+        """面板已打开且底部为「一键补全」时：点补全 → 确认（不再点卡片）。
+
+        用于 P7 实时编排复用已经打开并核对过的面板，避免“开→关→再开”。
+        ``group_label`` 只用于回执/诊断（可为不在支持枚举中的旧组原始组名），
+        不参与判断是否补全；调用方必须先由画面确认“一键补全”存在。
+        """
+        if not isinstance(group_label, str) or not group_label.strip():
+            return self._refused(
+                attempt_id,
+                ActionKind.REFILL_INSTRUMENTS,
+                "refill:none",
+                "group_label 必须是非空字符串",
+            )
+        run: ActionRun = self._begin(
+            attempt_id, ActionKind.REFILL_INSTRUMENTS, group_label.strip()
+        )
+        self._append_refill_steps(run)
+        return run.finish()
+
+    def _append_refill_steps(self, run: ActionRun) -> None:
         self._click_target(run, UiTarget.INSTRUMENT_GROUP_ACTION)
         run.pause(0.9)
         self._click_target(run, UiTarget.DIALOG_CONFIRM)
         run.pause(1.25)
+
+    def _append_group_navigation(
+        self, run: ActionRun, group: InstrumentGroup
+    ) -> None:
+        """把左侧列表定位到目标组并点击目标卡（仅预览，不点底部按钮）。"""
+        navigation = instrument_group_navigation(group)
+        for point, notches in navigation.scrolls:
+            run.scroll(point, notches)
+            run.pause(0.55)
+        run.click(self._calibration.group_row_point(group))
+        run.pause(0.5)
+
+    def scroll_instrument_group_list(
+        self, attempt_id: str, notches: int
+    ) -> InputReceipt:
+        """在仪器组弹层左侧列表滚动（+ 到顶 / - 到底；最多 80 格）。
+
+        与 ``scroll_instrument_panel``（右侧仪器行清单）区分：本动作只动左侧
+        组列表。实时编排先滚动 → 眼睛核对目标组名出现 → 再单独点击目标行。
+        """
+        target_text: str = f"group_list:{notches}"
+        if (
+            not isinstance(notches, int)
+            or isinstance(notches, bool)
+            or notches == 0
+            or abs(notches) > 80
+        ):
+            return self._refused(
+                attempt_id,
+                ActionKind.SCROLL_INSTRUMENT_PANEL,
+                target_text,
+                "notches 必须是 -80..-1 或 1..80 的非零整数",
+            )
+        run: ActionRun = self._begin(
+            attempt_id, ActionKind.SCROLL_INSTRUMENT_PANEL, target_text
+        )
+        run.scroll(
+            self._calibration.target(UiTarget.HOME_INSTRUMENT_GROUP_LIST_SCROLL_AREA),
+            notches,
+        )
+        run.pause(0.35)
         return run.finish()
+
+    def select_instrument_group_row(
+        self, attempt_id: str, group: InstrumentGroup
+    ) -> InputReceipt:
+        """左侧列表已定位后，点击目标组卡片仅预览（不点底部使用/购买/补全）。"""
+        if not isinstance(group, InstrumentGroup):
+            return self._refused(
+                attempt_id,
+                ActionKind.PREVIEW_INSTRUMENT_GROUP,
+                "invalid_instrument_group",
+                f"group 必须是 InstrumentGroup：{group!r}",
+            )
+        run: ActionRun = self._begin(
+            attempt_id, ActionKind.PREVIEW_INSTRUMENT_GROUP, group.value
+        )
+        run.click(self._calibration.group_row_point(group))
+        run.pause(0.4)
+        return run.finish()
+
+    def activate_instrument_group(
+        self,
+        attempt_id: str,
+        group: InstrumentGroup,
+        *,
+        needs_purchase: bool,
+    ) -> InputReceipt:
+        """预览已核对为目标组后：点底部「使用/购买并使用」；仅购买时点确认。
+
+        ``needs_purchase`` 必须由眼睛读到的底部文案决定（含「购买」），手不
+        自行猜测；「使用」路径不再盲点确认位置，少一次多余输入。
+        """
+        if not isinstance(group, InstrumentGroup):
+            return self._refused(
+                attempt_id,
+                ActionKind.SELECT_INSTRUMENT_GROUP,
+                "invalid_instrument_group",
+                f"group 必须是 InstrumentGroup：{group!r}",
+            )
+        if not isinstance(needs_purchase, bool):
+            return self._refused(
+                attempt_id,
+                ActionKind.SELECT_INSTRUMENT_GROUP,
+                group.value,
+                "needs_purchase 必须是 bool",
+            )
+        run: ActionRun = self._begin(
+            attempt_id, ActionKind.SELECT_INSTRUMENT_GROUP, group.value
+        )
+        self._click_target(run, UiTarget.INSTRUMENT_GROUP_ACTION)
+        run.pause(0.85)
+        if needs_purchase:
+            self._click_target(run, UiTarget.DIALOG_CONFIRM)
+            run.pause(0.8)
+        receipt: InputReceipt = run.finish()
+        if receipt.dispatch_status is DispatchStatus.SENT:
+            self._instrument_group = group
+        return receipt
 
     def start_game(self, attempt_id: str) -> InputReceipt:
         """主页「开始匹配」→ 确认扣入场费；不等待匹配/加载，由眼睛确认进局。"""
@@ -369,6 +473,78 @@ class GameHand:
             self._confirmed_exit_rounds.clear()
             self._round_context = 1
         return receipt
+
+    # ── 只读核对辅助（P7）：打开/滚动/关闭仪器组弹层；不点组、不购买、不补全 ──
+    def open_instrument_panel(self, attempt_id: str) -> InputReceipt:
+        """在拍卖主页打开当前仪器组弹层，仅用于读取可用仪器。"""
+        run: ActionRun = self._begin(
+            attempt_id, ActionKind.OPEN_INSTRUMENT_PANEL, "instrument_panel"
+        )
+        self._click_target(run, UiTarget.HOME_INSTRUMENT_CARD)
+        run.pause(0.9)
+        return run.finish()
+
+    def preview_instrument_group(
+        self, attempt_id: str, group: InstrumentGroup
+    ) -> InputReceipt:
+        """打开弹层并把列表预览到指定仪器组；**不点底部使用/购买/补全、不做确认**。
+
+        主页“仪器组弹层”打开时左侧列表位置可能回到顶部（例如刚补全后不再置顶），
+        直接读会读到初级组。本动作复用 ``select_instrument_group`` 的左侧滚动与
+        行点击坐标：点击行只是预览，不是装备/购买；装备仍只由 bottom action 发生。
+        P7 只在 HUD 已确认当前装备组 == ``group`` 时用它读取该组可用仪器。
+        """
+        if not isinstance(group, InstrumentGroup):
+            return self._refused(
+                attempt_id,
+                ActionKind.PREVIEW_INSTRUMENT_GROUP,
+                "invalid_instrument_group",
+                f"group 必须是 InstrumentGroup：{group!r}",
+            )
+        run: ActionRun = self._begin(
+            attempt_id, ActionKind.PREVIEW_INSTRUMENT_GROUP, group.value
+        )
+        self._click_target(run, UiTarget.HOME_INSTRUMENT_CARD)
+        run.pause(0.85)
+        self._append_group_navigation(run, group)
+        run.pause(0.85)
+        return run.finish()
+
+    def scroll_instrument_panel(
+        self, attempt_id: str, notches: int
+    ) -> InputReceipt:
+        """在弹层右侧清单区域滚动（正数向上、负数向下；最多 80 格）。"""
+        target_text: str = f"notches={notches}"
+        if (
+            not isinstance(notches, int)
+            or isinstance(notches, bool)
+            or notches == 0
+            or abs(notches) > 80
+        ):
+            return self._refused(
+                attempt_id,
+                ActionKind.SCROLL_INSTRUMENT_PANEL,
+                target_text,
+                "notches 必须是 -80..-1 或 1..80 的非零整数",
+            )
+        run: ActionRun = self._begin(
+            attempt_id, ActionKind.SCROLL_INSTRUMENT_PANEL, target_text
+        )
+        run.scroll(
+            self._calibration.target(UiTarget.HOME_INSTRUMENT_PANEL_SCROLL_AREA),
+            notches,
+        )
+        run.pause(0.8)
+        return run.finish()
+
+    def close_instrument_panel(self, attempt_id: str) -> InputReceipt:
+        """关闭当前仪器组弹层；只读核对流程收尾用，不选择/购买仪器。"""
+        run: ActionRun = self._begin(
+            attempt_id, ActionKind.CLOSE_INSTRUMENT_PANEL, "instrument_panel_close"
+        )
+        self._click_target(run, UiTarget.HOME_INSTRUMENT_PANEL_CLOSE)
+        run.pause(0.7)
+        return run.finish()
 
     # ── 回合内：道具/举报/退出 ──────────────────────────────────────────────
     def use_instrument(
@@ -418,6 +594,12 @@ class GameHand:
             # 第 6 行位于列表底部以下；先点滚动条底部箭头把列表滚到底再点该行。
             self._click_target(run, UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_BOTTOM)
             run.pause(0.7)
+        else:
+            # 游戏会记住仪器列表上次的滚动位置（P4 实机曾滚到底用第 6 行）；若
+            # 不归零，第 2 行坐标会命中滚动后上移的列表行。先点顶部箭头到顶，
+            # 再按固定标定行点击；已在顶部时该点击无副作用。
+            self._click_target(run, UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_TOP)
+            run.pause(0.45)
         run.click(row_point)
         run.pause(0.4)
         self._click_target(run, UiTarget.INSTRUMENT_USE_BUTTON)
@@ -619,6 +801,15 @@ class GameHand:
             self._reset_bid_state()
             self._round_context = 0
         return receipt
+
+    def skip_settlement_animation(self, attempt_id: str) -> InputReceipt:
+        """结算页先“跳过动画”以尽快露出最终 HUD/网格；不点退出，不离开结算页。"""
+        run: ActionRun = self._begin(
+            attempt_id, ActionKind.SKIP_SETTLEMENT_ANIMATION, "settlement_skip"
+        )
+        self._click_target(run, UiTarget.SETTLEMENT_SKIP_BUTTON)
+        run.pause(1.2)
+        return run.finish()
 
     def scroll_grid(
         self, attempt_id: str, target: GridScrollTarget

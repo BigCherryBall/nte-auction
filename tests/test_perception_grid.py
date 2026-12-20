@@ -3,7 +3,8 @@
 真实图：
 - 旧三页（对局2 第二回合，2560×1440 → resize 1920×1080）：GOLD_DOUBLE，EXACT 108,307；
 - 新三页（网格-顶/中/底，crop (1,31,1921,1111)）：DARK，EXACT 165,996；
-- 结算三页（结算-网格-顶/中/底，同 crop）：DARK，57 件，如实 MISMATCH（不硬凑）。
+- 结算三页（结算-网格-顶/中/底，同 crop）：DARK，57 件；粉色勾选徽章由遮罩感知
+  模板匹配排除后 EXACT 12,984,511（旧 P3 记录为 MISMATCH，保留在历史说明中）。
 """
 
 from __future__ import annotations
@@ -1005,66 +1006,89 @@ class RealGridFixturesTest(unittest.TestCase):
         self.assertEqual(gray_sum, 3451)
         self.assertEqual(result.reconciliation.unknown_value, 3451)
 
-    def test_settle_three_pages_is_honest_mismatch(self) -> None:
+    def test_settle_three_pages_exact_with_check_overlay(self) -> None:
+        """结算全揭盲三页：粉色勾选徽章被遮罩感知匹配排除后 EXACT / verified。
+
+        P3 旧结果是 MISMATCH（lower_bound=12,988,989，delta=-4,478）：8 个 1×1
+        被粉色勾选徽章遮住，其中 4 件完全认不出（fallback 到品质最低价 6,063）、
+        4 件低置信（且 r9c6 的徽章粉色会被误认成“绯红宝石”）。遮罩感知匹配把
+        徽章（含描边）从 NCC/色相打分里排除后，8 件全部以 ≥0.83 的分数识别：
+        r0c9 银铃 1094、r6c1 炫彩扭蛋 2011、r9c6 落日珍珠 4975、
+        r9c7 猫丸秘制豚骨拉面 9040、r9c9 劲爽冰川 99、r14c0 月白沙 2441、
+        r15c0 蓝釉瓶 1616、r15c9 鎏金坠 1997（合计 23,273）。
+        这些身份来自模板匹配，不是按估价反推；对账 exact 仍由既有严格规则判定。
+        """
         result: GridCaptureResult = self.settle_result
         self.assertTrue(result.complete)  # 覆盖/结构完整
-        self.assertFalse(result.verified)  # 对账未通过，不得放行
-        self.assertIs(result.reconciliation.status, GridReconciliationStatus.MISMATCH)
+        self.assertTrue(result.verified)  # 严格 EXACT 且无 conversion issue
+        self.assertIs(result.reconciliation.status, GridReconciliationStatus.EXACT)
         self.assertEqual(result.reconciliation.system_estimate, 12984511)
-        self.assertEqual(result.reconciliation.lower_bound, 12988989)
-        self.assertEqual(result.reconciliation.known_value, 12982926)
-        self.assertEqual(result.reconciliation.unknown_value, 6063)
-        self.assertEqual(result.reconciliation.delta, -4478)
+        self.assertEqual(result.reconciliation.lower_bound, 12984511)
+        self.assertEqual(result.reconciliation.known_value, 12984511)
+        self.assertEqual(result.reconciliation.unknown_value, 0)
+        self.assertEqual(result.reconciliation.delta, 0)
         self.assertEqual(result.reconciliation.counted_items, 57)
         self.assertEqual(result.reconciliation.uncounted_items, 0)
+        self.assertEqual(result.reconciliation.buffed_items, 0)
         self.assertEqual(len(result.items), 57)
-        self.assertIn("delta=-4478", result.reconciliation.detail)
-        self.assertIn("12988989", result.reconciliation.detail)
+        self.assertEqual(result.issues, ())
         self.assertIn("12984511", result.reconciliation.detail)
-        self.assertIn("超出下界 4478", result.reconciliation.detail)
-        self.assertIn("低置信度", result.reconciliation.detail)
-        self.assertIn("未用估价反推", result.reconciliation.detail)
+        self.assertIn("DARK", result.reconciliation.detail)
+        self.assertIn("无金额倍率", result.reconciliation.detail)
 
-        # 4 件低置信 1×1 未识别身份：3 紫 + 1 白 → 3*1988 + 99 = 6063
-        unknown_items: list[GridItem] = [item for item in result.items if item.item_id == 0]
-        self.assertEqual(len(unknown_items), 4)
+        # 8 个被勾选徽章遮挡的 1×1：身份/价值/品质（不再有 item_id=0 或低置信 issue）
+        expected_overlay_cells: dict[tuple[int, int], tuple[str, int, Quality]] = {
+            (0, 9): ("银铃", 1094, Quality.BLUE),
+            (6, 1): ("炫彩扭蛋", 2011, Quality.PURPLE),
+            (9, 6): ("落日珍珠", 4975, Quality.GOLD),
+            (9, 7): ("猫丸秘制豚骨拉面", 9040, Quality.GOLD),
+            (9, 9): ("劲爽冰川", 99, Quality.WHITE),
+            (14, 0): ("月白沙", 2441, Quality.PURPLE),
+            (15, 0): ("蓝釉瓶", 1616, Quality.BLUE),
+            (15, 9): ("鎏金坠", 1997, Quality.PURPLE),
+        }
+        for (row, col), (name, value, quality) in expected_overlay_cells.items():
+            with self.subTest(cell=(row, col)):
+                item: GridItem = _find_item(result, row=row, col=col)
+                lookup: CatalogLookup = self.bridge.lookup(name)
+                catalog: CatalogItem | None = lookup.item
+                self.assertIsNotNone(catalog)
+                if catalog is None:
+                    continue
+                self.assertEqual(item.shape, GridShape(rows=1, cols=1))
+                self.assertEqual(item.item_id, catalog.item_id)
+                self.assertEqual(item.value, value)
+                self.assertIs(item.quality, quality)
+                self.assertIs(item.item_type, catalog.item_type)
+        self.assertFalse([item for item in result.items if item.item_id == 0])
         self.assertEqual(
-            {item.pos for item in unknown_items},
-            {
-                GridPos(row=6, col=1),
-                GridPos(row=9, col=9),
-                GridPos(row=14, col=0),
-                GridPos(row=15, col=9),
-            },
+            sum(
+                _find_item(result, row=row, col=col).value
+                for row, col in expected_overlay_cells
+            ),
+            23273,
         )
-        for item in unknown_items:
-            self.assertEqual(item.shape, GridShape(rows=1, cols=1))
-            self.assertEqual(item.value, 0)
-            self.assertIs(item.item_type, ItemType.UNKNOWN)
-            self.assertIsNone(item.display)
-        qualities: list[Quality] = sorted(
-            (item.quality for item in unknown_items), key=lambda quality: quality.value
-        )
-        self.assertEqual(
-            qualities,
-            [Quality.WHITE, Quality.PURPLE, Quality.PURPLE, Quality.PURPLE],
-        )
-        unknown_sum: int = 0
-        for item in unknown_items:
-            if item.shape is None:
-                self.fail("1×1 未识别身份块应有形状")
-            unknown_sum += self.bridge.min_value_quality_shape(item.quality, item.shape).value
-        self.assertEqual(unknown_sum, 6063)
+        # 被徽章粉色误导的“绯红宝石”不应出现在结算结果里（r9c6 是落日珍珠）
+        crimson: CatalogLookup = self.bridge.lookup("绯红宝石")
+        self.assertIsNotNone(crimson.item)
+        if crimson.item is not None:
+            self.assertFalse(
+                any(item.item_id == crimson.item.item_id for item in result.items)
+            )
 
-        low_confidence_issues: list[str] = [
-            issue for issue in result.issues if "低置信度身份匹配" in issue
-        ]
-        self.assertEqual(len(low_confidence_issues), 4)
-        joined: str = " | ".join(low_confidence_issues)
-        for expected_name in ("银铃", "绯红宝石", "猫丸秘制豚骨拉面", "蓝釉瓶"):
-            self.assertIn(expected_name, joined)
-        self.assertEqual(len(result.issues), 5)
-        self.assertTrue(any("对账不一致" in issue for issue in result.issues))
+        # 严格口径不变：估价差 1 仍 MISMATCH，不 verified。
+        changed: GridCaptureResult = merge_grid_pages(
+            self.settle_pages,
+            system_estimate=12984510,
+            buff=FieldBuff.DARK,
+            round_no=6,
+        )
+        self.assertTrue(changed.complete)
+        self.assertFalse(changed.verified)
+        self.assertIs(changed.reconciliation.status, GridReconciliationStatus.MISMATCH)
+        self.assertEqual(changed.reconciliation.lower_bound, 12984511)
+        self.assertEqual(changed.reconciliation.delta, -1)
+        self.assertTrue(any("对账不一致" in issue for issue in changed.issues))
 
         # 关键物品（含多个旧名→新名 / 4x1 长条 / 5×5 大件）
         white_dragon: GridItem = _find_item(result, row=0, col=8)

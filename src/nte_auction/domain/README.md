@@ -1,8 +1,10 @@
 # 领域对象（domain）
 
-> 状态：P2 已完成（2026-12-19）；P5 增补 `RunProvenance`、P6 已由应用层填充快照/溯源。
+> 状态：P2 已完成（2026-12-19）；P5 增补 `RunProvenance`、P6 已由应用层填充快照/溯源；
+> P7（2026-12-20）仪器枚举改为由 `resources/database/instruments.json` 生成。
 > 只包含冻结值对象、枚举和轻量校验；不依赖
-> `automation`/`adapter`/`perception`/`agent`/`ui`，也不做 IO 或流程决策。
+> `automation`/`adapter`/`perception`/`agent`/`ui`，不做运行期 IO 或流程决策
+> （仅 `enums.py` 导入时由包内 JSON 图鉴生成仪器枚举）。
 
 相关文档：[神经中枢](../automation/README.md)、
 [模型契约](../models/README.md)、
@@ -12,7 +14,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `enums.py` | 页面 `PageKind`、会场 `Venue`、16 种仪器 `InstrumentId`、4 个仪器组 `InstrumentGroup`、货箱 `BoxType`、退出/条件/分支/回执/账本/运行/回合状态、`RunEndReason` 等 |
+| `enums.py` | 页面 `PageKind`、会场 `Venue`、由 JSON 目录生成的 20 种仪器 `InstrumentId` / 6 个仪器组 `InstrumentGroup`（含顺序、费用属性）、货箱 `BoxType`、退出/条件/分支/回执/账本/运行/回合状态、`RunEndReason` 等 |
 | `config.py` | `TimingConfig`、`ConditionRule`、`InstrumentPolicy` 及工厂、`RunConfig`、`RunRequest` |
 | `observations.py` | `PageObservation`、`SetupObservation`、`RoundObservation`、`ReportObservation`、`BidAmountObservation`、`SettlementObservation`、`PreflightReport`、`SaveResult` |
 | `actions.py` | `InputReceipt`、`ActionRecord`、`ActionLedgerEntry`、`ActiveGameMarker` |
@@ -64,6 +66,12 @@
 - `RunConfig` 会校验策略使用的仪器属于所选仪器组；`InstrumentPolicy` 条件最多 3 条；
   `ConditionRule` 按类型拒绝无关字段；`TimingConfig.bid_reserve_seconds` 必须小于
   每回合预算。
+- **仪器清单唯一数据源是 JSON**（[`common/instrument_catalog.py`](../common/instrument_catalog.py)
+  加载 [`resources/database/instruments.json`](../resources/database/instruments.json)）：
+  `InstrumentId`/`InstrumentGroup` 成员、`.value`、`.instruments` 顺序与
+  `INSTRUMENT_COSTS` 都在导入时由目录生成并校验。只支持官方 6 组/20 仪器；
+  组内顺序用于局内仪器行定位，不能重排。改清单/费用/顺序只改 JSON，不要在
+  domain 再手写一份；`tests/test_instrument_catalog.py` 锁定当前官方内容。
 
 ## 3. 关键对象速查
 

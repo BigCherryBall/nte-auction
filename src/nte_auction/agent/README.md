@@ -1,7 +1,9 @@
 # 手（`agent`）——P4 窗口守卫、输入原语与固定页面操作
 
-> 状态：**P4 已完成（2026-12-20），等待验收**。标定版本 `2026-12-20.p4.2`，
-> 针对当前游戏版本、**1920×1080 窗口化客户区**。P5 及之后尚未开始。
+> 状态：**P4 已完成并验收；P7 已追加实机所需的只读/辅助动作与 bug1 修正
+> （2026-12-20，实机验收进行中）**。标定版本 `2026-12-20.p7.1`（见 `layout.py`），
+> 针对当前游戏版本、**1920×1080 窗口化客户区**。P7 追加内容见 §10 与
+> [P7 实现报告](../../../docs/P7实现报告.md)。
 >
 > 相关文档：[感知层](../perception/README.md)、[适配器](../adapter/README.md)、
 > [神经中枢](../automation/README.md)、[代码规范](../../../docs/代码规范.md)、
@@ -115,7 +117,7 @@ clock=None, instrument_group=None, initial_round=0)`。P7 应按 `RunConfig` 设
 |---|---|---|
 | `open_auction_home` | `M` → 地图左下「都市闲趣」 → 菜单滚到底 → 「即刻落槌」 | **仅从大世界主画面（地图未打开）**；菜单用滚轮，网格不用 |
 | `select_venue` | 「选择会场」→ 对应场按钮 | 选择后自动回主页，无二级确认 |
-| `select_instrument_group` | 仪器卡片→弹层→滚到底（高级泛用再上滚 5 格）→点组行→底部按钮→统一点确认 | 已有剩余时是「使用」无确认框，尾部确认点击落在主页空白；购买时同位置确认框 |
+| `select_instrument_group` | 仪器卡片→弹层→定位目标组（初级泛用 +80 到顶；高级泛用 -80 再 +5；其余 -80 到底）→点组行→底部按钮→统一点确认 | 保留的完整盲操作兼容入口；实时准备改用下方分步动作，由眼睛逐段核对 |
 | `refill_instruments` | 仪器卡片→当前组置顶弹层→「一键补全」→「确认」 | 前置条件：眼睛已确认当前组有已使用仪器；手不判断缺少 |
 | `start_game` | 「开始匹配」→扣入场费「确认」 | 不等待匹配/加载；实际匹配实机约 15–30s |
 | `use_instrument` | 「仪器」→ 当前组对应行→「使用」；第 6 行先点列表底部箭头 | 行的顺序=组枚举顺序；行的所有仪器只点一次，无自动重试 |
@@ -143,6 +145,13 @@ clock=None, instrument_group=None, initial_round=0)`。P7 应按 `RunConfig` 设
   `DIALOG_CONFIRM` 位置；拥有次数时无弹窗，该点位于主页空白区（实机验证无副
   作用）；购买/补全有二级确认时用于确认。**购买路径未实际扣款下单验证**（用户
   已确认购买同样有二级确认，且布局与已验证的补全确认框一致）。
+- **P7 实时编制的分步动作**（2026-12-20 合入，见 §10）：
+  `scroll_instrument_group_list`（左侧组列表 ±1..80 格，点 (250,650)）→
+  `select_instrument_group_row`（只点已核对组行，仅预览）→
+  `activate_instrument_group(group, needs_purchase=...)`（点底部；**只在
+  needs_purchase=True 时点确认**）；以及 `refill_instruments_in_open_panel`
+  （面板已开时只点「一键补全→确认」）。它们不单独重试，实际页面状态由
+  `app/live_setup.py` 的稳定抓屏/小区域 OCR 确认。
 - **输入时机**为实机测得的固定短等待（约 0.4–1.7s），手不轮询页面；页面动画较慢
   时由中枢重观察，不应让手自动重试不可撤销动作。
 
@@ -184,7 +193,7 @@ P3 夹具的“网格-中”是 10 行偏移，本实现中页取 8 行（参考
   滑块顶分别实测 226 / 395 / 542，即 0 / 8.0 / 15.0 行；覆盖 0/8/15。
 - **用仪器**：
   - **生产 `use_instrument` 实机成功**：高级泛用 R1 `大型尺寸仪器`（第 2 行，非默认）
-    → 中央日志出现“大型尺寸仪器”；高级泛用 R1 `2格均价`（第 6 行，先点列表底部
+    → 中央日志出现“大型尺寸仪器”；高级泛用 R1 `二格均价仪器`（第 6 行，先点列表底部
     箭头）→ 日志出现 **“二格均价仪器”**（实机 UI 用中文“二”，UI→枚举映射同时
     兼容“2格” OCR 变体）；
   - **同一 GuardedInput 手工坐标探针**：高级品鉴 R1 第 6 行“特殊品鉴仪器”与更早
@@ -281,3 +290,30 @@ $env:PYTHONPATH='src'
   滚动条落点、attempt_id 回合解析与显式上下文。
 - 当前共 **58 项**；与 P1–P3 及 P4 感知 59 项一起，P1–P4 全量 **485 项**；
   最终计数与日志见验收汇报。
+
+## 10. P7 追加动作与 bug1 修正（2026-12-20，实机验收进行中）
+
+- **只读仪器组检查**（P7 眼睛用）：`open_instrument_panel`（只点开）、
+  `preview_instrument_group`（滚到组行仅预览，不点底部按钮）、
+  `scroll_instrument_panel`（±1..80 格）、`close_instrument_panel`、
+  `skip_settlement_animation`（只跳一次结算动画，不退出）。新增
+  `ROUND_INSTRUMENT_LIST_SCROLL_TOP=(682,223)`。
+- **用仪器前列表归零**（game3 后修正）：局内仪器列表可能记住上次滚动位置
+  （P4 曾为第 6 行滚到底），固定第 2 行坐标会命中滚动后的第 3 行（大型尺寸
+  被误选为大型鉴定）。`use_instrument` 选前 5 行前先点顶部箭头归零，再点行；
+  第 6 行仍点底部箭头。屏幕实际使用的仪器另由 `perception.round_instrument_cards`
+  核对（`GameEye.read_round` 登记与屏幕卡片不一致即 fail-closed）。
+- **bug1 开局仪器确认**：`open_instrument_panel` 只打开不选择；中枢根据
+  “一键补全”决定先 `refill_instruments`（允许补全主页当前旧组）再
+  `select_instrument_group`；`refill_instruments` 不再要求缺失仪器属于配置
+  目标组（实际组由眼睛/中枢确认），仍只做一次“一键补全→确认”。
+- `use_instrument` 仍不自动重试；P4 的“同局后续回合已用行是否重排”边界仍
+  由 P7 实机多回合核对。
+- **最新 6 组/20 仪器导航（2026-12-20 18:xx 合入）**：`instrument_group_navigation`
+  是唯一滚动+行点表：`GENERAL_BASIC` 滚到顶 +80 点 (200,300)；`GENERAL_ADVANCED`
+  滚到底 -80 再上滚 +5 点 (200,300)；`APPRAISAL_ADVANCED`/`SUPER_APPRAISAL`/
+  `SUPER_VALUATION`/`SUPREME` 滚到底 -80 后分别点 (200,300)/(200,440)/
+  (200,636)/(200,790)。`select_instrument_group` 与 `preview_instrument_group`
+  已改用该表；旧 `group_scroll_plan` 仅保留兼容。局内点选行继续严格按
+  `InstrumentGroup.instruments` 的 JSON 顺序；高级泛用/高级品鉴第 6 行先滚到底，
+  前 5 行先点顶部箭头归零。最新合入尚未实机复测点击落点。

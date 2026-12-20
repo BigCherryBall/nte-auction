@@ -214,8 +214,10 @@ START_CONFIRM`。`RoundOverlay`：`NONE / BID_ENTRY`（“确认出价”+“请
 - **准备页**（`SetupHudObservation`）：`overlay`、`venue`、`assistant`、
   `instrument_group`、`assets`。主页实测：真珠场 / 小吱 / 至尊仪器组 /
   228,251,331。`选择会场` 弹层只判 overlay 与资产（当前选中项无可靠标记→None）。
-  `仪器栏` 弹层：未使用版顶部是 `初级泛用仪器组`（不在现有 4 个枚举→None）；已使用
-  版顶部 `至尊仪器组`→SUPREME。两个确认弹层（一键补全/开始匹配）背景被模糊，只
+  `仪器栏` 弹层：P7（2026-12-20）更新后 `初级泛用仪器组` 已录入并可完整确认
+  （GENERAL_BASIC）；已使用版顶部 `至尊仪器组`→SUPREME；旧清单里未录入的
+  `初级数据/中级泛用/中级价值/中级数量` 仍为 `group=None`。两个确认弹层
+  （一键补全/开始匹配）背景被模糊，只
   判 overlay。**可用仪器清单**需要仪器栏“已使用”语义；P3 没有从弹层可靠读取
   `available_instrument_ids`，`adapter.setup_observation_from_read` 要求调用方
   显式传入，不从 group 猜（P4 处理）。
@@ -572,12 +574,11 @@ P4 只补“手里需要、眼睛原来没有”的读出；本包仍不导入�
 
 ### 10.2 仪器清单与可用仪器（`read_instrument_panel_hud`）
 
-- 新增 `INSTRUMENT_UI_LABELS`（16 项显式映射）、`instrument_id_from_ui_text`。
-  不改 domain 的 `InstrumentId` 枚举值；当前 UI 与旧值的对应：
-  `金品估值仪器→GOLD_TOTAL`（旧“金色总额”）、`金品均价仪器→GOLD_AVERAGE`
-  （旧“金色均价”）、`二格均价仪器→TWO_CELL_AVERAGE`（旧“2格均价”；同时兼容
-  OCR 的 `2格均价仪器`）、`九格均价仪器→NINE_CELL_AVERAGE`（旧“9格均价”）。
-  实机列表/使用后日志原文为“二格均价仪器”（中文“二”），以该原文为准。
+- `INSTRUMENT_UI_LABELS`（20 项，由 JSON 生成的 `InstrumentId.value` 直接建立）、
+  `instrument_id_from_ui_text`。P7 更新后枚举值就是完整官方 UI 文案：
+  `金品估值仪器`、`金品均价仪器`、`二格均价仪器`、`九格均价仪器`、`特殊估值仪器`、
+  `微型品鉴/尺寸/鉴定仪器` 等；旧简称“金色总额/金色均价/2格均价/9格均价”不再
+  映射。仍兼容 OCR 把“二”认成阿拉伯数字的 `2格均价仪器`；其它不做包含/模糊猜。
 - 新增 `InstrumentPanelRow(instrument_id, text, used)` 与
   `InstrumentPanelObservation(group, rows, available_instrument_ids, complete,
   can_refill, issues, group_text)`；`read_instrument_panel_hud` 仅在
@@ -596,7 +597,8 @@ P4 只补“手里需要、眼睛原来没有”的读出；本包仍不导入�
     否则恒为空，绝不把被遮住的第 6 行猜成可用；**完整面板全部已使用时**
     `complete=True, available=()`、`can_refill=True`；
   - `can_refill` 来自画面是否出现“一键补全”；
-  - 未知组（如初级泛用）`group=None, complete=False`，保留可读行但不硬映射。
+  - 未录入组（如旧清单的中级价值仪器组）`group=None, complete=False`，保留可读
+    行但不硬映射；官方 6 组（含初级泛用、超级估值）正常映射。
 - 实测：
   - `拍卖主界面-仪器组部分使用.png`：`GENERAL_ADVANCED`，5/6 行可见，
     `大型品鉴仪器` used=True，其余可见行未用；`complete=False`、
@@ -655,3 +657,60 @@ P4 只补“手里需要、眼睛原来没有”的读出；本包仍不导入�
   的编排。`used_instrument_this_round` 不从局内日志猜；
   `read_setup` 自动打开/关闭仪器面板与 P2 引擎接线仍属 P7。DARK R2+ 金额、
   真实匹配/加载超时预算见 `agent/README.md` §8。
+
+## 11. P7 实机感知补强（2026-12-20，实机验收进行中）
+
+### 11.1 快速区域探针（`quick_probe.py`）
+
+- 全图 RapidOCR 实测约 3.2~4.1s（det 2.37s + rec 1.16s + HUD rec 0.38s）；
+  P7 不把全图 OCR 当轮询原语：`quick_page_observation` 只读回合标题/结算标题/
+  “开始匹配”小区域，实测 **约 0.095s**；`quick_bid_amount` 只读确认出价标记与
+  金额区域，实测 **约 0.061s**。读不到/格式不严格一律返回 None，调用方回退
+  全图；所有快速结果仍受原有完整读/适配器安全门约束。
+- 1920×1080 当前标定；UI 改版或其他分辨率需重标定。
+- **准备页小区域探针**（2026-12-20 P7 合入）：`quick_home_texts` 读主页当前组名
+  /“开始匹配”/未装备占位；`quick_panel_texts` 读弹层标题与底部按钮
+  （一键补全/购买并使用/使用）；`quick_panel_preview_rows` 只截右侧前 5 行标题
+  行（与说明行分开，rec-only 可精确读仪器名）并映射为 `InstrumentId`，
+  `preview_rows_match_group` 用前 5 行指纹唯一核对 6 个官方组（初级泛用 3 行）。
+  小区域 OCR 只用于“确认已出现的目标读数/等待动画”，任何不认识文案都返回空并
+  由调用方重试/中止，不盲点。实机：仪器组弹层按钮/预览/滚到底目标组名均在
+  100ms 级可读（详见 app/live_setup.py）。
+
+### 11.2 回合 HUD 与历史补强
+
+- **R2 历史 K/M 缩写**：全图 1.01M/888.89K 正确，rec-only 常截断成 1.0M/
+  88.89K；全图成功解析为 K/M 缩写时不再因局部不一致否掉 `history_complete`
+  （K/M 是游戏正式近似展示；P2 按近似历史使用）。普通精确整数仍保留双读一致
+  要求。
+- **合法小出价**：`parse_history_value(..., allow_small_int=True)` 仅在 HUD 正常
+  历史槽启用 1..999（游戏允许最小出价 1；实机 R2 出现真实「1」）；`0` 表示
+  未出价/退出。空槽噪声默认仍拒绝。
+- **极小字形兜底**：全图漏掉约 4×13px 的「1」时，`_read_history_glyph_value`
+  只取黑底药丸内清晰白字，反色放大到 48px 高后 rec-only；真实 R2 夹具
+  `局内-第2回合-含1出价.png` 现在 R1 历史 1.25M/0/1/900.01K 全部读对且
+  `history_complete=True`。拒绝无药丸/无清晰白字的情况，不猜。
+- **仪器卡识别**：`round_instrument_cards` 从中央情报区识别已用仪器卡标题
+  （game3 实机：登记大型尺寸，屏幕实际卡片大型鉴定；P7 据此 fail-closed）。
+
+### 11.3 结算补强
+
+- **勾选徽章遮罩匹配**：全揭示结算 8 个 1×1 藏品被粉色勾选徽章遮挡；采用
+  徽章感知的未遮罩模板匹配（≥3 块中心徽章才启用，只统计未遮罩像素的
+  NCC/色相，不降阈值/不放宽 verified），真实结算三页 EXACT **12,984,511**、
+  57 件、8 个 1×1 恢复身份；普通网格不变。
+- **胜者帮手可为不可读**：结算卡的“竞拍帮手”是胜者角色，可能是图标/生僻字
+  （实机「浔」被读成单字）；它不是 `SettlementObservation` 字段，P7
+  `read_settlement` 只要求必需 HUD 字段（成交价/实际价值/收益/奖励金/估价/
+  胜者），`assistant` 告警不阻塞；其他一致性告警仍严格。
+- **三页只抓屏**：结算/回合网格不再逐页全图 OCR；只做两帧稳定抓屏（平均
+  绝对差 ≤0.75）+ 模板合并（普通三页约 1.15s；结算遮罩三页约 4.68s）。
+
+### 11.4 测试夹具与边界
+
+- 实机新画面夹具：`tests/fixtures/p7_extra/`（R2 历史缩写、含合法小出价 1、
+  结算胜者帮手不可读、实际仪器卡大型鉴定）；新增
+  `tests/test_p7_real_fixtures.py`、`test_p7_quick_probe.py`、`test_p7_settlement_grid.py`。
+- 其他分辨率/UI 改版/旧版截图未验证；全图检测模型无法达到 100ms 级；快速
+  探针只在小型固定区域有效。`used_instrument_this_round` 仍由动作证据 +
+  屏幕卡片核对，不从中央描述猜。结算流拍（NO_SALE）无真实截图，仍不编造。

@@ -27,16 +27,25 @@ from .provenance import RunProvenance
 
 @dataclass(frozen=True, slots=True)
 class TimingConfig:
-    """自动化的轮询与每回合时间预算（秒，单调时钟口径）。"""
+    """自动化的轮询与每回合时间预算（秒，单调时钟口径）。
+
+    默认值为 **P7 实机档**：P7 测到单次全图 OCR 约 3.3~4.1 秒、游戏回合倒计时
+    约 40 秒、匹配约 15~30 秒、结算离开加载约 15~20 秒。P7 用“回合页只做一次
+    全图 OCR + 三页网格仅稳定抓屏”的采样方式，把带道具的 R1 从回合识别到提交
+    压到约 21 秒；回合预算 35 秒为慢 OCR/缓存未命中保留余量，并在实际提交前
+    仍检查硬截止。举报可选步骤预算 14 秒：默认关闭；开启时时间不足会按既定策略
+    跳过，不会牺牲出价保留时间。
+    P1–P6 测试通过显式 ``DEFAULT_TEST_TIMING`` 使用快速假时钟，不受这里影响。
+    """
 
     poll_interval_seconds: float = 0.2
-    observation_timeout_seconds: float = 5.0
-    action_timeout_seconds: float = 4.0
-    result_timeout_seconds: float = 20.0
+    observation_timeout_seconds: float = 90.0
+    action_timeout_seconds: float = 20.0
+    result_timeout_seconds: float = 60.0
     round_time_budget_seconds: float = 35.0
-    bid_reserve_seconds: float = 6.0
-    instrument_apply_budget_seconds: float = 5.0
-    report_check_budget_seconds: float = 3.0
+    bid_reserve_seconds: float = 10.0
+    instrument_apply_budget_seconds: float = 18.0
+    report_check_budget_seconds: float = 14.0
     setup_max_attempts: int = 5
     amount_entry_max_attempts: int = 2
     save_max_attempts: int = 2

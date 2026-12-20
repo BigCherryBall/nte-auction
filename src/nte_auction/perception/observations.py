@@ -34,6 +34,7 @@ __all__: list[str] = [
     "RoundOverlay",
     "INSTRUMENT_UI_LABELS",
     "instrument_id_from_ui_text",
+    "round_instrument_cards",
     "InstrumentPanelRow",
     "InstrumentPanelObservation",
     "BidAmountHudObservation",
@@ -70,30 +71,11 @@ _KNOWN_HEADER_TEXTS: frozenset[str] = frozenset(
     | {"拍卖师公开情报"}
 )
 
-# 仪器清单界面文案 → InstrumentId 的显式映射（不改 domain 枚举值）。
-# 当前版本 UI 与领域枚举存在 4 处命名差异：
-#   金品估值仪器↔GOLD_TOTAL（枚举旧值“金色总额”）、
-#   金品均价仪器↔GOLD_AVERAGE（旧值“金色均价”）、
-#   二格均价仪器↔TWO_CELL_AVERAGE（旧值“2格均价”；OCR 的“2格均价仪器”也兼容）、
-#   九格均价仪器↔NINE_CELL_AVERAGE（旧值“9格均价”）。
-# 其余同名文案一一对应。只做整段显式匹配，不做包含/模糊猜测。
+# 仪器清单界面文案 → InstrumentId 的显式映射。
+# 2026-12-20 官方清单更新后，枚举值就是完整 UI 文案，不再有旧简称差异；
+# 只做整段显式匹配，不做包含/模糊猜测。
 INSTRUMENT_UI_LABELS: dict[str, InstrumentId] = {
-    "大型品鉴仪器": InstrumentId.LARGE_APPRAISAL,
-    "大型尺寸仪器": InstrumentId.LARGE_SIZE,
-    "大型鉴定仪器": InstrumentId.LARGE_IDENTIFY,
-    "金品估值仪器": InstrumentId.GOLD_TOTAL,
-    "金品占格仪器": InstrumentId.GOLD_CELLS,
-    "二格均价仪器": InstrumentId.TWO_CELL_AVERAGE,
-    "紫品计数仪器": InstrumentId.PURPLE_COUNT,
-    "金品均价仪器": InstrumentId.GOLD_AVERAGE,
-    "特殊品鉴仪器": InstrumentId.SPECIAL_APPRAISAL,
-    "特殊鉴定仪器": InstrumentId.SPECIAL_IDENTIFY,
-    "超级品鉴仪器": InstrumentId.SUPER_APPRAISAL,
-    "超级尺寸仪器": InstrumentId.SUPER_SIZE,
-    "超级鉴定仪器": InstrumentId.SUPER_IDENTIFY,
-    "金品计数仪器": InstrumentId.GOLD_COUNT,
-    "至尊鉴定仪器": InstrumentId.SUPREME_IDENTIFY,
-    "九格均价仪器": InstrumentId.NINE_CELL_AVERAGE,
+    instrument.value: instrument for instrument in InstrumentId
 }
 
 _INSTRUMENT_UI_ALIASES: dict[str, InstrumentId] = {
@@ -106,13 +88,29 @@ def instrument_id_from_ui_text(text: str) -> InstrumentId | None:
     """把仪器清单里的一行 UI 文案映射为 ``InstrumentId``。
 
     仅接受 ``INSTRUMENT_UI_LABELS`` 里的整段文案（先去空白/NFKC）；
-    未知文案（如初级泛用的「微型品鉴仪器」）返回 None，绝不模糊猜。
+    不在 20 种官方仪器内的任何旧文案返回 None，绝不模糊猜。
     """
     compact: str = compact_text(text)
     canonical: InstrumentId | None = INSTRUMENT_UI_LABELS.get(compact)
     if canonical is not None:
         return canonical
     return _INSTRUMENT_UI_ALIASES.get(compact)
+
+
+def round_instrument_cards(tokens: Sequence[OcrToken]) -> tuple[InstrumentId, ...]:
+    """回合页中央情报区里已使用的仪器卡标题（按出现顺序去重，P7 实机核对用）。
+
+    卡片会累积显示本局此前回合用过的仪器；只用于验证“本回合登记的仪器确实
+    出现在屏幕上”和发现选错行，不推测其它玩家/回合归属。
+    """
+    found: list[InstrumentId] = []
+    for token in tokens:
+        if not token_in_region(token, INFO_WINDOW_REGION):
+            continue
+        instrument: InstrumentId | None = instrument_id_from_ui_text(token.text)
+        if instrument is not None and instrument not in found:
+            found.append(instrument)
+    return tuple(found)
 
 
 class RoundDisplayMode(Enum):
@@ -191,7 +189,7 @@ class InstrumentPanelRow:
     """仪器组弹层里的一行仪器。
 
     ``instrument_id=None`` 表示该行 UI 文案不在 ``INSTRUMENT_UI_LABELS`` 里
-    （例如初级泛用的「微型品鉴仪器」），仍保留原文但不冒充某个已知仪器。
+    （例如旧版未纳入支持的仪器组），仍保留原文但不冒充某个已知仪器。
     """
 
     instrument_id: InstrumentId | None
@@ -212,7 +210,7 @@ class InstrumentPanelObservation:
     """拍卖主页「仪器组合」弹层（仪器清单）的结构化观测。
 
     - ``group``：由标题与右侧仪器行共同确认的当前选中组；滚动后顶部可见行
-      不等于选中组；不在枚举/无法确认（如初级泛用、滚动失配）时为 None；
+      不等于选中组；不在枚举/无法确认（如旧组、滚动失配）时为 None；
     - ``rows``：右侧清单按纵坐标顺序；每行带映射后的 InstrumentId（或 None）、
       原文与同行「已使用」判定；
     - ``complete``：仅当组已确认、可见行数与 ``group.instruments`` 完全一致、

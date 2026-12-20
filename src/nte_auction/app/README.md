@@ -1,8 +1,10 @@
 # 应用层（app）
 
-> 状态：**P6 已完成并提交验收**。本层负责启动装配、显式模型目录、界面草稿到
-> `RunConfig` 的映射、模型快照/`RunProvenance` 生成、单实例锁与单个自动拍卖
-> 工作线程宿主。P6 不接真实眼睛/手与游戏；真实会话与打包属于 P7。
+> 状态：**P6 已完成并提交验收；P7 接线/自检已实现、实机验收进行中**。本层负责
+> 启动装配、显式模型目录、界面草稿到 `RunConfig` 的映射、模型快照/`RunProvenance`
+> 生成、单实例锁与单个自动拍卖工作线程宿主。P6 交付时未接真实眼睛/手；P7 已加
+> 真实会话、预检、日志与启动自检，详见 §10 与
+> [P7 实现报告](../../../docs/P7实现报告.md)。
 
 相关文档：
 
@@ -66,11 +68,12 @@ bidding_model = catalog.build_bidding_model(
 
 - 第一版只登记当前确定的两套模型；不扫描模块/不把 dataclass 反射成通用表单。
 - 估价模型：`single_cell_average`；配置入口沿用现有资源档
-  `standard`（默认）/`conservative`/`aggressive`，界面显示只读介绍与档位说明。
+  `standard`（默认）/`conservative`/`aggressive`，界面显示模型名、只读模型介绍与配置档选择。
   `SingleCellAverageParameters` 的规则阈值/推断规则/权重属于随资源与校准固定的模型
   内部参数，P6 不作为通用表单暴露；其**实际值**仍完整进入 `ModelSnapshot`（权重仅摘要）。
-- 出价模型：`simple_linear`；11 项 `SimpleLinearSettings` 高级参数由界面显式映射
-  （见 §4/UI 文档）。公共预算不属于模型私有参数，绝不从这里进入模型快照。
+- 出价模型：`simple_linear`；界面不暴露 11 项 `SimpleLinearSettings` 私有参数，
+  草稿固定取所选目录模型的 `default_settings`（`from_settings`；2026-12-20 UI 重做）。
+  公共预算不属于模型私有参数，绝不从这里进入模型快照。
 - 模型/配置选择必须通过 `ModelCatalog` 查找；未知 ID 抛 `ModelCatalogError`。
 - 图鉴新增条目后，`ModelCatalog`、`special_budget_items` 与历史页名称映射都来自
   同一加载的 `JsonCatalog`；图鉴顺序/资源排版不影响摘要。
@@ -109,13 +112,13 @@ bidding_model = catalog.build_bidding_model(
 | 每回合道具策略 | `round_instrument_policies`（R1..R6） | 恰好 6 个 `InstrumentPolicy`；R6 必须 `NONE`；道具须属所选组 |
 | 退出策略/阈值 | `exit_strategy`/`round_exit_thresholds` | 6 个非负整数；`THRESHOLD_PER_ROUND` 才在界面使用阈值；其余策略由 UI 收集全 0 |
 | 逃跑判定 | `report_check_enabled` | bool；默认关闭 |
-| 出价模型高级参数 | `SimpleLinearSettings` → 实际模型快照 | 11 项见 UI 文档；公共预算不重复 |
-| 最多连续局数/最低资产（可选 API） | `RunConfig.max_games/required_min_assets` | 默认 0；P6 界面未暴露，保留给测试/P7 |
+| 模型私有参数（界面不显示） | `SimpleLinearSettings` → 实际模型快照 | UI 固定取所选目录模型 `default_settings`；builder 校验暂保留；公共预算不重复 |
+| 最多连续局数/最低资产（可选 API） | `RunConfig.max_games/required_min_assets` | `max_games` 在启动区（默认 1，0=不设限）；`required_min_assets` 仍未暴露 |
 | 时序 | `TimingConfig()` 默认值 | P6 界面未暴露；P7 校准后用真实时序 |
 | 运行溯源 | `RunConfig.provenance = assembly.provenance` | 由真实模型与资源生成，见 §5 |
 
 - 初始默认值：估价 `standard`、场地海贝场、仪器组“高级泛用仪器组”；界面角色是
-  “请选择角色…”占位，未选时拒绝，不会静默替换。退出策略默认 NEVER；预算和阈值 0。
+  “请选择角色”占位，未选时拒绝，不会静默替换。退出策略默认 NEVER；预算和阈值 0。
 - 草稿不合法时抛 `ConfigBuildError`；`ui` 捕获后显示中文错误，不静默截断数值、
   不自动修正概率和/比例顺序/越界值。每次开始都重新构建不可变 `RunConfig` 快照；
   运行中 UI 表单禁用，修改控件不影响已提交运行。
@@ -123,10 +126,12 @@ bidding_model = catalog.build_bidding_model(
   快照，经 `BiddingModelInput.budget_rule` 由中枢/适配器注入。
 - `BuiltRun` 同时返回 `config` 与 `assembly`（实际模型对象 + 快照 + provenance）。
   P7 装配会话时应使用与 provenance 一致的这组模型；不要另建参数不同的模型。
-- 模型高级参数/预算的约束最终以 `SimpleLinearSettings`/`BudgetRule` 构造校验为准；
+- 模型私有参数/预算的约束最终以 `SimpleLinearSettings`/`BudgetRule` 构造校验为准；
   `build_bidding_settings` 额外给出字段级中文错误（概率和、非递减、百分比范围等）。
+  **2026-12-20 UI 重做后界面不再展示/收集这 11 项**，草稿统一取目录默认值；后端配置与
+  校验能力按用户指示暂留，待后续功能删减。
 
-### 4.1 出价高级参数校验要点
+### 4.1 出价私有参数校验要点（后端保留，界面不暴露）
 
 - `exit_small_grid_max/exit_low_mean_max/exit_street_premium`：非负整数；
   `exit_unknown_ratio`：`[0, 1]` 有限小数；
@@ -269,3 +274,42 @@ $env:PYTHONPATH='src'
 - P7 待接：按运行目录固定 `data/`；把真实 `EyePort`/`HandPort`、环境预检、动作账本
   与会话工厂装入入口；用 `BuiltRun.assembly` 与 `RunProvenance` 保持真实模型一致；
   实机短跑验证、打包与路径/首次启动自检。
+
+## 10. P7 真实会话、预检与自检（2026-12-20，实机验收进行中）
+
+- `live_session.py`：`RealRunSessionFactory(paths, store, ...)` 为每次运行创建
+  `GameEye` + `GameHand` + `LiveEnvironment` + 真实模型/账本/存储；要求
+  `BuiltRun.assembly.provenance == request.config.provenance`，否则拒绝；日志写
+  `data/logs/runs/<safe_run_id>.log`，失败帧写 `data/logs/failures/`。
+- `live_context.py`：`ContextHand` 转发 14 个动作并只在本回合 `use_instrument`
+  回执 `SENT` 时登记道具证据；`LiveRoundContext.used_instrument_for()` 供适配器。
+- `live_eye.py`：真实 `EyePort`（见 `live_eye` 细节）；`read_setup` 按用户
+  bug1 口径**始终点开仪器栏一次**，按“一键补全”区分情况2，再返回当前组/可用
+  或完整状态；完整回合采用“单次全图 HUD + 三页稳定抓屏 + 模板合并”，带快速
+  页面/金额区域探针与 1.5s 回合观察缓存。
+- `live_setup.py`：`LiveSetupController`（`SetupPreparationPort`）；真实会话
+  工厂默认注入。它先完整 OCR 读一次主页，再以**单面板 + 固定小区域 rec-only
+  只读轮询**完成准备：先补全当前组（即使当前是未录入的旧组，也先补全再切走）
+  →重开面板→按六组导航滚到顶/底并核对目标组名→点目标行→用右侧前 5 行仪器
+  指纹核对预览→点底部按钮（仅“购买并使用”才点确认）→回主页确认目标组。
+  不再走“读一次开/关→做一步再开→再读再开/关”的多次开关；SENT/UNCERTAIN
+  的补全/选组/购买只发一次，超时中止不重试；异常/停止会清理已开面板。
+  `AutomationEngine(..., setup_preparer=...)`/`compose_engine` 优先使用该端口，
+  旧假端口路径仍走 `EyePort.read_setup` + 手选组/补全；角色/资产/场地/目标组
+  最后由中枢再校验。`GameEye.read_setup` 仍是旧全图读取，不用于真实会话。
+- 仪器图鉴：`common/instrument_catalog.py` 加载
+  `resources/database/instruments.json`；`domain.enums` 由它生成 6 组/20 仪器
+  与顺序/费用属性，UI 下拉与策略校验自动使用。当前主页若是在清单外的旧组，
+  实时准备只按其原始组名确认补全并切回官方目标组，绝不装备旧组。
+- `live_vision.py`：仪器面板顶部/底部多帧合并；`live_platform.py` /
+  `live_environment.py`：管理员/窗口/前景/1920×1080/OCR 预热预检；
+  `selfcheck.py`：启动自检（数据目录、环境、图鉴/模型/资源、vendor 模板 227、
+  OCR、历史库、离屏三标签 UI）；`entry.py --self-test [--self-test-output]`。
+- `paths.py`：`ApplicationPaths.for_application()` 冻结态=exe 所在目录，开发态=CWD；
+  `run_worker.start(request, assembly=...)` 透传实际装配并校验来源；`ui/entry.py`
+  使用真实工厂，`MainWindow` 运行前聚焦游戏、运行时最小化、终态/失败恢复窗口。
+- 测试：`tests/test_p7_live_session.py`、`test_p7_live_setup.py`（真实“超估流程”
+  夹具回放 + 脚本化手/引擎接入）、`test_instrument_catalog.py`、
+  `test_p7_live_platform.py`、`test_p7_paths_selfcheck.py`、
+  `test_p7_ui_runtime.py` 等；实机证据与边界见
+  [P7 实现报告](../../../docs/P7实现报告.md)。

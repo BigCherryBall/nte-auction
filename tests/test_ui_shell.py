@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from nte_auction.app.bootstrap import AppServices, build_services
 from nte_auction.app.paths import ApplicationPaths
 from nte_auction.app.run_worker import AutoRunWorker, RunSessionFactory
+from nte_auction.app.version import APP_VERSION
 from nte_auction.domain.enums import (
     EventKind,
     RoundState,
@@ -234,6 +235,10 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(window.auto_page.objectName(), "auto_page")
         self.assertEqual(window.history_page.objectName(), "history_page")
         self.assertEqual(window.worker.thread_name, "nte-auction-runner")
+        version_pill: QLabel | None = window.findChild(QLabel, "versionPill")
+        self.assertIsNotNone(version_pill)
+        if version_pill is not None:
+            self.assertEqual(version_pill.text(), f"v{APP_VERSION}")
         self.assertTrue(_auto_button(window, "auto_start_button").isEnabled())
         self.assertFalse(_auto_button(window, "auto_stop_button").isEnabled())
         self.assertIn("待机", _label_text(window, "auto_status_label"))
@@ -274,7 +279,7 @@ class MainWindowTests(unittest.TestCase):
         )
         self.assertTrue(settled, "未接线状态应在短时间内给出错误并恢复表单")
         error_text: str = _label_text(window, "auto_error_label")
-        self.assertIn("P6 未接线", error_text)
+        self.assertIn("自动拍卖会话未装配", error_text)
         self.assertIn("未向游戏发送任何输入", error_text)
         self.assertIn("失败", _label_text(window, "auto_status_label"))
         self.assertTrue(_assistant_combo(window).isEnabled())
@@ -324,6 +329,34 @@ class MainWindowTests(unittest.TestCase):
         session: FakeRunSession = factory.returned[0]
         self.assertGreaterEqual(session.stop_call_count, 1)
         self.assertEqual(len(factory.requests), 1)
+
+    def test_duplicate_start_reports_error_without_starting_second_request(self) -> None:
+        factory: SessionFactoryStub = SessionFactoryStub(
+            builder=lambda request: FakeRunSession(
+                request.run_id, stop_aware_script
+            )
+        )
+        window: MainWindow = self._new_window(factory)
+        window.show()
+        _select_role(window)
+        _auto_button(window, "auto_start_button").click()
+        self.assertTrue(
+            _wait_for(
+                self.app,
+                lambda: bool(factory.returned) and window.worker.is_running,
+            )
+        )
+        # 启动按钮在运行中禁用；这里直接发出启动信号模拟第二次尝试。
+        window.auto_page.start_requested.emit()
+        self.app.processEvents()
+        self.assertEqual(
+            _label_text(window, "auto_error_label"),
+            "无法开始：已有运行中的任务。",
+        )
+        self.assertEqual(len(factory.requests), 1)
+        self.assertTrue(window.worker.is_running)
+        _auto_button(window, "auto_stop_button").click()
+        self.assertTrue(_wait_for(self.app, lambda: not window.worker.is_running))
 
     def test_completed_run_refreshes_history_table_and_saved_count(self) -> None:
         store = self.services.store
@@ -468,7 +501,7 @@ class MainWindowTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(window.isVisible())
         self.assertTrue(window.worker.is_running)
-        self.assertIn("正在安全停止", _label_text(window, "auto_error_label"))
+        self.assertIn("正在停止", _label_text(window, "auto_error_label"))
         release_checkpoint.set()
         closed: bool = _wait_for(
             self.app,

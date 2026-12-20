@@ -1,15 +1,9 @@
 """“自动拍卖”页的自定义 PySide6 控件与页面级错误类型。
 
-本模块只做界面状态与草稿映射，不创建线程、不调用模型/存储/游戏，也不调用
-``build_run_config``。页面通过信号把开始/停止请求交给 MainWindow；数值的合法性
-（尤其是高级参数的概率和、三档比例非递减等跨字段约束）仍由
-``app.config_builder.build_run_config`` 统一判定。页面自身只对“未选角色”
-“策略内部不一致”等页面级错误抛 ``AutoFormError``。
-
-控件约定：
-- 每个可交互控件都有稳定的 ``objectName``，供测试与 MainWindow 集成定位；
-- 不依赖控件遍历顺序表达道具顺序：``OrderedInstrumentList`` 自己维护有序列表；
-- 条件行默认未启用；只有启用行才会生成 ``ConditionRule``。
+只做界面状态与草稿映射，不创建线程、不调用模型/存储/游戏，也不调用
+``build_run_config``。数值合法性由 ``app.config_builder.build_run_config``
+统一判定；页面自身只对“未选角色”“策略内部不一致”等页面级错误抛
+``AutoFormError``。控件以稳定的 ``objectName`` 供测试与 MainWindow 定位。
 """
 
 from __future__ import annotations
@@ -17,8 +11,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import QSize, Qt, Signal, SignalInstance
-from PySide6.QtGui import QFont, QResizeEvent
+from PySide6.QtCore import QPoint, QSize, Qt, Signal, SignalInstance
+from PySide6.QtGui import QEnterEvent, QFocusEvent, QFont, QResizeEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -33,6 +27,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedWidget,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -75,19 +70,35 @@ BUFF_OPTIONS: tuple[FieldBuff | None, ...] = (None,) + tuple(FieldBuff)
 
 # 每回合使用方式（顺序即 combo 索引）。
 _MODE_OPTIONS: tuple[tuple[str, InstrumentPolicyMode], ...] = (
-    ("不使用道具", InstrumentPolicyMode.NONE),
-    ("直接按顺序使用", InstrumentPolicyMode.DIRECT),
+    ("不使用", InstrumentPolicyMode.NONE),
+    ("直接使用", InstrumentPolicyMode.DIRECT),
     ("条件使用", InstrumentPolicyMode.CONDITIONAL),
 )
 
 # 条件组合方式（顺序即 combo 索引）。
 _COMBINATOR_OPTIONS: tuple[tuple[str, ConditionCombinator], ...] = (
-    ("同时满足（ALL）", ConditionCombinator.ALL),
-    ("任一满足（ANY）", ConditionCombinator.ANY),
+    ("全部满足", ConditionCombinator.ALL),
+    ("任一满足", ConditionCombinator.ANY),
 )
 
 _PAGE_SHAPE: int = 0
 _PAGE_QUALITY: int = 1
+
+# 原提示词明确要求的帮助图标文案（只保留这些，不新增解释）。
+HELP_VALUATION_MODEL: str = "估价模型基于自身技能，道具和网格信息对当局藏品的估价"
+HELP_BIDDING_MODEL: str = "出价模型基于自身估价和对手价格进行出价"
+HELP_USE_INSTRUMENT: str = "系统将尝试按照顺序使用第一个未被使用的道具"
+HELP_TOTAL_CELLS: str = "未公布藏品总格数为算法估计值，可能不准"
+HELP_REPORT_CHECK: str = (
+    "点击举报按钮可以查看路人是否退出，进而可能影响程序出价。但是会延迟程序出价时间"
+)
+HELP_BUDGET_OFFSET: str = (
+    "调整系统的出价上限：系统最高出价=预估价 + 预估价*出价修正系数 + 出价修正值。"
+    "当和路人黏在一起时这个值也许有用，但是建议慎用：正值可提高拿仓率，但是亏损风险高；"
+    "负值可能留利润空间，拿仓率会降低。"
+)
+HELP_BUDGET_RATIO: str = "意思同出价修正值"
+HELP_SPECIAL_BUDGET: str = "和路人抢大红时的亏损预算"
 
 
 class AutoFormError(ValueError):
@@ -96,6 +107,47 @@ class AutoFormError(ValueError):
     MainWindow 捕获 ``ValueError`` 后调用 ``page.set_form_error(str(exc))``。
     数值范围/跨字段约束不在这里重复实现，仍由 ``build_run_config`` 负责。
     """
+
+
+class HelpIcon(QToolButton):
+    """问号帮助图标：悬停、点击或键盘聚焦时显示对应说明。"""
+
+    _help_text: str
+
+    def __init__(
+        self,
+        help_text: str,
+        *,
+        object_name: str,
+        accessible_name: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        if not isinstance(help_text, str) or not help_text.strip():
+            raise ValueError("HelpIcon 需要非空说明文字")
+        super().__init__(parent)
+        self._help_text = help_text.strip()
+        self.setText("?")
+        self.setObjectName(object_name)
+        self.setProperty("helpIcon", True)
+        self.setToolTip(self._help_text)
+        self.setAccessibleName(accessible_name)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFixedSize(20, 20)
+        self.clicked.connect(self._show_help)
+
+    def _show_help(self, checked: bool = False) -> None:
+        _ = checked
+        QToolTip.showText(
+            self.mapToGlobal(QPoint(0, self.height() + 2)), self._help_text, self
+        )
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        self._show_help()
+        super().enterEvent(event)
+
+    def focusInEvent(self, event: QFocusEvent) -> None:
+        self._show_help()
+        super().focusInEvent(event)
 
 
 def make_hint_label(
@@ -210,11 +262,11 @@ class CollapsibleSection(QWidget):
             Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
         )
         self.toggle_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.toggle_button.setProperty("sectionToggle", True)
         self.toggle_button.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
         self.toggle_button.setText(title)
-        self.toggle_button.setToolTip("点击或按空格展开 / 收起本分组")
         self.toggle_button.setAccessibleName(f"{title}（展开或收起）")
         _bold(self.toggle_button)
         self.toggle_button.toggled.connect(self._on_toggled)
@@ -223,8 +275,8 @@ class CollapsibleSection(QWidget):
         self.content = QWidget(self)
         self.content.setObjectName(f"section_{key}_content")
         self.body = QVBoxLayout(self.content)
-        self.body.setContentsMargins(10, 2, 6, 10)
-        self.body.setSpacing(8)
+        self.body.setContentsMargins(8, 2, 4, 4)
+        self.body.setSpacing(4)
         root.addWidget(self.content)
         self.content.setVisible(expanded)
 
@@ -297,6 +349,7 @@ class OrderedInstrumentList(QWidget):
         super().__init__(parent)
         self._prefix = name_prefix
         self.setObjectName(f"{name_prefix}_list")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._available = ()
         self._order = []
         self._rows = {}
@@ -304,18 +357,19 @@ class OrderedInstrumentList(QWidget):
 
         root: QVBoxLayout = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(3)
+        root.setSpacing(0)
         self._rows_layout = QVBoxLayout()
         self._rows_layout.setContentsMargins(0, 0, 0, 0)
-        self._rows_layout.setSpacing(2)
+        self._rows_layout.setSpacing(0)
         root.addLayout(self._rows_layout)
         self._empty_label = make_hint_label(
-            "当前仪器组没有可选择的道具。",
+            "无可用道具",
             f"{name_prefix}_empty_label",
             self,
         )
         self._empty_label.setVisible(False)
         root.addWidget(self._empty_label)
+        root.addStretch(1)
         self.set_available_instruments(instruments)
 
     # ------------------------------------------------------------------ 查询
@@ -354,9 +408,7 @@ class OrderedInstrumentList(QWidget):
         wanted: list[InstrumentId] = []
         for instrument in instruments:
             if instrument not in self._available:
-                raise ValueError(
-                    f"道具“{instrument.value}”不属于当前仪器组，不能选中。"
-                )
+                raise ValueError("道具不属于当前仪器组。")
             if instrument not in wanted:
                 wanted.append(instrument)
         changed: bool = tuple(wanted) != tuple(self._order)
@@ -397,13 +449,17 @@ class OrderedInstrumentList(QWidget):
         name: str = instrument.name
         container: QWidget = QWidget(self)
         container.setObjectName(f"{prefix}_row_{name}")
+        container.setFixedHeight(30)
+        container.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
         layout: QHBoxLayout = QHBoxLayout(container)
-        layout.setContentsMargins(2, 0, 2, 0)
-        layout.setSpacing(6)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
 
         order_label: QLabel = QLabel("", container)
         order_label.setObjectName(f"{prefix}_order_{name}")
-        order_label.setFixedWidth(24)
+        order_label.setFixedWidth(20)
         order_label.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
@@ -418,21 +474,25 @@ class OrderedInstrumentList(QWidget):
         )
         layout.addWidget(checkbox, 1)
 
-        up_button: QPushButton = QPushButton("上移", container)
+        up_button: QPushButton = QPushButton("↑", container)
         up_button.setObjectName(f"{prefix}_up_{name}")
         up_button.setAccessibleName(f"上移 {instrument.value}")
         up_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         up_button.setAutoDefault(False)
+        up_button.setToolTip("上移")
+        up_button.setFixedSize(26, 24)
         up_button.clicked.connect(
             lambda _checked=False, item=instrument: self._move(item, -1)
         )
         layout.addWidget(up_button)
 
-        down_button: QPushButton = QPushButton("下移", container)
+        down_button: QPushButton = QPushButton("↓", container)
         down_button.setObjectName(f"{prefix}_down_{name}")
         down_button.setAccessibleName(f"下移 {instrument.value}")
         down_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         down_button.setAutoDefault(False)
+        down_button.setToolTip("下移")
+        down_button.setFixedSize(26, 24)
         down_button.clicked.connect(
             lambda _checked=False, item=instrument: self._move(item, 1)
         )
@@ -551,12 +611,12 @@ class ConditionRowWidget(QWidget):
         self.setObjectName(f"{self._prefix}_row")
 
         root: QVBoxLayout = QVBoxLayout(self)
-        root.setContentsMargins(4, 4, 4, 6)
-        root.setSpacing(4)
+        root.setContentsMargins(2, 2, 2, 2)
+        root.setSpacing(2)
 
         header: QHBoxLayout = QHBoxLayout()
         header.setSpacing(8)
-        self.enable_check = QCheckBox(f"启用条件 {row_no}", self)
+        self.enable_check = QCheckBox(f"条件 {row_no}", self)
         self.enable_check.setObjectName(f"{self._prefix}_enable_check")
         self.enable_check.setAccessibleName(
             f"R{round_no} 条件 {row_no}：启用（只有启用的行进入策略）"
@@ -565,7 +625,7 @@ class ConditionRowWidget(QWidget):
         self.enable_check.toggled.connect(self._on_enable_toggled)
         header.addWidget(self.enable_check)
 
-        kind_caption: QLabel = QLabel("类型：", self)
+        kind_caption: QLabel = QLabel("类型", self)
         header.addWidget(kind_caption)
         self.kind_combo = QComboBox(self)
         self.kind_combo.setObjectName(f"{self._prefix}_kind_combo")
@@ -616,7 +676,7 @@ class ConditionRowWidget(QWidget):
         layout: QVBoxLayout = QVBoxLayout(page)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(4)
-        self.shape_any_check = QCheckBox("不限制（任意轮廓；勾选后将清空并禁用具体项）", page)
+        self.shape_any_check = QCheckBox("不限制", page)
         self.shape_any_check.setObjectName(f"{prefix}_shape_any_check")
         self.shape_any_check.setAccessibleName("存在轮廓：不限制")
         self.shape_any_check.setChecked(True)
@@ -654,7 +714,7 @@ class ConditionRowWidget(QWidget):
         layout: QVBoxLayout = QVBoxLayout(page)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(4)
-        self.quality_any_check = QCheckBox("不限制（任意品质；勾选后将清空并禁用具体项）", page)
+        self.quality_any_check = QCheckBox("不限制", page)
         self.quality_any_check.setObjectName(f"{prefix}_quality_any_check")
         self.quality_any_check.setAccessibleName("存在品质：不限制")
         self.quality_any_check.setChecked(True)
@@ -688,7 +748,7 @@ class ConditionRowWidget(QWidget):
         layout: QHBoxLayout = QHBoxLayout(page)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(8)
-        layout.addWidget(QLabel("箱子为：", page))
+        layout.addWidget(QLabel("箱子", page))
         self.box_combo = QComboBox(page)
         self.box_combo.setObjectName(f"{prefix}_box_combo")
         self.box_combo.setAccessibleName("箱子类型条件：与所选箱子类型相等")
@@ -709,7 +769,7 @@ class ConditionRowWidget(QWidget):
         layout: QHBoxLayout = QHBoxLayout(page)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(8)
-        layout.addWidget(QLabel("场地 buff 为：", page))
+        layout.addWidget(QLabel("场地 buff", page))
         self.buff_combo = QComboBox(page)
         self.buff_combo.setObjectName(f"{prefix}_buff_combo")
         self.buff_combo.setAccessibleName("场地 buff 条件：与所选场地 buff 相等")
@@ -730,7 +790,7 @@ class ConditionRowWidget(QWidget):
         layout: QHBoxLayout = QHBoxLayout(page)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(8)
-        layout.addWidget(QLabel("系统估价严格大于：", page))
+        layout.addWidget(QLabel("系统估价 >", page))
         self.estimate_threshold_spin = _make_threshold_spin(
             page,
             object_name=f"{prefix}_estimate_threshold_spin",
@@ -739,7 +799,7 @@ class ConditionRowWidget(QWidget):
             accessible_name="系统估价大于：整数阈值（0 = 不设限）",
         )
         layout.addWidget(self.estimate_threshold_spin)
-        layout.addWidget(QLabel("（0 = 不设限）", page))
+        layout.addWidget(QLabel("0 = 不设限", page))
         layout.addStretch(1)
         return page
 
@@ -750,7 +810,15 @@ class ConditionRowWidget(QWidget):
         layout: QHBoxLayout = QHBoxLayout(page)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(8)
-        layout.addWidget(QLabel("总格数严格大于：", page))
+        layout.addWidget(QLabel("总格数 >", page))
+        layout.addWidget(
+            HelpIcon(
+                HELP_TOTAL_CELLS,
+                object_name=f"{prefix}_cells_help_button",
+                accessible_name="总格数估计说明",
+                parent=page,
+            )
+        )
         self.cells_threshold_spin = _make_threshold_spin(
             page,
             object_name=f"{prefix}_cells_threshold_spin",
@@ -759,7 +827,7 @@ class ConditionRowWidget(QWidget):
             accessible_name="总格数大于：整数阈值（0 = 不设限）",
         )
         layout.addWidget(self.cells_threshold_spin)
-        layout.addWidget(QLabel("（0 = 不设限）", page))
+        layout.addWidget(QLabel("0 = 不设限", page))
         layout.addStretch(1)
         return page
 
@@ -877,9 +945,7 @@ class ConditionRowWidget(QWidget):
             return None
         index: int = self.kind_combo.currentIndex()
         if not 0 <= index < len(CONDITION_KIND_OPTIONS):
-            raise AutoFormError(
-                f"R{self._round_no} 条件 {self._row_no} 的类型选择无效，请重新选择。"
-            )
+            raise AutoFormError("条件类型无效，请重选。")
         kind: ConditionKind = CONDITION_KIND_OPTIONS[index][0]
         if kind is ConditionKind.SHAPE_EXISTS:
             if self.shape_any_check.isChecked():
@@ -919,9 +985,7 @@ class ConditionRowWidget(QWidget):
                 enabled=True,
                 threshold=self.cells_threshold_spin.value(),
             )
-        raise AutoFormError(
-            f"R{self._round_no} 条件 {self._row_no} 的类型不受支持，请重新选择。"
-        )
+        raise AutoFormError("条件类型不受支持。")
 
 
 def _make_threshold_spin(
@@ -968,9 +1032,6 @@ class RoundPolicyPanel(QWidget):
     primary_group: QGroupBox
     fallback_container: QGroupBox
     condition_container: QGroupBox
-    primary_summary_label: QLabel
-    fallback_summary_label: QLabel
-    mode_help_label: QLabel
 
     round_no: int
     _available: tuple[InstrumentId, ...]
@@ -989,12 +1050,12 @@ class RoundPolicyPanel(QWidget):
         self.setObjectName(f"r{round_no}_policy_panel")
 
         root: QVBoxLayout = QVBoxLayout(self)
-        root.setContentsMargins(6, 8, 6, 8)
-        root.setSpacing(8)
+        root.setContentsMargins(2, 4, 2, 4)
+        root.setSpacing(4)
 
         mode_row: QHBoxLayout = QHBoxLayout()
-        mode_row.setSpacing(8)
-        mode_row.addWidget(QLabel(f"R{round_no} 使用方式：", self))
+        mode_row.setSpacing(6)
+        mode_row.addWidget(QLabel("使用方式", self))
         self.mode_combo = QComboBox(self)
         self.mode_combo.setObjectName(f"r{round_no}_mode_combo")
         self.mode_combo.setAccessibleName(f"R{round_no} 道具使用方式")
@@ -1003,93 +1064,55 @@ class RoundPolicyPanel(QWidget):
         self.mode_combo.setCurrentIndex(0)
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         mode_row.addWidget(self.mode_combo)
+        mode_row.addWidget(
+            HelpIcon(
+                HELP_USE_INSTRUMENT,
+                object_name=f"r{round_no}_use_help_button",
+                accessible_name="使用道具说明",
+                parent=self,
+            )
+        )
         mode_row.addStretch(1)
         root.addLayout(mode_row)
 
-        self.mode_help_label = make_hint_label(
-            "未选任何道具时使用方式置灰并强制“不使用道具”；勾选任一道具会自动切换为"
-            "“直接按顺序使用”。手动选“不使用道具”会清空本回合主选、候补与条件。"
-            "“直接按顺序使用”只能配置主选；“条件使用”才显示候补与条件区。",
-            f"r{round_no}_mode_help_label",
-            self,
-        )
-        root.addWidget(self.mode_help_label)
-
         # ── 主选 ─────────────────────────────────────────────────────
-        self.primary_group = QGroupBox(
-            f"R{round_no} 主选道具（有序；勾选先后即顺序）", self
-        )
+        self.primary_group = QGroupBox("主选（勾选先后即顺序）", self)
         self.primary_group.setObjectName(f"r{round_no}_primary_group")
         primary_layout: QVBoxLayout = QVBoxLayout(self.primary_group)
-        primary_layout.setContentsMargins(10, 12, 10, 10)
-        primary_layout.setSpacing(4)
-        primary_layout.addWidget(
-            make_hint_label(
-                "勾选先后即顺序，顺序号显示为 1.、2.…；取消后重新勾选会排到最后；"
-                "可用每行“上移/下移”调整。每回合最多使用一件：取本分支中按顺序"
-                "第一个本局尚未使用的道具。",
-                f"r{round_no}_primary_help_label",
-                self.primary_group,
-            )
-        )
+        primary_layout.setContentsMargins(6, 8, 6, 6)
+        primary_layout.setSpacing(0)
         self.primary_list = OrderedInstrumentList(
             group.instruments,
             name_prefix=f"r{round_no}_primary",
             parent=self.primary_group,
         )
         primary_layout.addWidget(self.primary_list)
-        self.primary_summary_label = make_hint_label(
-            "",
-            f"r{round_no}_primary_summary_label",
-            self.primary_group,
-        )
-        primary_layout.addWidget(self.primary_summary_label)
         root.addWidget(self.primary_group)
 
         # ── 候补（仅条件使用）────────────────────────────────────────
-        self.fallback_container = QGroupBox(
-            f"R{round_no} 候补道具（条件不满足时使用；可为空 = 不用道具）", self
-        )
+        self.fallback_container = QGroupBox("候补（条件不满足时）", self)
         self.fallback_container.setObjectName(f"r{round_no}_fallback_container")
         fallback_layout: QVBoxLayout = QVBoxLayout(self.fallback_container)
-        fallback_layout.setContentsMargins(10, 12, 10, 10)
-        fallback_layout.setSpacing(4)
-        fallback_layout.addWidget(
-            make_hint_label(
-                "候补只在“条件使用”且条件不满足时生效；各自按勾选顺序排列，"
-                "不满足条件时取候补中第一个本局尚未使用的道具；候补为空时明确"
-                "不使用道具。",
-                f"r{round_no}_fallback_help_label",
-                self.fallback_container,
-            )
-        )
+        fallback_layout.setContentsMargins(6, 8, 6, 6)
+        fallback_layout.setSpacing(0)
         self.fallback_list = OrderedInstrumentList(
             group.instruments,
             name_prefix=f"r{round_no}_fallback",
             parent=self.fallback_container,
         )
         fallback_layout.addWidget(self.fallback_list)
-        self.fallback_summary_label = make_hint_label(
-            "未选择候补：条件不满足时不使用道具。",
-            f"r{round_no}_fallback_summary_label",
-            self.fallback_container,
-        )
-        fallback_layout.addWidget(self.fallback_summary_label)
         root.addWidget(self.fallback_container)
 
         # ── 条件（仅条件使用）────────────────────────────────────────
-        self.condition_container = QGroupBox(
-            f"R{round_no} 条件（仅“条件使用”生效；每回合最多 3 行，只有启用行参与）",
-            self,
-        )
+        self.condition_container = QGroupBox("条件（最多 3 条）", self)
         self.condition_container.setObjectName(f"r{round_no}_condition_container")
         condition_layout: QVBoxLayout = QVBoxLayout(self.condition_container)
-        condition_layout.setContentsMargins(10, 12, 10, 10)
-        condition_layout.setSpacing(6)
+        condition_layout.setContentsMargins(6, 8, 6, 6)
+        condition_layout.setSpacing(2)
 
         combinator_row: QHBoxLayout = QHBoxLayout()
-        combinator_row.setSpacing(8)
-        combinator_row.addWidget(QLabel("条件组合：", self.condition_container))
+        combinator_row.setSpacing(6)
+        combinator_row.addWidget(QLabel("组合", self.condition_container))
         self.combinator_combo = QComboBox(self.condition_container)
         self.combinator_combo.setObjectName(f"r{round_no}_combinator_combo")
         self.combinator_combo.setAccessibleName(f"R{round_no} 启用条件的组合方式")
@@ -1099,20 +1122,13 @@ class RoundPolicyPanel(QWidget):
         combinator_row.addWidget(self.combinator_combo)
         combinator_row.addStretch(1)
         condition_layout.addLayout(combinator_row)
-
-        condition_layout.addWidget(
-            make_hint_label(
-                "同时满足（ALL）：所有启用条件都成立才走主选；任一满足（ANY）："
-                "任一启用条件成立即走主选。R2 起，没有任何启用条件时视为条件成立，"
-                "直接按主选执行；启用但全部字段未设置的行恒真（仅 R2 起），在"
-                "“任一满足”下会让整个条件成立——请只启用真正需要的行（默认全部"
-                "未启用）。R1 没有上一回合，条件策略一律不满足（无论是否启用条件、"
-                "条件是否为空）。条件满足走主选（主选为空则不用）；不满足走候补"
-                "（候补为空则不用）。",
-                f"r{round_no}_combinator_help_label",
-                self.condition_container,
-            )
+        rule_label: QLabel = QLabel(
+            "按上一回合判定；R1 不成立，R2 起空条件成立",
+            self.condition_container,
         )
+        rule_label.setObjectName(f"r{round_no}_condition_rule_label")
+        rule_label.setProperty("role", "hint")
+        condition_layout.addWidget(rule_label)
         rows: list[ConditionRowWidget] = []
         for row_no in range(1, 4):
             row_widget: ConditionRowWidget = ConditionRowWidget(
@@ -1225,37 +1241,12 @@ class RoundPolicyPanel(QWidget):
             self.fallback_container.setEnabled(show_conditional)
             self.condition_container.setEnabled(show_conditional)
             self.mode_combo.setEnabled(target is not InstrumentPolicyMode.NONE)
-            self._update_summaries(target)
         finally:
             self._busy = False
 
     def refresh_state(self) -> None:
         """重新计算联动置灰/可见性（解锁表单、重复调用均安全；不改用户有效配置）。"""
         self._reconcile()
-
-    def _update_summaries(self, mode: InstrumentPolicyMode) -> None:
-        if mode is InstrumentPolicyMode.NONE:
-            self.primary_summary_label.setText(
-                "尚未选择道具：本回合不使用道具。勾选下方主选道具后，会自动切换为"
-                "“直接按顺序使用”。"
-            )
-        elif mode is InstrumentPolicyMode.DIRECT:
-            self.primary_summary_label.setText(
-                "直接使用：按勾选顺序使用主选，取本局尚未使用的第一个。"
-            )
-        else:
-            self.primary_summary_label.setText(
-                "条件满足时按勾选顺序使用主选（取本局尚未使用的第一个）；"
-                "主选为空时条件满足也不使用道具，直接走候补。"
-            )
-        if self.fallback_list.checked_ids():
-            self.fallback_summary_label.setText(
-                "条件不满足时按勾选顺序使用候补（取本局尚未使用的第一个）。"
-            )
-        else:
-            self.fallback_summary_label.setText(
-                "未选择候补：条件不满足时不使用道具。"
-            )
 
     # ------------------------------------------------------------------ 外部
     def set_instrument_group(self, group: InstrumentGroup) -> tuple[InstrumentId, ...]:
@@ -1287,29 +1278,18 @@ class RoundPolicyPanel(QWidget):
         fallback: tuple[InstrumentId, ...] = self.fallback_list.checked_ids()
         for instrument in primary + fallback:
             if instrument not in self._available:
-                raise AutoFormError(
-                    f"R{self.round_no} 的道具“{instrument.value}”不属于当前仪器组，"
-                    "请重新选择。"
-                )
+                raise AutoFormError("道具不属于当前仪器组，请重选。")
         if mode is InstrumentPolicyMode.NONE:
             return no_instrument()
         if mode is InstrumentPolicyMode.DIRECT:
             if not primary:
-                raise AutoFormError(
-                    f"R{self.round_no} 选择了“直接按顺序使用”，但还没有主选道具；"
-                    "请勾选主选道具或切换使用方式。"
-                )
+                raise AutoFormError("请选择主选道具。")
             try:
                 return InstrumentPolicy(mode=mode, primary_order=primary)
             except ValueError as exc:
-                raise AutoFormError(
-                    f"R{self.round_no} 的“直接使用”策略无效：{exc}"
-                ) from exc
+                raise AutoFormError(f"策略无效：{exc}") from exc
         if not primary and not fallback:
-            raise AutoFormError(
-                f"R{self.round_no} 选择了“条件使用”，但主选与候补都为空；"
-                "请至少选择一个道具，或切换为“不使用道具”。"
-            )
+            raise AutoFormError("请选择主选或候补道具。")
         try:
             conditions: list[ConditionRule] = []
             for row in self.condition_rows:
@@ -1318,9 +1298,7 @@ class RoundPolicyPanel(QWidget):
                     conditions.append(condition)
             combinator_index: int = self.combinator_combo.currentIndex()
             if not 0 <= combinator_index < len(_COMBINATOR_OPTIONS):
-                raise AutoFormError(
-                    f"R{self.round_no} 的条件组合方式选择无效，请重新选择。"
-                )
+                raise AutoFormError("条件组合无效，请重选。")
             combinator: ConditionCombinator = _COMBINATOR_OPTIONS[combinator_index][1]
             return InstrumentPolicy(
                 mode=mode,
@@ -1332,6 +1310,4 @@ class RoundPolicyPanel(QWidget):
         except AutoFormError:
             raise
         except (ValueError, IndexError) as exc:
-            raise AutoFormError(
-                f"R{self.round_no} 的“条件使用”策略无效：{exc}"
-            ) from exc
+            raise AutoFormError(f"策略无效：{exc}") from exc

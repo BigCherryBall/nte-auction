@@ -110,21 +110,13 @@ class ModelCatalog:
         valuation: ValuationModelInfo = ValuationModelInfo(
             model_id=VALUATION_MODEL_ID,
             display_name="单格均价基线模型",
-            description=(
-                "所见即所得的轻量基线：按已见藏品的加权单格均价外推隐藏格，"
-                "并用公开情报修正，输出本局总价值分布。预算口径“预估价”取该分布"
-                "的均值 mean；配置档只改变报告统计量，不改变分布。仅适配金色加倍。"
-            ),
+            description="根据已见藏品、道具和公开信息，估算本局藏品总价值均值。",
             configs=config_options,
         )
         bidding: BiddingModelInfo = BiddingModelInfo(
             model_id=BIDDING_MODEL_ID,
-            display_name="线性出价模型 simple_linear",
-            description=(
-                "按公共预算与特别关注藏品预算计算预算上限，结合“天黑了”固定比例、"
-                "对手历史出价 H 三档情景，以及拿下/黏人/观望/装糖等目的给出报价和"
-                "退出建议。公共预算不在此模型的私有参数内重复配置。"
-            ),
+            display_name="线性出价模型",
+            description="根据自身估价、对手出价和公共预算计算报价，并给出退出建议。",
             default_settings=SimpleLinearSettings(),
         )
         return cls(

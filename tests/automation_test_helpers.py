@@ -904,6 +904,7 @@ def make_engine(
     config: RunConfig | None = None,
     confirm_pending_clear: bool = False,
     stop_token: StopToken | None = None,
+    setup_preparer: object | None = None,
 ) -> AutomationEngine:
     resolved_config: RunConfig = config if config is not None else world.config
     request: RunRequest = RunRequest(
@@ -924,6 +925,7 @@ def make_engine(
         ledger=ledger,
         clock=world.clock,
         stop_token=token,
+        setup_preparer=setup_preparer,  # type: ignore[arg-type]
     )
 
 

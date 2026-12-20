@@ -17,6 +17,7 @@ import os
 import re
 import json
 import math
+import sys
 import colorsys
 from dataclasses import dataclass, field
 
@@ -769,6 +770,91 @@ def region_has_icon_art(rgb_arr, px0, py0, px1, py1, inset=10):
     return std > 18.0  # 经验阈值，纯色渐变卡片 std 明显更低
 
 
+# ------------------------------------------------------------------
+# 结算页“粉色勾选徽章”遮罩（本仓 P7 补丁，仅用于结算整仓等带勾选遮罩的画面）
+# ------------------------------------------------------------------
+# 结算整仓的每个藏品中心会叠加一枚粉色圆环+对勾徽章（“我拿下”）。1×1 图标大半被
+# 徽章盖住：直接做遮罩 NCC/色相直方图时，徽章像素会被当成图标像素，既拉低正确模板
+# 的分数，也可能把粉色徽章本身误认成粉色宝石（例如把“落日珍珠”认成“绯红宝石”）。
+# 做法：仅当画面里多个块的中心都检测到同款徽章时，才启用“遮罩感知”匹配——在
+# 模板不透明像素里排除徽章（含 2px 深色描边）覆盖的位置后再算 NCC/色相；普通网格
+# 没有徽章时检测不到足够多的块，识别路径与旧行为完全一致。
+CHECK_BADGE_HUE_RANGE = (150, 178)     # OpenCV HSV 色相（0..179；≈300°~356° 品红/粉）
+CHECK_BADGE_MIN_SAT = 110              # 0..255
+CHECK_BADGE_MIN_VAL = 110              # 0..255
+CHECK_BADGE_AREA_RANGE = (80.0, 320.0) # 1080p 下粉色主连通域面积（实测 163）
+CHECK_BADGE_BBOX_RANGE = (0.28, 0.46)  # 主连通域宽/高占格边长的比例（实测 22/56.29≈0.39）
+CHECK_BADGE_CENTER_TOL = 0.13          # 徽章质心距块中心容差（×cell_size；实测 ≤2.5px）
+CHECK_BADGE_MASK_RADIUS = 0.45         # 以徽章质心圈出整枚徽章+分散粉片的半径（×cell_size）
+CHECK_BADGE_DILATE = 2                 # 覆盖徽章外 2px 描边的膨胀（1080p px）
+CHECK_BADGE_MIN_BLOCKS = 3             # 至少 3 个块带徽章才认定存在勾选遮罩
+
+
+def _check_badge_pink_mask(rgb_arr):
+    """结算勾选徽章的高饱和粉色像素（HSV）。"""
+    hsv = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2HSV)
+    return (
+        (hsv[:, :, 0] >= CHECK_BADGE_HUE_RANGE[0])
+        & (hsv[:, :, 0] <= CHECK_BADGE_HUE_RANGE[1])
+        & (hsv[:, :, 1] >= CHECK_BADGE_MIN_SAT)
+        & (hsv[:, :, 2] >= CHECK_BADGE_MIN_VAL)
+    )
+
+
+def detect_check_overlay(view_rgb, regions, cell_size=CELL_SIZE):
+    """检测结算页“每件藏品中心一枚粉色勾选徽章”的覆盖层。
+
+    返回 ``(mask, block_count)``：``mask`` 与 view 同尺寸（bool），True=徽章像素
+    （含 2px 深色描边），不参与模板匹配打分；证据不足时返回 ``(None, 0)``。
+
+    为避免把普通网格里天然粉色的藏品当成徽章，要求徽章粉色主连通域同时满足
+    面积/外接框尺寸/质心贴近块中心，并且**至少 3 个不同块**命中才启用。
+    """
+    if view_rgb.size == 0 or not regions:
+        return None, 0
+    pink = _check_badge_pink_mask(view_rgb)
+    if int(pink.sum()) < 120:
+        return None, 0
+    scale = float(cell_size) / CELL_SIZE
+    area_lo = CHECK_BADGE_AREA_RANGE[0] * scale * scale
+    area_hi = CHECK_BADGE_AREA_RANGE[1] * scale * scale
+    side_lo = CHECK_BADGE_BBOX_RANGE[0] * cell_size
+    side_hi = CHECK_BADGE_BBOX_RANGE[1] * cell_size
+    tol = CHECK_BADGE_CENTER_TOL * cell_size
+    _n, _labels, stats, cents = cv2.connectedComponentsWithStats(pink.astype(np.uint8), 8)
+    comps = []
+    for i in range(1, len(stats)):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if not (area_lo <= area <= area_hi):
+            continue
+        w = int(stats[i, cv2.CC_STAT_WIDTH]); h = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if not (side_lo <= w <= side_hi and side_lo <= h <= side_hi):
+            continue
+        comps.append((float(cents[i][0]), float(cents[i][1])))
+    if not comps:
+        return None, 0
+    hits = []
+    for reg in regions:
+        cx = (reg.px0 + reg.px1) / 2.0
+        cy = (reg.py0 + reg.py1) / 2.0
+        for x, y in comps:
+            if math.hypot(x - cx, y - cy) <= tol:
+                hits.append((x, y))
+                break
+    if len(hits) < CHECK_BADGE_MIN_BLOCKS:
+        return None, 0
+    circle = np.zeros(view_rgb.shape[:2], dtype=np.uint8)
+    radius = max(2, int(round(CHECK_BADGE_MASK_RADIUS * cell_size)))
+    for x, y in hits:
+        cv2.circle(circle, (int(round(x)), int(round(y))), radius, 1, -1)
+    mask = (circle > 0) & pink
+    kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE, (2 * CHECK_BADGE_DILATE + 1, 2 * CHECK_BADGE_DILATE + 1)
+    )
+    mask = cv2.dilate(mask.astype(np.uint8), kernel).astype(bool)
+    return mask, len(hits)
+
+
 def _masked_ncc(patch_bgr, tmpl_bgr, mask_bool):
     """手写的“遮罩归一化互相关”：只在模板非透明像素（mask_bool=True）的位置比较，
     并且把 B/G/R 三个通道拼在一起统一去均值、统一归一化，
@@ -821,10 +907,13 @@ def _prep_template(it, scale):
 
 
 def match_item(rgb_arr, px0, py0, px1, py1, candidates, min_score=0.40,
-               cell_size=CELL_SIZE, search_radius=3, pad=6, scales=None):
+               cell_size=CELL_SIZE, search_radius=3, pad=6, scales=None,
+               overlay_mask=None):
     """在候选物品模板中找最相似的一个。candidates: list[ItemDef]（已按颜色+尺寸过滤）。
     打分 = 0.75 * 遮罩归一化互相关(颜色+形状) + 0.25 * 色相直方图相似度；
     模板按屏幕实际显示尺寸(原图像素 * 分辨率缩放)居中摆放，并允许小范围平移 / 微缩放搜索。
+    overlay_mask: 与 rgb_arr 同尺寸的 bool 遮罩，True=结算勾选徽章；传入时只在
+    未被徽章覆盖的模板像素上计算 NCC 与色相直方图（见 detect_check_overlay）。
     返回 (ItemDef|None, 最佳分数, 第二名分数)"""
     if not candidates:
         return None, 0.0, -1.0
@@ -836,6 +925,11 @@ def match_item(rgb_arr, px0, py0, px1, py1, candidates, min_score=0.40,
         return None, 0.0, -1.0
     roi_bgr = cv2.cvtColor(roi.astype(np.uint8), cv2.COLOR_RGB2BGR)
     roi_h, roi_w = roi_bgr.shape[:2]
+    overlay_roi = None
+    if overlay_mask is not None:
+        overlay_roi = overlay_mask[y0:y1, x0:x1].astype(bool)
+        if not overlay_roi.any():
+            overlay_roi = None
     # 区域在 ROI 中的位置（用于居中）
     cx = ((px0 + px1) / 2.0) - x0
     cy = ((py0 + py1) / 2.0) - y0
@@ -857,10 +951,18 @@ def match_item(rgb_arr, px0, py0, px1, py1, candidates, min_score=0.40,
                     if sx < 0 or sy < 0 or sx + tw > roi_w or sy + th > roi_h:
                         continue
                     patch = roi_bgr[sy:sy + th, sx:sx + tw]
-                    ncc = _masked_ncc(patch, tb, mask_bool)
+                    if overlay_roi is None:
+                        visible = mask_bool
+                        score_mask = mask_u8
+                    else:
+                        visible = mask_bool & ~overlay_roi[sy:sy + th, sx:sx + tw]
+                        if int(visible.sum()) < max(24, int(mask_bool.sum() * 0.25)):
+                            continue
+                        score_mask = visible.astype(np.uint8) * 255
+                    ncc = _masked_ncc(patch, tb, visible)
                     if ncc < local_best - 0.15:
                         continue
-                    score = 0.75 * ncc + 0.25 * _hue_hist_similarity(patch, tb, mask_u8)
+                    score = 0.75 * ncc + 0.25 * _hue_hist_similarity(patch, tb, score_mask)
                     if score > local_best:
                         local_best = score
         scores.append((local_best, it))
@@ -1012,6 +1114,7 @@ def recognize_frame(pil_image, db: ItemDatabase, min_match_score=0.60, known=Non
 
     regions = segment_grid(view, cell_size=cs, cols=COLS, rows=VR,
                            origin_x=ox, origin_y=-shift)
+    check_overlay, _check_badge_blocks = detect_check_overlay(view, regions, cs)
     view_h = view.shape[0]
     results = []
     for reg in regions:
@@ -1076,7 +1179,8 @@ def recognize_frame(pil_image, db: ItemDatabase, min_match_score=0.60, known=Non
             elif has_icon:
                 cands = db.candidates(color, reg.w, reg.h)
                 obj, score, _second = match_item(view, reg.px0, reg.py0, reg.px1, reg.py1, cands,
-                                        min_score=min_match_score, cell_size=cs)
+                                        min_score=min_match_score, cell_size=cs,
+                                        overlay_mask=check_overlay)
                 if obj is not None:
                     item_name = obj.name
         results.append(RecognizedItem(x=reg.col, y=int_part + reg.row, w=reg.w, h=reg.h,
@@ -1232,6 +1336,14 @@ def recognize_pages(pages, db: "ItemDatabase", min_match_score=0.60, known=None,
 
 
 def load_default_db(base_dir=None):
+    if base_dir is None and bool(getattr(sys, "frozen", False)):
+        bundle_dir = getattr(sys, "_MEIPASS", None)
+        if bundle_dir:
+            candidate = os.path.join(
+                bundle_dir, "nte_auction", "perception", "vendor", "assets"
+            )
+            if os.path.isdir(candidate):
+                base_dir = candidate
     base_dir = base_dir or os.path.dirname(os.path.abspath(__file__))
     excel_path = os.path.join(base_dir, "items.xlsx")
     templates_dir = os.path.join(base_dir, "templates")

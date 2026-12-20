@@ -22,6 +22,11 @@ from .action_ledger import ActionLedgerError
 
 from .flow_types import _AutomationAbort, _StopSignal
 
+# P7：真实眼睛一次完整回合读取包含 3 页滚动采样（含 OCR/模板识别），若连续失败
+# 说明不是瞬时抖动（多为网格对账/结构问题），继续重试只会反复滚动干扰玩家；
+# 连续 2 次失败即中止，交由外层按原失败原因收尾并保留游戏现状。
+_MAX_ROUND_OBSERVATION_FAILURES: int = 2
+
 
 class FlowSupportMixin:
     """等待/回执/账本/标记等共享支撑；不单独实例化。"""
@@ -213,6 +218,7 @@ class FlowSupportMixin:
         check_stop: bool,
         failure_reason: RunEndReason,
     ) -> RoundObservation:
+        read_failures: int = 0
         while True:
             if check_stop:
                 self._checkpoint()
@@ -237,6 +243,15 @@ class FlowSupportMixin:
                         )
                     if observation.buff is not None:
                         return observation
+                    read_failures += 1
+                else:
+                    read_failures += 1
+                if read_failures >= _MAX_ROUND_OBSERVATION_FAILURES:
+                    raise _AutomationAbort(
+                        failure_reason,
+                        f"连续 {read_failures} 次未取得完整回合观测，停止重试"
+                        "（避免反复滚动采样；请查看运行日志中的真实眼睛诊断）",
+                    )
             if self._clock.monotonic() >= deadline:
                 raise _AutomationAbort(
                     failure_reason,

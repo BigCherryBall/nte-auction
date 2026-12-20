@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 
+from nte_auction.app.assembly import ModelAssembly
 from nte_auction.app.run_worker import RunSession, WorkerUpdate
 from nte_auction.domain.config import RunRequest
 from nte_auction.domain.enums import (
@@ -280,6 +281,7 @@ class SessionFactoryStub:
     """记录调用的假 RunSessionFactory；可配置返回前等待 gate 或抛异常，用于竞态/失败测试。"""
 
     requests: list[RunRequest]
+    assemblies: list[ModelAssembly | None]
     call_thread_ids: list[int]
     returned: list[RunSession]
     entered: threading.Event
@@ -292,6 +294,7 @@ class SessionFactoryStub:
         builder: Callable[[RunRequest], RunSession] | None = None,
     ) -> None:
         self.requests = []
+        self.assemblies = []
         self.call_thread_ids = []
         self.returned = []
         self.entered = threading.Event()
@@ -299,9 +302,12 @@ class SessionFactoryStub:
         self.error = None
         self.builder = builder
 
-    def __call__(self, request: RunRequest) -> RunSession:
+    def __call__(
+        self, request: RunRequest, assembly: ModelAssembly | None = None
+    ) -> RunSession:
         """记录请求/线程；可选在 gate 等待（最多 5 秒防挂死）后抛错或构造会话。"""
         self.requests.append(request)
+        self.assemblies.append(assembly)
         self.call_thread_ids.append(threading.get_ident())
         self.entered.set()
         gate: threading.Event | None = self.gate

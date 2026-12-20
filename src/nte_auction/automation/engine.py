@@ -35,6 +35,7 @@ from .ports import (
     EyePort,
     GameStorePort,
     HandPort,
+    SetupPreparationPort,
     ValuationPort,
 )
 from .state_machine import RoundStateMachine, SessionStateMachine, StateTransitionError
@@ -68,6 +69,7 @@ class AutomationEngine(
     _config: RunConfig
     _eye: EyePort
     _hand: HandPort
+    _setup_preparer: SetupPreparationPort | None
     _environment: EnvironmentPort
     _valuation: ValuationPort
     _bidding: BiddingPort
@@ -118,14 +120,20 @@ class AutomationEngine(
         ledger: ActionLedgerPort,
         clock: ClockPort,
         stop_token: StopToken | None = None,
+        setup_preparer: SetupPreparationPort | None = None,
     ) -> None:
         if not isinstance(request, RunRequest):
             raise ValueError("request 必须是 RunRequest")
+        if setup_preparer is not None and not callable(
+            getattr(setup_preparer, "prepare", None)
+        ):
+            raise TypeError("setup_preparer 必须提供 prepare(config, checkpoint)")
         self._request = request
         self._config = request.config
         self._run_id = request.run_id
         self._eye = eye
         self._hand = hand
+        self._setup_preparer = setup_preparer
         self._environment = environment
         self._valuation = valuation
         self._bidding = bidding

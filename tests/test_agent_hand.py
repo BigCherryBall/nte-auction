@@ -14,9 +14,8 @@ from nte_auction.agent import (
 )
 from nte_auction.agent.layout import (
     city_life_scroll_plan,
-    group_scroll_plan,
+    instrument_group_navigation,
     map_key_vk,
-    round_instrument_group_scroll,
 )
 from nte_auction.domain.enums import (
     ActionKind,
@@ -106,21 +105,14 @@ class NavigationAndSetupTest(unittest.TestCase):
                 self.assertEqual(receipt.target, group.value)
                 self.assertIs(rig.hand.instrument_group, group)
 
-                scroll_point: DesignPoint
-                down_notches: int
-                bottom_point: DesignPoint
-                scroll_point, down_notches, bottom_point = group_scroll_plan()
                 expected: list[tuple[str, int, int, int]] = [
                     rig.clicked(
                         DEFAULT_CALIBRATION.target(UiTarget.HOME_INSTRUMENT_CARD)
                     ),
                 ]
-                expected.extend(_scroll_events(rig, scroll_point, down_notches))
-                extra = round_instrument_group_scroll(group)
-                if extra is not None:
-                    expected.append(
-                        ("scroll", 100 + extra[0].x, 200 + extra[0].y, extra[1])
-                    )
+                navigation = instrument_group_navigation(group)
+                for point, notches in navigation.scrolls:
+                    expected.extend(_scroll_events(rig, point, notches))
                 expected.extend(
                     [
                         rig.clicked(DEFAULT_CALIBRATION.group_row_point(group)),
@@ -135,7 +127,10 @@ class NavigationAndSetupTest(unittest.TestCase):
                     ]
                 )
                 self.assertEqual(rig.driver.events, expected)
-                self.assertEqual(bottom_point, DesignPoint(200, 790))
+                self.assertEqual(
+                    navigation.row_point,
+                    DEFAULT_CALIBRATION.group_row_point(group),
+                )
 
     def test_refill_instruments_sequence(self) -> None:
         rig: HandRig = make_hand(group=InstrumentGroup.GENERAL_ADVANCED)
@@ -148,7 +143,7 @@ class NavigationAndSetupTest(unittest.TestCase):
         )
         self.assertIs(receipt.dispatch_status, DispatchStatus.SENT)
         self.assertEqual(receipt.action, ActionKind.REFILL_INSTRUMENTS)
-        self.assertEqual(receipt.target, "金品占格仪器,2格均价")
+        self.assertEqual(receipt.target, "金品占格仪器,二格均价仪器")
         self.assertEqual(receipt.round_no, 0)
         self.assertEqual(
             rig.driver.events,
@@ -167,7 +162,6 @@ class NavigationAndSetupTest(unittest.TestCase):
         cases: list[tuple[InstrumentGroup | None, tuple[InstrumentId, ...]]] = [
             (InstrumentGroup.GENERAL_ADVANCED, ()),
             (InstrumentGroup.GENERAL_ADVANCED, ("金品占格仪器",)),
-            (InstrumentGroup.SUPREME, (InstrumentId.GOLD_TOTAL,)),
             (None, (InstrumentId.GOLD_CELLS,)),
         ]
         for group, missing in cases:
@@ -208,6 +202,133 @@ class NavigationAndSetupTest(unittest.TestCase):
         self.assertIs(receipt.dispatch_status, DispatchStatus.UNCERTAIN)
         self.assertIs(rig.hand.instrument_group, InstrumentGroup.SUPREME)
 
+    def test_instrument_group_navigation_plans_for_all_six_groups(self) -> None:
+        scroll_point: DesignPoint = DEFAULT_CALIBRATION.target(
+            UiTarget.HOME_INSTRUMENT_GROUP_LIST_SCROLL_AREA
+        )
+        expected: dict[InstrumentGroup, tuple[list[int], tuple[int, int]]] = {
+            InstrumentGroup.GENERAL_BASIC: ([80], (200, 300)),
+            InstrumentGroup.GENERAL_ADVANCED: ([-80, 5], (200, 300)),
+            InstrumentGroup.APPRAISAL_ADVANCED: ([-80], (200, 300)),
+            InstrumentGroup.SUPER_APPRAISAL: ([-80], (200, 440)),
+            InstrumentGroup.SUPER_VALUATION: ([-80], (200, 636)),
+            InstrumentGroup.SUPREME: ([-80], (200, 790)),
+        }
+        self.assertEqual(set(expected), set(InstrumentGroup))
+        for group in InstrumentGroup:
+            with self.subTest(group=group.value):
+                navigation = instrument_group_navigation(group)
+                notches, row_point = expected[group]
+                self.assertEqual(
+                    [(point, n) for point, n in navigation.scrolls],
+                    [(scroll_point, n) for n in notches],
+                )
+                self.assertEqual(
+                    navigation.row_point,
+                    DEFAULT_CALIBRATION.group_row_point(group),
+                )
+                self.assertEqual(
+                    (navigation.row_point.x, navigation.row_point.y), row_point
+                )
+                self.assertEqual((scroll_point.x, scroll_point.y), (250, 650))
+
+    def test_open_panel_piecewise_actions_do_not_reopen_or_blind_confirm(self) -> None:
+        rig: HandRig = make_hand(group=InstrumentGroup.GENERAL_ADVANCED)
+        group: InstrumentGroup = InstrumentGroup.SUPER_VALUATION
+        scroll_point: DesignPoint = DEFAULT_CALIBRATION.target(
+            UiTarget.HOME_INSTRUMENT_GROUP_LIST_SCROLL_AREA
+        )
+        row_point: DesignPoint = DEFAULT_CALIBRATION.group_row_point(group)
+        action_point: DesignPoint = DEFAULT_CALIBRATION.target(
+            UiTarget.INSTRUMENT_GROUP_ACTION
+        )
+        confirm_point: DesignPoint = DEFAULT_CALIBRATION.target(
+            UiTarget.DIALOG_CONFIRM
+        )
+        scroll_receipt = rig.hand.scroll_instrument_group_list(
+            _attempt(0, 1, ActionKind.SCROLL_INSTRUMENT_PANEL), -80
+        )
+        row_receipt = rig.hand.select_instrument_group_row(
+            _attempt(0, 2, ActionKind.PREVIEW_INSTRUMENT_GROUP), group
+        )
+        self.assertIs(scroll_receipt.dispatch_status, DispatchStatus.SENT)
+        self.assertEqual(scroll_receipt.target, "group_list:-80")
+        self.assertIs(row_receipt.action, ActionKind.PREVIEW_INSTRUMENT_GROUP)
+        self.assertEqual(
+            rig.driver.events,
+            _scroll_events(rig, scroll_point, -80)
+            + [rig.clicked(row_point)],
+        )
+        # 点击目标行只是预览，不改“当前已装备组”；只有底部使用/购买确认后才更新。
+        self.assertIs(rig.hand.instrument_group, InstrumentGroup.GENERAL_ADVANCED)
+
+        use_receipt = rig.hand.activate_instrument_group(
+            _attempt(0, 3, ActionKind.SELECT_INSTRUMENT_GROUP),
+            group,
+            needs_purchase=False,
+        )
+        self.assertIs(use_receipt.dispatch_status, DispatchStatus.SENT)
+        self.assertEqual(
+            rig.driver.events[-1], rig.clicked(action_point)
+        )
+        self.assertNotIn(rig.clicked(confirm_point), rig.driver.events)
+        self.assertIs(rig.hand.instrument_group, group)
+
+        rig2: HandRig = make_hand()
+        buy_receipt = rig2.hand.activate_instrument_group(
+            _attempt(0, 3, ActionKind.SELECT_INSTRUMENT_GROUP),
+            group,
+            needs_purchase=True,
+        )
+        self.assertIs(buy_receipt.dispatch_status, DispatchStatus.SENT)
+        self.assertEqual(
+            rig2.driver.events,
+            [rig2.clicked(action_point), rig2.clicked(confirm_point)],
+        )
+        self.assertIs(rig2.hand.instrument_group, group)
+
+    def test_refill_in_open_panel_skips_home_card(self) -> None:
+        rig: HandRig = make_hand(group=InstrumentGroup.GENERAL_ADVANCED)
+        receipt = rig.hand.refill_instruments_in_open_panel(
+            _attempt(0, 1, ActionKind.REFILL_INSTRUMENTS), "高级泛用仪器组"
+        )
+        self.assertIs(receipt.dispatch_status, DispatchStatus.SENT)
+        self.assertEqual(receipt.action, ActionKind.REFILL_INSTRUMENTS)
+        self.assertEqual(receipt.target, "高级泛用仪器组")
+        self.assertEqual(
+            rig.driver.events,
+            [
+                rig.clicked(
+                    DEFAULT_CALIBRATION.target(UiTarget.INSTRUMENT_GROUP_ACTION)
+                ),
+                rig.clicked(DEFAULT_CALIBRATION.target(UiTarget.DIALOG_CONFIRM)),
+            ],
+        )
+
+    def test_new_setup_helpers_validate_inputs(self) -> None:
+        rig: HandRig = make_hand()
+        self.assertIs(
+            rig.hand.scroll_instrument_group_list(
+                _attempt(0, 1, ActionKind.SCROLL_INSTRUMENT_PANEL), 0
+            ).dispatch_status,
+            DispatchStatus.NOT_SENT,
+        )
+        self.assertIs(
+            rig.hand.refill_instruments_in_open_panel(
+                _attempt(0, 2, ActionKind.REFILL_INSTRUMENTS), ""
+            ).dispatch_status,
+            DispatchStatus.NOT_SENT,
+        )
+        self.assertIs(
+            rig.hand.activate_instrument_group(
+                _attempt(0, 3, ActionKind.SELECT_INSTRUMENT_GROUP),
+                InstrumentGroup.SUPER_VALUATION,
+                needs_purchase="yes",  # type: ignore[arg-type]
+            ).dispatch_status,
+            DispatchStatus.NOT_SENT,
+        )
+        self.assertEqual(rig.driver.events, [])
+
 
 class InstrumentUseTest(unittest.TestCase):
     def test_use_all_calibrated_rows_for_all_groups(self) -> None:
@@ -234,6 +355,14 @@ class InstrumentUseTest(unittest.TestCase):
                             rig.clicked(
                                 DEFAULT_CALIBRATION.target(
                                     UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_BOTTOM
+                                )
+                            )
+                        )
+                    else:
+                        expected.append(
+                            rig.clicked(
+                                DEFAULT_CALIBRATION.target(
+                                    UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_TOP
                                 )
                             )
                         )
@@ -285,7 +414,7 @@ class InstrumentUseTest(unittest.TestCase):
             InstrumentId.TWO_CELL_AVERAGE,
         )
         self.assertIs(receipt.dispatch_status, DispatchStatus.SENT)
-        self.assertEqual(receipt.target, "2格均价")
+        self.assertEqual(receipt.target, "二格均价仪器")
         self.assertEqual(
             rig.driver.events,
             [

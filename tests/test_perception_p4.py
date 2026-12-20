@@ -254,6 +254,11 @@ class OverlayAndMappingTests(unittest.TestCase):
 
     def test_instrument_ui_mapping_matches_group_orders(self) -> None:
         expected: dict[InstrumentGroup, tuple[str, ...]] = {
+            InstrumentGroup.GENERAL_BASIC: (
+                "微型品鉴仪器",
+                "微型尺寸仪器",
+                "微型鉴定仪器",
+            ),
             InstrumentGroup.GENERAL_ADVANCED: (
                 "大型品鉴仪器",
                 "大型尺寸仪器",
@@ -277,6 +282,13 @@ class OverlayAndMappingTests(unittest.TestCase):
                 "超级鉴定仪器",
                 "金品计数仪器",
             ),
+            InstrumentGroup.SUPER_VALUATION: (
+                "特殊估值仪器",
+                "超级品鉴仪器",
+                "超级尺寸仪器",
+                "超级鉴定仪器",
+                "金品计数仪器",
+            ),
             InstrumentGroup.SUPREME: (
                 "至尊鉴定仪器",
                 "超级品鉴仪器",
@@ -286,6 +298,7 @@ class OverlayAndMappingTests(unittest.TestCase):
             ),
         }
         self.assertEqual(len(INSTRUMENT_UI_LABELS), len(InstrumentId))
+        self.assertEqual(set(expected), set(InstrumentGroup))
         for group, ui_texts in expected.items():
             with self.subTest(group=group):
                 mapped: list[InstrumentId | None] = []
@@ -293,17 +306,19 @@ class OverlayAndMappingTests(unittest.TestCase):
                     mapped.append(instrument_id_from_ui_text(text))
                 self.assertEqual(tuple(mapped), group.instruments)
         self.assertEqual(_group_ui_texts(InstrumentGroup.SUPREME), expected[InstrumentGroup.SUPREME])
-        # 非枚举内的初级泛用仪器不硬映射：
-        for unknown in ("微型品鉴仪器", "微型尺寸仪器", "微型鉴定仪器", "神秘仪器", ""):
+        # 不在 20 种官方仪器内的旧名称/未知文案不硬映射：
+        for unknown in ("金色总额", "金色均价", "2格均价", "9格均价", "神秘仪器", ""):
             with self.subTest(unknown=unknown):
                 self.assertIsNone(instrument_id_from_ui_text(unknown))
 
-    def test_domain_enum_values_are_untouched(self) -> None:
-        # UI 映射不修改 domain 枚举值；旧值仍是旧值。
-        self.assertEqual(InstrumentId.GOLD_TOTAL.value, "金色总额")
-        self.assertEqual(InstrumentId.GOLD_AVERAGE.value, "金色均价")
-        self.assertEqual(InstrumentId.TWO_CELL_AVERAGE.value, "2格均价")
-        self.assertEqual(InstrumentId.NINE_CELL_AVERAGE.value, "9格均价")
+    def test_domain_enum_values_match_official_ui_labels(self) -> None:
+        # 2026-12-20 清单更新后，领域枚举值就是完整官方 UI 文案。
+        self.assertEqual(InstrumentId.GOLD_TOTAL.value, "金品估值仪器")
+        self.assertEqual(InstrumentId.GOLD_AVERAGE.value, "金品均价仪器")
+        self.assertEqual(InstrumentId.TWO_CELL_AVERAGE.value, "二格均价仪器")
+        self.assertEqual(InstrumentId.NINE_CELL_AVERAGE.value, "九格均价仪器")
+        self.assertEqual(InstrumentId.SPECIAL_VALUATION.value, "特殊估值仪器")
+        self.assertEqual(InstrumentId.MICRO_APPRAISAL.value, "微型品鉴仪器")
         self.assertIs(
             instrument_id_from_ui_text("金品估值仪器"), InstrumentId.GOLD_TOTAL
         )
@@ -576,27 +591,27 @@ class InstrumentPanelSyntheticTests(unittest.TestCase):
         self.assertEqual(swapped_panel.available_instrument_ids, ())
         self.assertTrue(any("顺序" in issue for issue in swapped_panel.issues))
 
-    def test_unknown_group_preview_is_not_hard_mapped(self) -> None:
+    def test_unsupported_old_group_preview_stays_unmapped(self) -> None:
         tokens: tuple[OcrToken, ...] = _panel_tokens(
-            "初级泛用仪器组",
-            ("微型品鉴仪器", "微型尺寸仪器", "微型鉴定仪器"),
+            "中级价值仪器组",
+            ("小型品鉴仪器", "小型尺寸仪器", "小型鉴定仪器", "紫品估值仪器"),
         )
         panel: InstrumentPanelObservation = read_instrument_panel_hud(
-            _panel_image(3), tokens, _EmptyOcrReader()
+            _panel_image(4), tokens, _EmptyOcrReader()
         )
         self.assertIsNone(panel.group)
-        self.assertEqual(panel.group_text, "初级泛用仪器组")
+        self.assertEqual(panel.group_text, "中级价值仪器组")
         self.assertFalse(panel.complete)
         self.assertFalse(panel.can_refill)
         self.assertEqual(panel.available_instrument_ids, ())
         self.assertEqual(
             [row.text for row in panel.rows],
-            ["微型品鉴仪器", "微型尺寸仪器", "微型鉴定仪器"],
+            ["小型品鉴仪器", "小型尺寸仪器", "小型鉴定仪器", "紫品估值仪器"],
         )
         for row in panel.rows:
             self.assertIsNone(row.instrument_id)
             self.assertFalse(row.used)
-        self.assertTrue(any("初级泛用仪器组" in issue for issue in panel.issues))
+        self.assertTrue(any("中级价值仪器组" in issue for issue in panel.issues))
 
     def test_non_panel_context_fails_closed(self) -> None:
         home_tokens: tuple[OcrToken, ...] = page_tokens(
@@ -1106,28 +1121,33 @@ class RealP4FixtureTests(unittest.TestCase):
         self.assertTrue(setup.issues)
         self.assertEqual(read.issues, setup.issues)
 
-    def test_instrument_panel_preview_unknown_group(self) -> None:
+    def test_instrument_panel_preview_general_basic_now_supported(self) -> None:
         read: ScreenRead = _real_read_p4("拍卖主界面-仪器组弹层-顶部.png")
         setup: SetupHudObservation = _setup_of(read)
         self.assertIs(setup.overlay, HomeOverlay.INSTRUMENT_GROUP)
-        self.assertIsNone(setup.instrument_group)
+        self.assertIs(setup.instrument_group, InstrumentGroup.GENERAL_BASIC)
         self.assertFalse(setup.instrument_group_absent_confirmed)
         self.assertEqual(setup.assets, 221846547)
-        self.assertTrue(any("初级泛用仪器组" in issue for issue in setup.issues))
+        self.assertEqual(setup.issues, ())
         panel: InstrumentPanelObservation = _panel_of(setup)
-        self.assertIsNone(panel.group)
+        self.assertIs(panel.group, InstrumentGroup.GENERAL_BASIC)
         self.assertEqual(panel.group_text, "初级泛用仪器组")
         self.assertEqual(
             [row.text for row in panel.rows],
             ["微型品鉴仪器", "微型尺寸仪器", "微型鉴定仪器"],
         )
-        for row in panel.rows:
-            self.assertIsNone(row.instrument_id)
-            self.assertFalse(row.used)
-        self.assertFalse(panel.complete)
+        self.assertEqual(
+            [row.instrument_id for row in panel.rows],
+            list(InstrumentGroup.GENERAL_BASIC.instruments),
+        )
+        self.assertTrue(all(not row.used for row in panel.rows))
+        self.assertTrue(panel.complete)
         self.assertFalse(panel.can_refill)
-        self.assertEqual(panel.available_instrument_ids, ())
-        self.assertTrue(any("初级泛用仪器组" in issue for issue in panel.issues))
+        self.assertEqual(
+            panel.available_instrument_ids,
+            InstrumentGroup.GENERAL_BASIC.instruments,
+        )
+        self.assertEqual(panel.issues, ())
 
     def test_instrument_panel_supreme_used_complete(self) -> None:
         name: str = "拍卖主界面-仪器组内仪器被使用后-点击仪器栏后的界面.png"
@@ -1171,21 +1191,25 @@ class RealP4FixtureTests(unittest.TestCase):
         )
         self.assertEqual(direct, panel)
 
-    def test_instrument_panel_unused_old_fixture_is_incomplete(self) -> None:
+    def test_instrument_panel_unused_old_fixture_now_complete_basic(self) -> None:
         read: ScreenRead = _real_read_new("拍卖主界面-仪器组未使用时点击仪器栏.png")
         setup: SetupHudObservation = _setup_of(read)
         self.assertIs(setup.overlay, HomeOverlay.INSTRUMENT_GROUP)
-        self.assertIsNone(setup.instrument_group)
+        self.assertIs(setup.instrument_group, InstrumentGroup.GENERAL_BASIC)
         self.assertEqual(setup.assets, 228251331)
-        self.assertTrue(any("初级泛用仪器组" in issue for issue in setup.issues))
         panel: InstrumentPanelObservation = _panel_of(setup)
-        self.assertIsNone(panel.group)
-        self.assertFalse(panel.complete)
+        self.assertIs(panel.group, InstrumentGroup.GENERAL_BASIC)
+        self.assertTrue(panel.complete)
         self.assertFalse(panel.can_refill)
-        self.assertEqual(panel.available_instrument_ids, ())
+        self.assertEqual(
+            panel.available_instrument_ids,
+            InstrumentGroup.GENERAL_BASIC.instruments,
+        )
         self.assertEqual(len(panel.rows), 3)
-        for row in panel.rows:
-            self.assertIsNone(row.instrument_id)
+        self.assertEqual(
+            [row.instrument_id for row in panel.rows],
+            list(InstrumentGroup.GENERAL_BASIC.instruments),
+        )
 
     def test_confirm_overlays_unchanged(self) -> None:
         refill: ScreenRead = _real_read_p4("拍卖主界面-一键补全确认.png")

@@ -2,7 +2,8 @@
 
 本模块不依赖 Qt，也不执行任何游戏输入：``AutoRunWorker`` 负责运行生命周期、线程安全的
 启动/停止仲裁、只读快照与事件的增量交付。真实眼睛/手与游戏的装配由 :class:`RunSessionFactory`
-在 P7 注入；P6 默认使用 :class:`UnavailableSessionFactory` 明确拒绝启动。
+在 P7 注入（``start(..., assembly=BuiltRun.assembly)``）；未注入工厂时仍使用
+:class:`UnavailableSessionFactory` 明确拒绝启动，避免测试/误用触发真实输入。
 
 事件游标与终态语义（``poll()``）：
 
@@ -35,11 +36,13 @@ from nte_auction.common.log import get_logger
 from nte_auction.domain.config import RunRequest
 from nte_auction.domain.records import RunEvent, RunOutcome, RunSnapshot
 
+from .assembly import ModelAssembly
+
 _LOGGER: logging.Logger = get_logger("app.run_worker")
 
 DEFAULT_POLL_INTERVAL_SECONDS: float = 0.1
 DEFAULT_THREAD_NAME: str = "nte-auction-runner"
-UNAVAILABLE_CORE_MESSAGE: str = "P6 未接线，未向游戏发送任何输入"
+UNAVAILABLE_CORE_MESSAGE: str = "自动拍卖会话未装配，未向游戏发送任何输入"
 
 
 @runtime_checkable
@@ -71,20 +74,28 @@ class RunSession(Protocol):
 
 @runtime_checkable
 class RunSessionFactory(Protocol):
-    """按不可变请求构造一条尚未开始的会话；由宿主在工作线程中调用。"""
+    """按不可变请求与模型装配构造一条尚未开始的会话；由宿主在工作线程中调用。
 
-    def __call__(self, request: RunRequest) -> RunSession: ...
+    兼容 P6 单参数工厂：``assembly`` 缺省为 None 时宿主仍只传 ``request``；
+    P7 真实工厂要求收到 ``ModelAssembly`` 并与 ``request.config.provenance``
+    核对一致。工厂在工作线程中调用，不得触碰 Qt。
+    """
+
+    def __call__(
+        self, request: RunRequest, assembly: ModelAssembly | None = None
+    ) -> RunSession: ...
 
 
 class RunNotAvailableError(RuntimeError):
-    """P6 尚未接入真实眼睛/手与游戏，运行会话不可用。"""
+    """尚未装配运行会话（测试/回退工厂），运行不可用。"""
 
 
 class UnavailableSessionFactory:
-    """P6 默认会话工厂：明确拒绝启动，避免 UI 误以为已经接入真实运行。
+    """回退会话工厂：明确拒绝启动，避免误以为已经接入真实运行。
 
-    真实眼睛/手与游戏联调属于 P7。本工厂只抛出 :class:`RunNotAvailableError`，不创建会话、
-    不操作窗口、不向游戏发送任何输入。``detail`` 可附加中文说明（如联调计划）。
+    生产入口已在 P7 注入 ``RealRunSessionFactory``；本工厂只用于未接线测试/回退，
+    只抛出 :class:`RunNotAvailableError`，不创建会话、不操作窗口、不发送输入。
+    ``detail`` 可附加中文说明。
     """
 
     _detail: str
@@ -99,8 +110,11 @@ class UnavailableSessionFactory:
         """构造时附加的说明；未提供时为空串。"""
         return self._detail
 
-    def __call__(self, request: RunRequest) -> RunSession:
+    def __call__(
+        self, request: RunRequest, assembly: ModelAssembly | None = None
+    ) -> RunSession:
         """无论请求内容如何都明确拒绝：不创建会话，也不向游戏发送任何输入。"""
+        del assembly
         message: str = UNAVAILABLE_CORE_MESSAGE
         if self._detail:
             message = f"{message}；{self._detail}"
@@ -192,6 +206,7 @@ class AutoRunWorker:
     """
 
     _session_factory: RunSessionFactory
+    _assembly: ModelAssembly | None
     _poll_interval_seconds: float
     _thread_name: str
     _lock: threading.Lock
@@ -234,6 +249,7 @@ class AutoRunWorker:
         interval: float = _validate_poll_interval(poll_interval_seconds)
         name: str = _validate_thread_name(thread_name)
         self._session_factory = resolved_factory
+        self._assembly = None
         self._poll_interval_seconds = interval
         self._thread_name = name
         self._lock = threading.Lock()
@@ -283,15 +299,32 @@ class AutoRunWorker:
         return self._thread_name
 
     # ------------------------------------------------------------------ 生命周期
-    def start(self, request: RunRequest) -> bool:
+    def start(
+        self, request: RunRequest, *, assembly: ModelAssembly | None = None
+    ) -> bool:
         """在单个 daemon 工作线程中启动一次运行；立即返回，不等待运行结束。
 
         仅当没有活动运行且未关闭时接受请求并返回 True；已有活动运行（含正在创建 session
         的启动阶段）返回 False，不替换/不打断原运行；关闭后返回 False。``request`` 不合法
-        抛 TypeError（且不改变任何状态）。线程安全：并发 start 只会有一次返回 True。
+        抛 TypeError（且不改变任何状态）。``assembly`` 是 P7 ``BuiltRun.assembly``：
+        提供时必须是 ``ModelAssembly`` 且 provenance 与 ``request.config.provenance``
+        完全一致，否则抛 ValueError 且不改变状态；工作线程会把这两个参数一起交给
+        会话工厂。线程安全：并发 start 只会有一次返回 True。
         """
         if not isinstance(request, RunRequest):
             raise TypeError(f"request 必须是 RunRequest：{type(request).__name__}")
+        if assembly is not None:
+            if not isinstance(assembly, ModelAssembly):
+                raise TypeError(
+                    f"assembly 必须是 ModelAssembly 或 None：{type(assembly).__name__}"
+                )
+            if (
+                request.config.provenance is None
+                or assembly.provenance != request.config.provenance
+            ):
+                raise ValueError(
+                    "assembly 的模型快照/溯源必须与 RunRequest.config.provenance 完全一致"
+                )
         with self._condition:
             if self._closed or self._running:
                 return False
@@ -302,7 +335,7 @@ class AutoRunWorker:
                 previous.join()
             thread: threading.Thread = threading.Thread(
                 target=self._worker_main,
-                args=(request,),
+                args=(request, assembly),
                 name=self._thread_name,
                 daemon=True,
             )
@@ -312,6 +345,7 @@ class AutoRunWorker:
             self._thread = thread
             self._generation += 1
             self._run_id = request.run_id
+            self._assembly = assembly
             self._session = None
             self._running = True
             self._finished = False
@@ -436,13 +470,15 @@ class AutoRunWorker:
             )
 
     # ------------------------------------------------------------------ 工作线程
-    def _worker_main(self, request: RunRequest) -> None:
+    def _worker_main(
+        self, request: RunRequest, assembly: ModelAssembly | None
+    ) -> None:
         """工作线程入口：执行会话、记录结果并发布终态；不触碰 Qt/UI。"""
         run_id: str = request.run_id
         outcome: RunOutcome | None = None
         error: str | None = None
         try:
-            outcome, error = self._execute_session(request)
+            outcome, error = self._execute_session(request, assembly)
         except BaseException as exc:
             # KeyboardInterrupt/SystemExit 等不得被吞掉：记录后重新抛出，由线程 excepthook 处理；
             # 终态仍在 finally 中发布，避免宿主永久 running。
@@ -453,12 +489,16 @@ class AutoRunWorker:
             self._publish_finished(run_id=run_id, outcome=outcome, error=error)
 
     def _execute_session(
-        self, request: RunRequest
+        self, request: RunRequest, assembly: ModelAssembly | None
     ) -> tuple[RunOutcome | None, str | None]:
         """创建会话并执行 run()；普通 Exception 一律转成中文 error，不向外抛出。"""
         run_id: str = request.run_id
         try:
-            created: RunSession = self._session_factory(request)
+            created: RunSession
+            if assembly is None:
+                created = self._session_factory(request)
+            else:
+                created = self._session_factory(request, assembly)
         except Exception as exc:
             _LOGGER.exception("运行 %s 创建运行会话失败", run_id)
             return None, f"创建运行会话失败（{type(exc).__name__}）：{exc}"

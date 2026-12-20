@@ -721,7 +721,7 @@ class RoundTripTests(_StoreCase):
         self.assertEqual(round1["exit_reason"], "threshold_not_met")
         self.assertEqual(round1["report_performed"], 1)
         self.assertEqual(round1["bid_plan_clamped_by_assets"], 1)
-        self.assertEqual(round1["used_instrument_this_round"], "2格均价")
+        self.assertEqual(round1["used_instrument_this_round"], "二格均价仪器")
 
         action_rows: list[sqlite3.Row] = raw.execute(
             "SELECT * FROM round_actions WHERE game_id = ? AND round_no = 1 "

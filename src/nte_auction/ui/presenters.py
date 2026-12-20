@@ -1,4 +1,4 @@
-"""P6 对局数据页的纯展示层：中文格式化、列表单元格与完整结构化详情 HTML。
+"""P6 对局数据页的纯展示层：中文格式化、列表单元格与对局详情 HTML。
 
 本模块不依赖 Qt；``render_game_detail`` 的输出可直接交给 ``QTextBrowser.setHtml``。
 所有记录/图鉴中的文本一律先经 :func:`html.escape`，不执行脚本、不拼接未转义内容。
@@ -6,12 +6,12 @@
 口径：
 - 金额统一为前缀 ``¥`` + 千分位（如 ``¥1,234,567``）；收益带符号（``+¥80,000`` /
   ``-¥200,000``），0 显示 ``¥0``；
-- 退出局没有结算：金额列显示 ``—``（U+2014），详情明确写“退出，无结算、无真值”，
-  不显示 0 成交价 / 0 收益冒充数据；
+- 退出局没有结算：金额列显示 ``—``（U+2014），详情只说明一次
+  “已退出，无结算与真值藏品”，不显示 0 成交价 / 0 收益冒充数据；
 - 时间按 ``local_tz``（``None`` 取本机本地时区，与 ``app.history`` 同一口径）显示；
-- 模型建议（``BiddingRecord.bid_decision``）与安全门后的最终出价
-  （``FinalBidPlan.final_bid``）分开展示并给出差异，不混为一谈；
-- ``config.provenance=None`` 明确显示“模型参数与版本未采集”，不用当前默认值冒充。
+  详情使用不带时区后缀的简短本地时间；
+- 详情只展示业务摘要、显示名模型配置、关键回合与最终真值藏品；列表与统计不暴露
+  后台主键或数据表名。
 """
 
 from __future__ import annotations
@@ -120,10 +120,9 @@ GAME_TABLE_HEADERS: tuple[str, ...] = (
 )
 
 OCCURRENCE_TABLE_HEADERS: tuple[str, ...] = (
-    "藏品 ID",
-    "藏品名称",
-    "出现次数",
-    "涉及局数",
+    "藏品",
+    "件数",
+    "对局数",
 )
 
 # ---------------------------------------------------------------------------
@@ -242,6 +241,11 @@ ACTION_KIND_LABELS: dict[ActionKind, str] = {
     ActionKind.ENTER_BID_AMOUNT: "输入出价金额",
     ActionKind.SUBMIT_BID: "提交出价",
     ActionKind.SCROLL_GRID: "滚动网格",
+    ActionKind.OPEN_INSTRUMENT_PANEL: "打开仪器组弹层（只读核对）",
+    ActionKind.PREVIEW_INSTRUMENT_GROUP: "预览当前仪器组（只读核对，不装备/不购买）",
+    ActionKind.SCROLL_INSTRUMENT_PANEL: "滚动仪器组弹层（只读核对）",
+    ActionKind.CLOSE_INSTRUMENT_PANEL: "关闭仪器组弹层（只读核对）",
+    ActionKind.SKIP_SETTLEMENT_ANIMATION: "跳过结算动画",
     ActionKind.LEAVE_SETTLEMENT: "离开结算页",
 }
 
@@ -483,11 +487,12 @@ def occurrence_table_cells(
 ) -> tuple[str, ...]:
     """一条真值藏品统计 → 表格一行（列序同 ``OCCURRENCE_TABLE_HEADERS``）。
 
-    ``item_name`` 通常来自 ``HistoryService.item_name``；缺省仅显示 ``#id``。
+    ``item_name`` 通常来自 ``HistoryService.item_name``；缺省按未知藏品兜底显示。
     """
-    name_text: str = item_name if item_name is not None else f"#{occurrence.item_id}"
+    name_text: str = (
+        item_name if item_name is not None else f"#{occurrence.item_id} 未知藏品"
+    )
     return (
-        str(occurrence.item_id),
         name_text,
         str(occurrence.occurrence_count),
         str(occurrence.game_count),
@@ -498,8 +503,8 @@ def occurrence_table_cells(
 # HTML 基础构件（所有动态文本必须经 _esc）
 # ---------------------------------------------------------------------------
 
-_H1_STYLE: str = "color:#15324f; font-size:20pt; margin-bottom:4px;"
-_H2_STYLE: str = "color:#15324f; font-size:14pt; margin-top:18px; margin-bottom:6px;"
+_H1_STYLE: str = "color:#15324f; font-size:15pt; margin-bottom:2px;"
+_H2_STYLE: str = "color:#15324f; font-size:11.5pt; margin-top:10px; margin-bottom:3px;"
 _H3_STYLE: str = "color:#244a6b; font-size:11.5pt; margin-top:14px; margin-bottom:4px;"
 _H4_STYLE: str = "color:#244a6b; font-size:10.5pt; margin-top:10px; margin-bottom:3px;"
 _MUTED_STYLE: str = "color:#5b6b7c;"
@@ -1677,15 +1682,123 @@ def _render_basic_info(record: GameRecord, zone: tzinfo) -> str:
     return "".join(parts)
 
 
-def render_game_detail(
-    record: GameRecord, catalog: JsonCatalog, *, local_tz: tzinfo | None = None
-) -> str:
-    """渲染一整局完整结构化详情 HTML（可直接给 ``QTextBrowser.setHtml``）。
+def _short_local_datetime(value: datetime, zone: tzinfo) -> str:
+    """详情摘要用的简短本地时间：精确到分钟，不带时区后缀。"""
+    return value.astimezone(zone).strftime("%Y-%m-%d %H:%M")
 
-    覆盖：基本信息与结算（退出局明确无结算/无真值）、完整 ``RunConfig``、运行溯源
-    （``provenance=None`` 明确“模型参数与版本未采集”；非 None 列出全部模型参数）、
-    每个回合的快照/决策/条件/动作/估价/举报/出价/退出、以及结算最终真值网格。
-    所有动态文本经 ``html.escape``；不执行脚本、不引入外部资源。
+
+def _display_model_label(label: str | None, fallback: str) -> str:
+    """模型/配置显示名：优先使用调用方传入的 label，缺省才回退原始 ID。"""
+    if isinstance(label, str) and label.strip() != "":
+        return label
+    return fallback
+
+
+def _truth_item_name(item_id: int, catalog_index: Mapping[int, CatalogItem]) -> str:
+    """真值藏品名：已知用图鉴名；未知或图鉴缺失按 ``#id 未知藏品``，不猜名。"""
+    if item_id != UNKNOWN_ITEM_ID:
+        item: CatalogItem | None = catalog_index.get(item_id)
+        if item is not None:
+            return item.name
+    return f"#{item_id} 未知藏品"
+
+
+def _round_action_text(round_record: RoundRecord) -> str:
+    if round_record.outcome is not RoundOutcome.EXITED:
+        return "出价"
+    decision: ExitDecision | None = round_record.exit_decision
+    if decision is not None and decision.reason in (
+        ExitDecisionReason.MODEL_SUGGESTED,
+        ExitDecisionReason.THRESHOLD_TRIGGERED,
+        ExitDecisionReason.ESTIMATE_UNKNOWN,
+    ):
+        return f"退出 · {EXIT_REASON_LABELS[decision.reason]}"
+    return "退出"
+
+
+def _round_suggestion_text(round_record: RoundRecord) -> str:
+    bidding: BiddingRecord | None = round_record.bidding
+    if bidding is not None:
+        text: str = format_money(bidding.bid_decision)
+        if bidding.suggest_exit:
+            text += "（建议退出）"
+        return text
+    decision: ExitDecision | None = round_record.exit_decision
+    if decision is not None and decision.suggest_exit:
+        return "建议退出"
+    return EMPTY_AMOUNT
+
+
+def _render_key_rounds(record: GameRecord) -> str:
+    """最多 6 行的回合摘要表，只展示用户回看所需的关键回合字段。"""
+    rows: list[tuple[str, ...]] = []
+    for round_record in record.rounds:
+        snapshot: RoundObservation = round_record.final_snapshot
+        estimate_text: str = (
+            EMPTY_AMOUNT
+            if snapshot.system_estimate == 0
+            else format_money(snapshot.system_estimate)
+        )
+        plan: FinalBidPlan | None = round_record.final_bid_plan
+        final_text: str = (
+            format_money(plan.final_bid)
+            if plan is not None and plan.allowed
+            else EMPTY_AMOUNT
+        )
+        instrument = snapshot.used_instrument_this_round
+        instrument_text: str = EMPTY_AMOUNT if instrument is None else instrument.value
+        rows.append(
+            (
+                _esc(f"R{round_record.round_no}"),
+                _esc(_round_action_text(round_record)),
+                _esc(estimate_text),
+                _esc(_round_suggestion_text(round_record)),
+                _esc(final_text),
+                _esc(instrument_text),
+            )
+        )
+    return _data_table(
+        ("回合", "结果/操作", "系统估价", "模型建议", "最终出价", "使用道具"),
+        rows,
+    )
+
+
+def _render_truth_items(
+    settlement: SettlementObservation, catalog_index: Mapping[int, CatalogItem]
+) -> str:
+    truth: tuple[GridItem, ...] = settlement.final_grid
+    if not truth:
+        return _note("无真值藏品")
+    rows: list[tuple[str, ...]] = []
+    for item in truth:
+        value_text: str = (
+            "未知" if item.value == UNKNOWN_VALUE else format_money(item.value)
+        )
+        rows.append(
+            (
+                _esc(_truth_item_name(item.item_id, catalog_index)),
+                _esc(value_text),
+                _esc(item.quality.value),
+            )
+        )
+    return _data_table(("藏品名称", "价值", "品质"), rows)
+
+
+def render_game_detail(
+    record: GameRecord,
+    catalog: JsonCatalog,
+    *,
+    local_tz: tzinfo | None = None,
+    valuation_model_label: str | None = None,
+    valuation_config_label: str | None = None,
+    bidding_model_label: str | None = None,
+) -> str:
+    """渲染面向用户的一屏式对局摘要 HTML（可直接给 ``QTextBrowser.setHtml``）。
+
+    保留结果与时间、购买方、结算金额、对局设置摘要、关键回合与最终真值藏品。
+    模型/配置优先使用调用方传入的显示名；未传时才回退配置里的原始 ID。退出局只
+    显示一次退出状态，不出现结算金额或真值区。所有动态文本经 ``html.escape``；
+    不执行脚本、不引入外部资源。
     """
 
     if not isinstance(record, GameRecord):
@@ -1693,58 +1806,70 @@ def render_game_detail(
     catalog_index: dict[int, CatalogItem] = _catalog_index(catalog)
     zone: tzinfo = resolve_local_timezone(local_tz)
     outcome: HistoryOutcome = _record_outcome(record)
+    is_exited: bool = outcome is HistoryOutcome.EXITED
+    settlement: SettlementObservation | None = (
+        None if is_exited else record.settlement
+    )
+    config: RunConfig = record.config
+    valuation_model_text: str = _display_model_label(
+        valuation_model_label, config.valuation_model_id
+    )
+    valuation_config_text: str = _display_model_label(
+        valuation_config_label, config.valuation_config
+    )
+    bidding_model_text: str = _display_model_label(
+        bidding_model_label, config.bidding_model_id
+    )
 
     parts: list[str] = ['<html><body style="font-size:10pt;">']
     parts.append(f'<h1 style="{_H1_STYLE}">对局详情</h1>')
+    parts.append(_h2("对局摘要"))
+    summary_rows: list[tuple[str, str]] = [
+        (
+            "结果",
+            f'<span style="color:{_OUTCOME_COLORS[outcome]}; font-weight:bold;">'
+            f"{_esc(outcome_label(outcome))}</span>",
+        ),
+        ("开始时间", _esc(_short_local_datetime(record.started_at, zone))),
+        ("完成时间", _esc(_short_local_datetime(record.finished_at, zone))),
+    ]
+    if not is_exited and settlement is not None:
+        winner_text: str = (
+            settlement.winner_name if settlement.winner_name != "" else "无"
+        )
+        summary_rows.extend(
+            [
+                ("购买方", _esc(winner_text)),
+                ("成交价", _esc(format_money(settlement.deal_price))),
+                ("实际价值", _esc(format_money(settlement.actual_value))),
+                ("收益", _esc(format_signed_money(settlement.profit_loss))),
+                ("奖励金", _esc(format_money(settlement.bonus))),
+            ]
+        )
+    parts.append(_kv_table(summary_rows))
+    if is_exited or settlement is None:
+        parts.append(_warn("已退出，无结算与真值藏品"))
+
+    parts.append(_h2("对局设置"))
     parts.append(
-        f'<p>{_outcome_badge(outcome)} &nbsp; '
-        f'<span style="{_MUTED_STYLE}">game_id：{_esc(record.game_id)} ｜ '
-        f"run_id：{_esc(record.run_id)} ｜ 局序号：{record.game_index}</span></p>"
+        _kv_table(
+            [
+                ("场地", _esc(config.venue.value)),
+                ("角色", _esc(config.assistant.value)),
+                ("仪器组", _esc(config.instrument_group.value)),
+                ("估价模型", _esc(valuation_model_text)),
+                ("估价配置", _esc(valuation_config_text)),
+                ("出价模型", _esc(bidding_model_text)),
+            ]
+        )
     )
-    if outcome is HistoryOutcome.EXITED:
-        parts.append(
-            _warn(
-                "退出，无结算、无真值：本局以退出结束，不产生成交价、实际价值、收益、"
-                "奖励金与最终真值网格；不把缺失值显示为 0。"
-            )
-        )
 
-    parts.append(_h2("一、基本信息"))
-    parts.append(_render_basic_info(record, zone))
+    parts.append(_h2("关键回合"))
+    parts.append(_render_key_rounds(record))
 
-    parts.append(_h2("二、运行配置（RunConfig）"))
-    parts.append(_render_config(record.config, catalog_index))
-
-    parts.append(_h2("三、运行溯源（RunProvenance）"))
-    parts.append(_render_provenance(record.config.provenance))
-
-    parts.append(_h2(f"四、每回合结构化数据（共 {len(record.rounds)} 回合）"))
-    for round_record in record.rounds:
-        parts.append(_render_round(round_record, catalog_index))
-
-    parts.append(_h2("五、最终真值网格"))
-    settlement: SettlementObservation | None = record.settlement
-    if outcome is HistoryOutcome.EXITED or settlement is None:
-        parts.append(
-            _warn(
-                "退出局无真值网格：退出局不结算，不展示也不统计最终真值藏品。"
-            )
-        )
-    else:
-        truth: tuple[GridItem, ...] = settlement.final_grid
-        parts.append(
-            _caption(
-                f"最终真值网格（settlement.final_grid，共 {len(truth)} 条；"
-                "来自结算页真值，不是末回合累计网格）"
-            )
-        )
-        parts.append(
-            _render_grid(
-                truth,
-                catalog_index,
-                empty_text="最终真值网格为空（0 条）。",
-            )
-        )
+    if not is_exited and settlement is not None:
+        parts.append(_h2(f"真值藏品（{len(settlement.final_grid)} 件）"))
+        parts.append(_render_truth_items(settlement, catalog_index))
 
     parts.append("</body></html>")
     return "".join(parts)

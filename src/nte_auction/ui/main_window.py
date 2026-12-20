@@ -8,10 +8,12 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -36,6 +38,7 @@ from nte_auction.domain.records import RunEvent, RunOutcome, RunSnapshot
 from nte_auction.ui.auto_auction_page import AutoAuctionPage
 from nte_auction.ui.history_page import HistoryPage
 from nte_auction.ui.home_page import HomePage
+from nte_auction.ui.wheel_guard import ensure_wheel_guard
 
 _LOGGER: logging.Logger = get_logger("ui.main_window")
 
@@ -100,6 +103,9 @@ class MainWindow(QMainWindow):
     _active_run_id: str | None
     _close_when_stopped: bool
     _allow_close: bool
+    _focus_game: Callable[[], str | None] | None
+    _minimize_while_running: bool
+    _minimized_for_run: bool
 
     def __init__(
         self,
@@ -111,6 +117,8 @@ class MainWindow(QMainWindow):
         worker: AutoRunWorker,
         runtime_ready: bool = False,
         app_version: str = APP_VERSION,
+        focus_game: Callable[[], str | None] | None = None,
+        minimize_while_running: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -124,6 +132,10 @@ class MainWindow(QMainWindow):
             raise TypeError("history_options 必须是 HistoryFilterOptions")
         if not isinstance(worker, AutoRunWorker):
             raise TypeError("worker 必须是 AutoRunWorker")
+        if focus_game is not None and not callable(focus_game):
+            raise TypeError("focus_game 必须可调用或 None")
+        if not isinstance(minimize_while_running, bool):
+            raise TypeError("minimize_while_running 必须是 bool")
         self._paths = paths
         self.catalog = catalog
         self._history = history_service
@@ -132,6 +144,12 @@ class MainWindow(QMainWindow):
         self._active_run_id = None
         self._close_when_stopped = False
         self._allow_close = False
+        self._focus_game = focus_game
+        self._minimize_while_running = minimize_while_running
+        self._minimized_for_run = False
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            ensure_wheel_guard(app)
 
         self.setObjectName("main_window")
         self.setWindowTitle(f"{APP_NAME} · 即刻落槌竞拍辅助")
@@ -148,8 +166,8 @@ class MainWindow(QMainWindow):
         body: QWidget = QWidget(root)
         body.setObjectName("appBody")
         body_layout: QVBoxLayout = QVBoxLayout(body)
-        body_layout.setContentsMargins(22, 14, 22, 12)
-        body_layout.setSpacing(7)
+        body_layout.setContentsMargins(8, 6, 8, 8)
+        body_layout.setSpacing(4)
 
         self.tabs = QTabWidget(body)
         self.tabs.setObjectName("mainTabs")
@@ -180,13 +198,6 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.history_page, "对局数据")
         self.tabs.setCurrentIndex(TAB_HOME)
         body_layout.addWidget(self.tabs, 1)
-
-        footer: QLabel = QLabel(
-            "离线桌面端 · 模型参数与资源版本随对局保存 · 运行前请在游戏内核对角色与当前页面"
-        )
-        footer.setObjectName("appFooter")
-        footer.setAlignment(Qt.AlignmentFlag.AlignRight)
-        body_layout.addWidget(footer)
         root_layout.addWidget(body, 1)
         self.setCentralWidget(root)
 
@@ -209,35 +220,29 @@ class MainWindow(QMainWindow):
     def _build_header(self, app_version: str) -> QFrame:
         header: QFrame = QFrame(self)
         header.setObjectName("appHeader")
-        header.setFixedHeight(88)
+        header.setFixedHeight(48)
         layout: QHBoxLayout = QHBoxLayout(header)
-        layout.setContentsMargins(28, 16, 28, 16)
-        layout.setSpacing(14)
+        layout.setContentsMargins(12, 5, 12, 5)
+        layout.setSpacing(8)
 
         badge: QLabel = QLabel("拍")
         badge.setObjectName("brandBadge")
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setFixedSize(48, 48)
+        badge.setFixedSize(32, 32)
         layout.addWidget(badge)
 
         titles: QVBoxLayout = QVBoxLayout()
-        titles.setContentsMargins(0, 2, 0, 2)
-        titles.setSpacing(2)
+        titles.setContentsMargins(0, 0, 0, 0)
+        titles.setSpacing(0)
         title: QLabel = QLabel(APP_NAME)
         title.setObjectName("brandTitle")
-        subtitle: QLabel = QLabel("《异环》即刻落槌竞拍辅助  ·  离线桌面端")
-        subtitle.setObjectName("brandSubtitle")
         titles.addWidget(title)
-        titles.addWidget(subtitle)
         layout.addLayout(titles)
         layout.addStretch(1)
 
         version_pill: QLabel = QLabel(f"v{app_version}")
         version_pill.setObjectName("versionPill")
-        phase_pill: QLabel = QLabel("P6 · 桌面 UI")
-        phase_pill.setObjectName("phasePill")
         layout.addWidget(version_pill, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(phase_pill, 0, Qt.AlignmentFlag.AlignVCenter)
         return header
 
     # ------------------------------------------------------------------ 导航
@@ -257,9 +262,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ 启动 / 停止
     def _on_start_requested(self) -> None:
         if self._active_run_id is not None or self.worker.is_running:
-            self.auto_page.set_form_error(
-                "无法开始：已有运行中的自动拍卖任务，请等待当前任务结束或先停止。"
-            )
+            self.auto_page.set_form_error("无法开始：已有运行中的任务。")
             return
         self.auto_page.set_form_error(None)
         try:
@@ -279,22 +282,35 @@ class MainWindow(QMainWindow):
             return
 
         confirm_pending: bool = self.auto_page.pending_clear_confirmed()
+        if self._focus_game is not None:
+            try:
+                focus_problem: str | None = self._focus_game()
+            except Exception as exc:
+                _LOGGER.exception("切换游戏窗口到前台失败")
+                focus_problem = f"切换游戏窗口失败 {type(exc).__name__}: {exc}"
+            if focus_problem:
+                self.auto_page.set_form_error(f"无法开始：{focus_problem}")
+                return
         request: RunRequest = RunRequest(
             run_id=new_run_id(),
             config=built.config,
             confirm_pending_clear=confirm_pending,
         )
         try:
-            started: bool = self.worker.start(request)
+            started: bool = self.worker.start(
+                request, assembly=built.assembly
+            )
         except Exception as exc:
             _LOGGER.exception("提交运行请求失败")
+            self._restore_window_after_run()
             self.auto_page.set_form_error(
-                f"无法开始：提交运行请求失败 {type(exc).__name__}: {exc}"
+                f"无法开始：{exc}"
             )
             return
         if not started:
+            self._restore_window_after_run()
             self.auto_page.set_form_error(
-                "无法开始：运行宿主当前不可用或已有活动任务，请稍后重试。"
+                "无法开始：当前无法启动，请稍后重试。"
             )
             return
 
@@ -303,6 +319,13 @@ class MainWindow(QMainWindow):
         self.auto_page.clear_launch_flags()
         self.auto_page.set_running_state(True)
         self.auto_page.set_run_feedback(snapshot=None, events=(), error="")
+        if (
+            self._focus_game is not None
+            and self._minimize_while_running
+            and self.isVisible()
+        ):
+            self._minimized_for_run = True
+            self.showMinimized()
         self._poll_worker()
         if self._active_run_id is not None and not self._timer.isActive():
             self._timer.start()
@@ -385,6 +408,8 @@ class MainWindow(QMainWindow):
             self._close_when_stopped = False
             self._allow_close = True
             self.close()
+        else:
+            self._restore_window_after_run()
 
     def _handle_poll_failure(self, exc: Exception) -> None:
         self._timer.stop()
@@ -403,6 +428,8 @@ class MainWindow(QMainWindow):
             self._close_when_stopped = False
             self._allow_close = True
             self.close()
+        else:
+            self._restore_window_after_run()
 
     # ------------------------------------------------------------------ 安全关闭
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -411,8 +438,7 @@ class MainWindow(QMainWindow):
             self._close_when_stopped = True
             self.auto_page.set_running_state(True, stopping=True)
             self.auto_page.set_form_error(
-                "正在安全停止自动拍卖：已请求停止，当前动作收尾后窗口将自动关闭。"
-                "请勿强制结束进程；未决动作与安全账本由启动安全门保护。"
+                "正在停止，完成后自动关闭。"
             )
             accepted: bool = self.worker.request_stop()
             event.ignore()
@@ -421,3 +447,12 @@ class MainWindow(QMainWindow):
             return
         self._timer.stop()
         event.accept()
+
+    def _restore_window_after_run(self) -> None:
+        """运行前被最小化时，在终态/启动失败后把本程序带回前台。"""
+        if not self._minimized_for_run:
+            return
+        self._minimized_for_run = False
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()

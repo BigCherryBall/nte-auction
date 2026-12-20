@@ -1,4 +1,10 @@
-"""桌面入口：QApplication、单实例锁、离线服务装配、主窗口与安全收尾。"""
+"""桌面入口：QApplication、单实例锁、自检、真实服务装配、主窗口与安全收尾。
+
+命令行：
+- 无参数：启动桌面 UI；冻结态运行目录固定为 exe 所在目录，``data/`` 在 exe 旁。
+- ``--self-test [--self-test-output <json>]``：无窗口自检（PySide6 offscreen），
+  不启动自动化、不获取单实例锁；报告默认写 ``data/logs/selfcheck.json``。
+"""
 
 from __future__ import annotations
 
@@ -11,7 +17,10 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from nte_auction.app.bootstrap import AppServices, build_services
 from nte_auction.app.paths import ApplicationPaths
-from nte_auction.app.run_worker import AutoRunWorker, UnavailableSessionFactory
+from nte_auction.app.live_platform import prepare_game_for_run
+from nte_auction.app.live_session import RealRunSessionFactory
+from nte_auction.app.run_worker import AutoRunWorker
+from nte_auction.app.selfcheck import SelfCheckOutcome, ensure_startup_self_check, run_self_check
 from nte_auction.app.single_instance import SingleInstanceLock
 from nte_auction.app.version import APP_NAME, APP_VERSION
 from nte_auction.common.log import configure_logging, get_logger
@@ -47,9 +56,56 @@ def _show_error(title: str, text: str) -> None:
     QMessageBox.critical(None, title, text)
 
 
+def _parse_self_test(arguments: list[str]) -> tuple[bool, Path | None] | None:
+    """解析 ``--self-test``；不是自检模式返回 None。未知参数返回错误路径标记。"""
+    if "--self-test" not in arguments[1:]:
+        return None
+    output: Path | None = None
+    args: list[str] = arguments[1:]
+    index: int = 0
+    while index < len(args):
+        item: str = args[index]
+        if item == "--self-test":
+            index += 1
+            continue
+        if item == "--self-test-output":
+            if index + 1 >= len(args):
+                raise ValueError("--self-test-output 需要一个 JSON 文件路径")
+            output = Path(args[index + 1]).expanduser().resolve()
+            index += 2
+            continue
+        raise ValueError(f"--self-test 不接受参数：{item}")
+    return (True, output)
+
+
+def _run_self_test_cli(output: Path | None) -> int:
+    paths: ApplicationPaths = ApplicationPaths.for_application()
+    try:
+        outcome: SelfCheckOutcome = run_self_check(
+            paths, output_path=output, include_ui=True, write_report=True
+        )
+    except Exception as exc:
+        message: str = f"自检异常：{type(exc).__name__}: {exc}"
+        print(message)
+        return 1
+    print(
+        f"self-test ok={outcome.ok} report={outcome.report_path}\n"
+        + ("\n".join(str(error) for error in outcome.report.get("errors", [])))
+    )
+    return 0 if outcome.ok else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """启动桌面 UI；返回进程退出码。自动拍卖真实会话在 P7 接入。"""
+    """启动桌面 UI 或执行无窗口自检；返回进程退出码。"""
     arguments: list[str] = list(sys.argv if argv is None else argv)
+    try:
+        self_test = _parse_self_test(arguments)
+    except ValueError as exc:
+        print(str(exc))
+        return 2
+    if self_test is not None:
+        _enabled, output = self_test
+        return _run_self_test_cli(output)
     app: QApplication = create_application(arguments)
     lock: SingleInstanceLock = SingleInstanceLock()
     try:
@@ -71,24 +127,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         app.quit()
         return 0
 
-    paths: ApplicationPaths = ApplicationPaths.from_working_directory()
+    paths: ApplicationPaths = ApplicationPaths.for_application()
     services: AppServices | None = None
     worker: AutoRunWorker | None = None
     try:
         try:
-            services = build_services(paths)
             log_path: Path = paths.data_dir / "logs" / "app.log"
             configure_logging("INFO", log_path)
             _LOGGER.info(
-                "启动桌面界面：version=%s runtime_dir=%s database=%s",
+                "启动桌面界面：version=%s frozen=%s runtime_dir=%s database=%s",
                 APP_VERSION,
+                bool(getattr(sys, "frozen", False)),
                 paths.runtime_dir,
                 paths.database_path,
             )
+            startup_check: SelfCheckOutcome = ensure_startup_self_check(paths)
+            if not startup_check.ok:
+                details: list[str] = [
+                    str(error) for error in startup_check.report.get("errors", [])
+                ]
+                _show_error(
+                    APP_NAME,
+                    "启动自检未通过，程序未进入主界面。\n"
+                    + "\n".join(details[:8])
+                    + f"\n\n自检报告：{startup_check.report_path}\n"
+                    "请检查杀毒隔离、资源是否完整、数据目录权限后重试。",
+                )
+                return 1
+            services = build_services(paths)
             worker = AutoRunWorker(
-                UnavailableSessionFactory(
-                    "真实眼睛/手与自动拍卖会话将在 P7 联调接入；"
-                    "当前只完成配置校验与运行宿主验证"
+                RealRunSessionFactory(
+                    paths=paths,
+                    store=services.store,
                 )
             )
             window: MainWindow = MainWindow(
@@ -97,7 +167,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 history_service=services.history,
                 history_options=services.history_options,
                 worker=worker,
-                runtime_ready=False,
+                runtime_ready=True,
+                focus_game=prepare_game_for_run,
+                minimize_while_running=True,
             )
             window.show()
         except Exception as exc:

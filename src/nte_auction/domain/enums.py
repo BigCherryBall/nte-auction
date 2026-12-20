@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import Enum
+from types import MappingProxyType
+
+from nte_auction.common.instrument_catalog import load_instrument_catalog
 
 
 class PageKind(Enum):
@@ -25,73 +29,100 @@ class Venue(Enum):
     PEARL = "真珠场"
 
 
-class InstrumentId(Enum):
-    """分析仪器（16 种不同仪器；同名仪器可属于多个仪器组）。"""
-
-    LARGE_APPRAISAL = "大型品鉴仪器"
-    LARGE_SIZE = "大型尺寸仪器"
-    LARGE_IDENTIFY = "大型鉴定仪器"
-    GOLD_TOTAL = "金色总额"
-    GOLD_CELLS = "金品占格仪器"
-    TWO_CELL_AVERAGE = "2格均价"
-    PURPLE_COUNT = "紫品计数仪器"
-    GOLD_AVERAGE = "金色均价"
-    SPECIAL_APPRAISAL = "特殊品鉴仪器"
-    SPECIAL_IDENTIFY = "特殊鉴定仪器"
-    SUPER_APPRAISAL = "超级品鉴仪器"
-    SUPER_SIZE = "超级尺寸仪器"
-    SUPER_IDENTIFY = "超级鉴定仪器"
-    GOLD_COUNT = "金品计数仪器"
-    SUPREME_IDENTIFY = "至尊鉴定仪器"
-    NINE_CELL_AVERAGE = "9格均价"
+_INSTRUMENT_CATALOG = load_instrument_catalog()
+INSTRUMENT_CATALOG_VERSION: str = _INSTRUMENT_CATALOG.catalog_version
 
 
-class InstrumentGroup(Enum):
-    """可携带的分析仪器组合（一套 / 局）。"""
+class _InstrumentIdMixin:
+    """由 JSON 目录生成的 ``InstrumentId`` 成员附带的只读规格属性。"""
 
-    GENERAL_ADVANCED = "高级泛用仪器组"
-    APPRAISAL_ADVANCED = "高级品鉴仪器组"
-    SUPER_APPRAISAL = "超级品鉴仪器组"
-    SUPREME = "至尊仪器组"
+    @property
+    def cost(self) -> int:
+        return INSTRUMENT_COSTS[self]  # type: ignore[index]
+
+    @property
+    def target(self) -> str:
+        return _INSTRUMENT_TARGETS[self]  # type: ignore[index]
+
+    @property
+    def information(self) -> str:
+        return _INSTRUMENT_INFORMATION[self]  # type: ignore[index]
+
+
+class _InstrumentGroupMixin:
+    """由 JSON 目录生成的 ``InstrumentGroup`` 成员的只读成员/费用属性。"""
 
     @property
     def instruments(self) -> tuple[InstrumentId, ...]:
-        """该组合包含的仪器（按游戏内资料顺序）。"""
-        return _GROUP_INSTRUMENTS[self]
+        """该组合包含的仪器（按 JSON 目录内顺序，即游戏仪器清单顺序）。"""
+        return _GROUP_INSTRUMENTS[self]  # type: ignore[index]
+
+    @property
+    def full_use_cost(self) -> int:
+        """该组全部仪器各使用一次的最高费用（来自 JSON 并已校验合计）。"""
+        return _GROUP_FULL_USE_COSTS[self]  # type: ignore[index]
 
 
-_GROUP_INSTRUMENTS: dict[InstrumentGroup, tuple[InstrumentId, ...]] = {
-    InstrumentGroup.GENERAL_ADVANCED: (
-        InstrumentId.LARGE_APPRAISAL,
-        InstrumentId.LARGE_SIZE,
-        InstrumentId.LARGE_IDENTIFY,
-        InstrumentId.GOLD_TOTAL,
-        InstrumentId.GOLD_CELLS,
-        InstrumentId.TWO_CELL_AVERAGE,
-    ),
-    InstrumentGroup.APPRAISAL_ADVANCED: (
-        InstrumentId.LARGE_APPRAISAL,
-        InstrumentId.LARGE_SIZE,
-        InstrumentId.LARGE_IDENTIFY,
-        InstrumentId.PURPLE_COUNT,
-        InstrumentId.GOLD_AVERAGE,
-        InstrumentId.SPECIAL_APPRAISAL,
-    ),
-    InstrumentGroup.SUPER_APPRAISAL: (
-        InstrumentId.SPECIAL_IDENTIFY,
-        InstrumentId.SUPER_APPRAISAL,
-        InstrumentId.SUPER_SIZE,
-        InstrumentId.SUPER_IDENTIFY,
-        InstrumentId.GOLD_COUNT,
-    ),
-    InstrumentGroup.SUPREME: (
-        InstrumentId.SUPREME_IDENTIFY,
-        InstrumentId.SUPER_APPRAISAL,
-        InstrumentId.SUPER_SIZE,
-        InstrumentId.SUPER_IDENTIFY,
-        InstrumentId.NINE_CELL_AVERAGE,
-    ),
+# 唯一官方数据源：common/instrument_catalog.py 读取 database/instruments.json。
+# 新增/改名/调整费用只改 JSON；枚举成员与 UI 下拉自动同步，避免多处手写清单漂移。
+InstrumentId = Enum(
+    "InstrumentId",
+    {spec.id: spec.name for spec in _INSTRUMENT_CATALOG.instruments},
+    type=_InstrumentIdMixin,
+    module=__name__,
+)
+InstrumentId.__doc__ = (
+    "分析仪器（由 instruments.json 生成的官方仪器；同名仪器可属于多个仪器组）。"
+)
+InstrumentGroup = Enum(
+    "InstrumentGroup",
+    {spec.id: spec.name for spec in _INSTRUMENT_CATALOG.groups},
+    type=_InstrumentGroupMixin,
+    module=__name__,
+)
+InstrumentGroup.__doc__ = (
+    "可携带的分析仪器组合（由 instruments.json 生成的 6 组，按官方清单顺序）。"
+)
+
+_INSTRUMENT_IDS_BY_ID: dict[str, InstrumentId] = {
+    spec.id: InstrumentId[spec.id] for spec in _INSTRUMENT_CATALOG.instruments
 }
+_GROUP_IDS_BY_ID: dict[str, InstrumentGroup] = {
+    spec.id: InstrumentGroup[spec.id] for spec in _INSTRUMENT_CATALOG.groups
+}
+
+# 各仪器单次费用 / 对象 / 说明（均来自 JSON，单位金币）。
+INSTRUMENT_COSTS: Mapping[InstrumentId, int] = MappingProxyType(
+    {
+        _INSTRUMENT_IDS_BY_ID[spec.id]: spec.cost
+        for spec in _INSTRUMENT_CATALOG.instruments
+    }
+)
+_INSTRUMENT_TARGETS: Mapping[InstrumentId, str] = MappingProxyType(
+    {
+        _INSTRUMENT_IDS_BY_ID[spec.id]: spec.target
+        for spec in _INSTRUMENT_CATALOG.instruments
+    }
+)
+_INSTRUMENT_INFORMATION: Mapping[InstrumentId, str] = MappingProxyType(
+    {
+        _INSTRUMENT_IDS_BY_ID[spec.id]: spec.information
+        for spec in _INSTRUMENT_CATALOG.instruments
+    }
+)
+_GROUP_INSTRUMENTS: dict[InstrumentGroup, tuple[InstrumentId, ...]] = {
+    _GROUP_IDS_BY_ID[spec.id]: tuple(
+        _INSTRUMENT_IDS_BY_ID[instrument_id]
+        for instrument_id in spec.instruments
+    )
+    for spec in _INSTRUMENT_CATALOG.groups
+}
+_GROUP_FULL_USE_COSTS: Mapping[InstrumentGroup, int] = MappingProxyType(
+    {
+        _GROUP_IDS_BY_ID[spec.id]: spec.full_use_cost
+        for spec in _INSTRUMENT_CATALOG.groups
+    }
+)
 
 
 class BoxType(Enum):
@@ -218,6 +249,11 @@ class ActionKind(Enum):
     ENTER_BID_AMOUNT = "enter_bid_amount"
     SUBMIT_BID = "submit_bid"
     SCROLL_GRID = "scroll_grid"
+    OPEN_INSTRUMENT_PANEL = "open_instrument_panel"
+    PREVIEW_INSTRUMENT_GROUP = "preview_instrument_group"
+    SCROLL_INSTRUMENT_PANEL = "scroll_instrument_panel"
+    CLOSE_INSTRUMENT_PANEL = "close_instrument_panel"
+    SKIP_SETTLEMENT_ANIMATION = "skip_settlement_animation"
     LEAVE_SETTLEMENT = "leave_settlement"
 
 

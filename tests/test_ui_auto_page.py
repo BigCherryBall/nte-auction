@@ -1,4 +1,4 @@
-"""P6 自动拍卖页 offscreen UI 自动化测试。
+"""自动拍卖页 offscreen UI 自动化测试。
 
 只构造真实 ``ModelCatalog`` / ``RunConfigDraft`` / ``build_run_config`` 与假的
 ``RunSnapshot`` / ``RunEvent``；不启动线程、不弹模态框、不读写游戏或数据库。
@@ -22,14 +22,15 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QGroupBox,
     QLabel,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QScrollBar,
     QSpinBox,
     QTabWidget,
     QToolButton,
+    QToolTip,
     QWidget,
 )
 
@@ -96,6 +97,7 @@ from nte_auction.ui.auto_auction_page import (
 from nte_auction.ui.auto_widgets import (
     CollapsibleSection,
     ConditionRowWidget,
+    HelpIcon,
     OrderedInstrumentList,
     RoundPolicyPanel,
 )
@@ -104,9 +106,15 @@ from tests.auto_ui_test_helpers import make_event, make_snapshot
 _W = TypeVar("_W", bound=QObject)
 
 _MODE_TEXT: dict[InstrumentPolicyMode, str] = {
-    InstrumentPolicyMode.NONE: "不使用道具",
-    InstrumentPolicyMode.DIRECT: "直接按顺序使用",
+    InstrumentPolicyMode.NONE: "不使用",
+    InstrumentPolicyMode.DIRECT: "直接使用",
     InstrumentPolicyMode.CONDITIONAL: "条件使用",
+}
+
+_EXIT_TEXT: dict[ExitStrategy, str] = {
+    ExitStrategy.NEVER: "始终不退出",
+    ExitStrategy.MODEL_SUGGESTION: "信任模型建议",
+    ExitStrategy.THRESHOLD_PER_ROUND: "按回合系统估价阈值",
 }
 
 _KIND_TEXT: dict[ConditionKind, str] = {
@@ -127,32 +135,7 @@ _LARGE_SIZE: InstrumentId = InstrumentId.LARGE_SIZE
 _LARGE_IDENTIFY: InstrumentId = InstrumentId.LARGE_IDENTIFY
 _TWO_CELL_AVERAGE: InstrumentId = InstrumentId.TWO_CELL_AVERAGE
 
-_ADVANCED_SPIN_NAMES: tuple[str, ...] = (
-    "bidding_exit_small_grid_max_spin",
-    "bidding_exit_low_mean_max_spin",
-    "bidding_exit_street_premium_spin",
-    "bidding_exit_unknown_ratio_spin",
-    "bidding_dark_percentage_r1_spin",
-    "bidding_dark_percentage_r2_spin",
-    "bidding_dark_percentage_r3_spin",
-    "bidding_dark_percentage_r4_spin",
-    "bidding_dark_percentage_r5_spin",
-    "bidding_dark_percentage_r6_spin",
-    "bidding_opening_h_ratio_1_spin",
-    "bidding_opening_h_ratio_2_spin",
-    "bidding_opening_h_ratio_3_spin",
-    "bidding_opening_h_probability_1_spin",
-    "bidding_opening_h_probability_2_spin",
-    "bidding_opening_h_probability_3_spin",
-    "bidding_opponent_scenario_probability_1_spin",
-    "bidding_opponent_scenario_probability_2_spin",
-    "bidding_opponent_scenario_probability_3_spin",
-    "bidding_first_raise_ratio_spin",
-    "bidding_high_extra_raise_ratio_spin",
-    "bidding_trend_weight_spin",
-)
-
-_ADVANCED_FIELD_NAMES: tuple[str, ...] = (
+_BIDDING_SETTINGS_FIELD_NAMES: tuple[str, ...] = (
     "exit_small_grid_max",
     "exit_low_mean_max",
     "exit_street_premium",
@@ -165,6 +148,43 @@ _ADVANCED_FIELD_NAMES: tuple[str, ...] = (
     "high_extra_raise_ratio",
     "trend_weight",
 )
+
+_EXPECTED_VALUATION_DESCRIPTION: str = (
+    "根据已见藏品、道具和公开信息，估算本局藏品总价值均值。"
+)
+_EXPECTED_BIDDING_DESCRIPTION: str = (
+    "根据自身估价、对手出价和公共预算计算报价，并给出退出建议。"
+)
+
+_FIXED_HELP_TOOLTIPS: dict[str, str] = {
+    "valuation_help_button": "估价模型基于自身技能，道具和网格信息对当局藏品的估价",
+    "bidding_help_button": "出价模型基于自身估价和对手价格进行出价",
+    "budget_ratio_help_button": "意思同出价修正值",
+    "budget_offset_help_button": (
+        "调整系统的出价上限：系统最高出价=预估价 + 预估价*出价修正系数 + 出价修正值。"
+        "当和路人黏在一起时这个值也许有用，但是建议慎用：正值可提高拿仓率，但是亏损风险高；"
+        "负值可能留利润空间，拿仓率会降低。"
+    ),
+    "special_budget_help_button": "和路人抢大红时的亏损预算",
+    "report_help_button": (
+        "点击举报按钮可以查看路人是否退出，进而可能影响程序出价。但是会延迟程序出价时间"
+    ),
+}
+_USE_HELP_TOOLTIP: str = "系统将尝试按照顺序使用第一个未被使用的道具"
+_CELLS_HELP_TOOLTIP: str = "未公布藏品总格数为算法估计值，可能不准"
+
+
+def _expected_help_tooltips() -> dict[str, str]:
+    """所有帮助按钮对象名 → 提示词原文（26 个）。"""
+
+    expected: dict[str, str] = dict(_FIXED_HELP_TOOLTIPS)
+    for round_no in range(1, 6):
+        expected[f"r{round_no}_use_help_button"] = _USE_HELP_TOOLTIP
+        for row_no in range(1, 4):
+            expected[f"r{round_no}_cond{row_no}_cells_help_button"] = (
+                _CELLS_HELP_TOOLTIP
+            )
+    return expected
 
 
 class AutoPageTestBase(unittest.TestCase):
@@ -206,9 +226,6 @@ class AutoPageTestBase(unittest.TestCase):
 
     def _spin(self, name: str) -> QSpinBox:
         return self._child(QSpinBox, name)
-
-    def _label(self, name: str) -> QLabel:
-        return self._child(QLabel, name)
 
     def _panel(self, round_no: int = 1) -> RoundPolicyPanel:
         return self.page.round_panels[round_no - 1]
@@ -261,11 +278,10 @@ class AutoPageTestBase(unittest.TestCase):
 
     def _select_exit(self, strategy: ExitStrategy) -> None:
         combo: QComboBox = self.page.exit_strategy_combo
-        for index in range(combo.count()):
-            if strategy.name in combo.itemText(index):
-                combo.setCurrentIndex(index)
-                return
-        self.fail(f"退出策略下拉缺少 {strategy.name}")
+        label: str = _EXIT_TEXT[strategy]
+        index: int = combo.findText(label)
+        self.assertGreaterEqual(index, 0, f"退出策略下拉缺少 {label}")
+        combo.setCurrentIndex(index)
 
     def _select_mode(
         self, mode: InstrumentPolicyMode, round_no: int = 1
@@ -346,7 +362,7 @@ class AutoPageTestBase(unittest.TestCase):
 
 
 # ============================================================================
-# 构造、默认值、命名与帮助文本
+# 构造、默认值、命名、高级区移除与文案契约
 # ============================================================================
 class AutoPageConstructionTests(AutoPageTestBase):
     def test_initial_state_and_status_area_defaults(self) -> None:
@@ -360,7 +376,9 @@ class AutoPageConstructionTests(AutoPageTestBase):
         self.assertEqual(page.saved_label.text(), "0")
         self.assertEqual(page.end_reason_label.text(), "—")
         self.assertEqual(page.last_event_label.text(), NO_EVENT_TEXT)
+        self.assertEqual(page.last_event_label.text(), "—")
         self.assertEqual(page.error_label.text(), "")
+        self.assertTrue(page.error_label.isHidden())
         self.assertTrue(page.start_button.isEnabled())
         self.assertEqual(page.start_button.objectName(), "auto_start_button")
         self.assertFalse(page.stop_button.isEnabled())
@@ -402,10 +420,15 @@ class AutoPageConstructionTests(AutoPageTestBase):
             "valuation_model_combo",
             "valuation_config_combo",
             "valuation_description_label",
+            "valuation_help_button",
             "bidding_model_combo",
             "bidding_description_label",
+            "bidding_help_button",
             "budget_ratio_spin",
+            "budget_ratio_help_button",
             "budget_offset_spin",
+            "budget_offset_help_button",
+            "special_budget_help_button",
             "special_budget_4_spin",
             "special_budget_7_spin",
             "special_budget_1_spin",
@@ -420,21 +443,18 @@ class AutoPageConstructionTests(AutoPageTestBase):
             "exit_threshold_r5",
             "exit_threshold_r6",
             "report_check_checkbox",
+            "report_help_button",
+            "max_games_spin",
             "round_tabs",
             "section_basic_toggle",
             "section_models_toggle",
-            "section_bidding_advanced_toggle",
             "section_budget_toggle",
             "section_exit_toggle",
             "section_instruments_toggle",
             "section_launch_toggle",
-            "bidding_help_label",
-            "budget_formula_label",
-            "special_budget_help_label",
-            "condition_help_label",
-            "exit_help_label",
-            "report_help_label",
-            "pending_clear_help_label",
+            "group_change_hint_label",
+            "special_budget_group",
+            "exit_threshold_container",
         )
         for name in names:
             with self.subTest(name=name):
@@ -445,9 +465,31 @@ class AutoPageConstructionTests(AutoPageTestBase):
                         self.page.findChild(QWidget, name),
                         f"缺少必需控件 objectName={name}",
                     )
-        for name in _ADVANCED_SPIN_NAMES:
-            with self.subTest(advanced=name):
-                self.assertIsNotNone(self.page.findChild(QAbstractSpinBox, name))
+        self.assertEqual(
+            tuple(self.page.sections),
+            ("basic", "models", "budget", "exit", "instruments", "launch"),
+        )
+        self.assertTrue(
+            self.page.sections["launch"].content.isAncestorOf(self.page.max_games_spin)
+        )
+        self.assertTrue(
+            self.page.sections["launch"].content.isAncestorOf(
+                self.page.pending_clear_checkbox
+            )
+        )
+        # 新 UI 已完全移除高级参数区，不允许只删可见按钮而残留控件。
+        for widget in self.page.findChildren(QWidget):
+            name: str = widget.objectName()
+            if name.endswith("_spin") and name.startswith("bidding_"):
+                self.fail(f"不应再存在高级参数控件：{name}")
+        self.assertNotIn("bidding_advanced", self.page.sections)
+        for old_name in (
+            "section_bidding_advanced",
+            "section_bidding_advanced_content",
+            "section_bidding_advanced_toggle",
+        ):
+            with self.subTest(old_section=old_name):
+                self.assertIsNone(self.page.findChild(QWidget, old_name))
         for round_no in range(1, 6):
             prefix: str = f"r{round_no}"
             for suffix in (
@@ -487,14 +529,20 @@ class AutoPageConstructionTests(AutoPageTestBase):
                         self.page.findChild(QWidget, f"{row_prefix}_{suffix}"),
                         f"缺少 {row_prefix}_{suffix}",
                     )
-        # 条件行默认不启用，因此没有 R6 道具页（tabs 另行断言）。
+        # 条件行默认不启用，因此没有 R6 道具页；R6 约束显示在 corner note。
         self.assertEqual(
             [
                 self.page.round_tabs.tabText(index)
                 for index in range(self.page.round_tabs.count())
             ],
-            ["R1 道具策略", "R2 道具策略", "R3 道具策略", "R4 道具策略", "R5 道具策略"],
+            ["R1", "R2", "R3", "R4", "R5"],
         )
+        corner: QWidget | None = self.page.round_tabs.cornerWidget(
+            Qt.Corner.TopRightCorner
+        )
+        self.assertIsInstance(corner, QLabel)
+        if isinstance(corner, QLabel):
+            self.assertEqual(corner.text(), "R6 不使用道具")
 
     def test_choice_options_and_initial_selection(self) -> None:
         page: AutoAuctionPage = self.page
@@ -504,21 +552,36 @@ class AutoPageConstructionTests(AutoPageTestBase):
         self.assertEqual(page.venue_combo.currentIndex(), 0)
         self.assertEqual(self._texts(page.instrument_group_combo),
                          [group.value for group in InstrumentGroup])
-        self.assertEqual(page.instrument_group_combo.currentIndex(), 0)
+        # 选项顺序跟官方 JSON 清单（初级→至尊）；默认选中保持 P6 的高级泛用组。
+        self.assertEqual(
+            self._texts(page.instrument_group_combo),
+            [
+                "初级泛用仪器组",
+                "高级泛用仪器组",
+                "高级品鉴仪器组",
+                "超级品鉴仪器组",
+                "超级估值仪器组",
+                "至尊仪器组",
+            ],
+        )
+        self.assertEqual(page.instrument_group_combo.currentIndex(), 1)
+        self.assertEqual(
+            page.instrument_group_combo.currentText(), "高级泛用仪器组"
+        )
         self.assertEqual(self._texts(page.exit_strategy_combo), [
-            "始终不退出（NEVER）",
-            "信任模型建议（MODEL_SUGGESTION）",
-            "每回合系统估价阈值（THRESHOLD_PER_ROUND）",
+            "始终不退出",
+            "信任模型建议",
+            "按回合系统估价阈值",
         ])
         self.assertEqual(page.exit_strategy_combo.currentIndex(), 0)
-        self.assertEqual(page.assistant_combo.itemText(0), "请选择角色…")
+        self.assertEqual(page.assistant_combo.itemText(0), "请选择角色")
         expected_roles: list[str] = [
             role.value for role in AssistantRole if role is not AssistantRole.UNKNOWN
         ]
-        self.assertEqual(self._texts(page.assistant_combo), ["请选择角色…"] + expected_roles)
+        self.assertEqual(self._texts(page.assistant_combo), ["请选择角色"] + expected_roles)
         self.assertEqual(page.assistant_combo.currentIndex(), 0)
         self.assertNotIn("未知", self._texts(page.assistant_combo))
-        self.assertNotIn("请选择角色…", expected_roles)
+        self.assertNotIn("请选择角色", expected_roles)
         self.assertEqual(
             self._texts(page.valuation_model_combo),
             [model.display_name for model in self.catalog.valuation_models],
@@ -537,9 +600,20 @@ class AutoPageConstructionTests(AutoPageTestBase):
         )
         self.assertEqual(page.valuation_config_combo.currentText(), default_option.display_name)
         self.assertEqual(valuation.default_config_name, "standard")
+        bidding: BiddingModelInfo = self.catalog.bidding_models[0]
         self.assertEqual(
-            self.catalog.bidding_models[0].model_id,
-            page.bidding_model_combo.currentText().split()[-1],
+            page.bidding_model_combo.currentText(),
+            bidding.display_name,
+        )
+        self.assertEqual(bidding.display_name, "线性出价模型")
+        self.assertNotIn("simple_linear", page.bidding_model_combo.currentText())
+        self.assertEqual(page.valuation_description_label.text(), valuation.description)
+        self.assertEqual(page.bidding_description_label.text(), bidding.description)
+        self.assertEqual(
+            page.report_check_checkbox.text(), "启用路人逃跑判定"
+        )
+        self.assertEqual(
+            page.report_check_checkbox.accessibleName(), "启用路人逃跑判定"
         )
         # 未勾选启动确认、举报默认关闭。
         self.assertFalse(page.pending_clear_checkbox.isChecked())
@@ -577,46 +651,117 @@ class AutoPageConstructionTests(AutoPageTestBase):
             self.assertEqual(spin.value(), 0)
             self.assertEqual(item.name, expected_names[item.item_id])
             self.assertIn(f"#{item.item_id}", item.label)
-        # 核对清单顺序说明与帮助文案语义。
-        help_text: str = self._label("special_budget_help_label").text()
-        for keyword in ("自定义关注清单", "不是", "大红件", "≥ 500 万", "超级存储盘", "逐件累加"):
-            self.assertIn(keyword, help_text)
-        for name in expected_names.values():
-            self.assertIn(name, help_text)
 
-    def test_advanced_defaults_come_from_catalog_default_settings(self) -> None:
+    def test_removed_advanced_controls_still_collect_catalog_defaults(self) -> None:
         page: AutoAuctionPage = self.page
+        self._show_page()
+        self.assertEqual(
+            tuple(page.sections),
+            ("basic", "models", "budget", "exit", "instruments", "launch"),
+        )
+        self.assertNotIn("bidding_advanced", page.sections)
+        for old_name in (
+            "section_bidding_advanced",
+            "section_bidding_advanced_content",
+            "section_bidding_advanced_toggle",
+            "bidding_help_label",
+            "bidding_exit_group",
+            "bidding_dark_group",
+            "bidding_opening_ratio_group",
+            "bidding_probability_group",
+            "bidding_raise_group",
+        ):
+            with self.subTest(old_object=old_name):
+                self.assertIsNone(page.findChild(QWidget, old_name))
+        for spin in page.findChildren(QAbstractSpinBox):
+            self.assertFalse(
+                spin.objectName().startswith("bidding_"),
+                f"不应存在旧高级参数控件：{spin.objectName()}",
+            )
+
+        self.assertEqual(
+            {field.name for field in dataclasses.fields(BiddingSettingsDraft)},
+            set(_BIDDING_SETTINGS_FIELD_NAMES),
+        )
         default_model: BiddingModelInfo = self.catalog.bidding_models[0]
-        expected: BiddingSettingsDraft = BiddingSettingsDraft.from_settings(default_model.default_settings)
+        expected: BiddingSettingsDraft = BiddingSettingsDraft.from_settings(
+            default_model.default_settings
+        )
         draft: RunConfigDraft = self._build_draft_after_role()
+        self.assertEqual(draft.bidding_model_id, default_model.model_id)
         self.assertEqual(draft.bidding_settings, expected)
+        built: BuiltRun = self._build()
         self.assertEqual(
             build_bidding_settings(draft.bidding_settings),
             default_model.default_settings,
         )
-        self.assertEqual(
-            tuple(spin.value() for spin in page.dark_bid_percentage_spins),
-            default_model.default_settings.dark_bid_percentages,
+        self.assertEqual(built.config.bidding_model_id, default_model.model_id)
+        snapshot: ModelSnapshot = built.assembly.bidding_snapshot
+        self.assertEqual(snapshot.model_id, default_model.model_id)
+        parameter_names: set[str] = {
+            parameter.name for parameter in snapshot.parameters
+        }
+        self.assertEqual(parameter_names, set(_BIDDING_SETTINGS_FIELD_NAMES))
+
+    def test_default_settings_follow_catalog_instead_of_hardcoding(self) -> None:
+        base_settings: SimpleLinearSettings = self.catalog.bidding_models[0].default_settings
+        custom_settings: SimpleLinearSettings = dataclasses.replace(
+            base_settings,
+            exit_small_grid_max=777,
+            exit_low_mean_max=1_234_500,
+            exit_street_premium=654_321,
+            exit_unknown_ratio=0.234,
+            dark_bid_percentages=(40, 50, 60, 70, 80, 90),
+            opening_h_ratios=(0.11, 0.22, 0.33),
+            opening_h_probabilities=(0.20, 0.30, 0.50),
+            opponent_scenario_probabilities=(0.25, 0.35, 0.40),
+            first_raise_ratio=0.075,
+            high_extra_raise_ratio=0.125,
+            trend_weight=0.625,
         )
-        self.assertEqual(len(page.dark_bid_percentage_spins), 6)
-        self.assertEqual(len(page.opening_h_ratio_spins), 3)
-        self.assertEqual(len(page.opening_h_probability_spins), 3)
-        self.assertEqual(len(page.opponent_scenario_probability_spins), 3)
-        # 高级参数默认折叠，但控件与默认值仍在（offscreen 下可访问/读取）。
-        self.assertFalse(page.sections["bidding_advanced"].is_expanded())
-        self.assertTrue(page.sections["bidding_advanced"].content.isHidden())
-        self.assertEqual(page.bidding_exit_small_grid_max_spin.value(), expected.exit_small_grid_max)
-        self.assertAlmostEqual(
-            page.bidding_exit_unknown_ratio_spin.value(), expected.exit_unknown_ratio
+        custom_model: BiddingModelInfo = dataclasses.replace(
+            self.catalog.bidding_models[0], default_settings=custom_settings
         )
-        self.assertAlmostEqual(
-            page.bidding_trend_weight_spin.value(), expected.trend_weight
+        custom_catalog: ModelCatalog = dataclasses.replace(
+            self.catalog, bidding_models=(custom_model,)
         )
-        toggle: QToolButton = self._child(
-            QToolButton, "section_bidding_advanced_toggle"
+        expected: BiddingSettingsDraft = BiddingSettingsDraft.from_settings(
+            custom_settings
         )
-        self.assertTrue(toggle.isCheckable())
-        self.assertNotEqual(toggle.focusPolicy(), Qt.FocusPolicy.NoFocus)
+        self.assertNotEqual(
+            expected, BiddingSettingsDraft.from_settings(base_settings)
+        )
+
+        page = AutoAuctionPage(custom_catalog)
+        try:
+            page.assistant_combo.setCurrentIndex(
+                page.assistant_combo.findText(AssistantRole.ADLER.value)
+            )
+            draft: RunConfigDraft = page.collect_draft()
+            self.assertEqual(draft.bidding_model_id, custom_model.model_id)
+            self.assertEqual(draft.bidding_settings, expected)
+            built: BuiltRun = build_run_config(draft, catalog=custom_catalog)
+            self.assertEqual(
+                build_bidding_settings(draft.bidding_settings), custom_settings
+            )
+            snapshot: ModelSnapshot = built.assembly.bidding_snapshot
+            parameters = {parameter.name: parameter for parameter in snapshot.parameters}
+            self.assertEqual(
+                parameters["exit_small_grid_max"].int_value,
+                custom_settings.exit_small_grid_max,
+            )
+            self.assertEqual(
+                parameters["trend_weight"].float_value,
+                custom_settings.trend_weight,
+            )
+            self.assertEqual(
+                parameters["dark_bid_percentages"].int_values,
+                custom_settings.dark_bid_percentages,
+            )
+        finally:
+            page.close()
+            page.deleteLater()
+            self._pump(3)
 
     def _build_draft_after_role(self) -> RunConfigDraft:
         self._select_role()
@@ -630,8 +775,12 @@ class AutoPageConstructionTests(AutoPageTestBase):
         self.assertEqual(len(page.round_panels), 5)
         for index in range(tabs.count()):
             self.assertNotIn("R6", tabs.tabText(index))
-            self.assertIn(f"R{index + 1}", tabs.tabText(index))
+            self.assertEqual(tabs.tabText(index), f"R{index + 1}")
             self.assertIs(tabs.widget(index), page.round_panels[index])
+        corner: QWidget | None = tabs.cornerWidget(Qt.Corner.TopRightCorner)
+        self.assertIsInstance(corner, QLabel)
+        if isinstance(corner, QLabel):
+            self.assertEqual(corner.text(), "R6 不使用道具")
         # 无论如何配置 R1~R5，R6 恒 no_instrument()。
         self._select_role()
         p1: RoundPolicyPanel = self._panel(1)
@@ -658,35 +807,13 @@ class AutoPageConstructionTests(AutoPageTestBase):
         offset: QSpinBox = page.budget_offset_spin
         self.assertEqual((offset.minimum(), offset.maximum()), (-500_000, 500_000))
         self.assertEqual(offset.value(), 0)
+        max_games: QSpinBox = page.max_games_spin
+        self.assertEqual((max_games.minimum(), max_games.maximum()), (0, 999))
+        self.assertEqual(max_games.value(), 1)
         for index, spin in enumerate(page.exit_threshold_spins, start=1):
             self.assertEqual(spin.objectName(), f"exit_threshold_r{index}")
             self.assertEqual((spin.minimum(), spin.maximum()), (0, 50_000_000))
             self.assertEqual(spin.value(), 0)
-        # 高级参数范围：整数/概率/比例/阈值。
-        self.assertEqual(
-            (page.bidding_exit_small_grid_max_spin.minimum(),
-             page.bidding_exit_small_grid_max_spin.maximum()),
-            (0, 10_000_000),
-        )
-        for spin in page.dark_bid_percentage_spins:
-            self.assertEqual((spin.minimum(), spin.maximum()), (1, 100))
-            self.assertTrue(spin.suffix().strip() == "%")
-        for spin in page.opening_h_ratio_spins:
-            self.assertEqual((spin.minimum(), spin.maximum()), (0.0, 100.0))
-        for spin in (
-            *page.opening_h_probability_spins,
-            *page.opponent_scenario_probability_spins,
-        ):
-            self.assertGreater(spin.minimum(), 0.0)
-            self.assertEqual(spin.maximum(), 1.0)
-        unknown: QDoubleSpinBox = page.bidding_exit_unknown_ratio_spin
-        self.assertEqual((unknown.minimum(), unknown.maximum()), (0.0, 1.0))
-        for spin in (
-            page.bidding_first_raise_ratio_spin,
-            page.bidding_high_extra_raise_ratio_spin,
-            page.bidding_trend_weight_spin,
-        ):
-            self.assertEqual(spin.minimum(), 0.0)
         # 条件阈值范围。
         row: ConditionRowWidget = self._cond(1, 1)
         self.assertEqual(
@@ -700,246 +827,315 @@ class AutoPageConstructionTests(AutoPageTestBase):
         self.assertEqual(row.estimate_threshold_spin.value(), 0)
         self.assertEqual(row.cells_threshold_spin.value(), 0)
 
-    def test_help_texts_cover_key_semantics_and_current_total_cells_wording(self) -> None:
-        budget: str = self._label("budget_formula_label").text()
-        for keyword in (
-            "预估价",
-            "均值 mean",
-            "总价值分布",
-            "预算上限",
-            "max(1, floor(mean + mean × budget_ratio + 出价修正值 + Σ 特别关注藏品预算))",
-            "12.5 → 0.125",
-            "不等于当前资产",
-            "安全门",
-            # P2 实际：原值超过可用资产 → 显式截断并记录警告后继续提交；
-            # 只有资产为 0 或无法确认时才拒绝出价并停止。
-            "模型原值超过可用资产时",
-            "显式截断为可用资产额",
-            "clamped_by_assets",
-            "记录警告",
-            "继续提交",
-            "资产为 0 或无法确认时才拒绝出价并停止",
-            "不会交给游戏自动截断",
-        ):
-            self.assertIn(keyword, budget)
-        # 不能再声称“可用资产不足（未达原值）就停止/报告”。
-        self.assertNotIn("可用资产不足", budget)
-        self.assertNotIn("停止并报告", budget)
-        self.assertNotIn("不会把未经确认的金额交给游戏截断", budget)
-        self.assertIn("12.5", self._label("budget_ratio_help_label").text())
-        self.assertIn("0.125", self._label("budget_ratio_help_label").text())
-
-        condition: str = self._label("condition_help_label").text()
-        for keyword in (
-            "上一已完成回合的最终快照",
-            "R1 没有上一回合",
-            "直接不满足",
-            "不能用当前估算去猜",
-            "阈值 0 = 不设限",
-            "严格“大于”",
-            "TotalCells",
-            "estimate_total_cells",
-            "公共末件",
-            "total_cells_precise",
-            "全部不选也等于不限制",
-            "恒真",
-            "任一满足",
-            "中枢记录",
-            # “不限制”勾选时具体项禁用：用户须先取消通配，再勾具体项。
-            "勾选“不限制”会清空并禁用具体项",
-            "若要选具体项，请先取消“不限制”再勾选",
-            # 空条件/空行恒真仅 R2 起；R1 无上一回合，一律不满足。
-            "R2 起，没有任何启用条件时，条件整体视为成立（走主选）",
-            "R2 起，启用但所有字段都未设置的行恒真",
-            "R1 没有上一回合，条件策略一律不满足",
-            "不会因空条件或空行而成立",
-        ):
-            self.assertIn(keyword, condition)
-        # P2 现行口径：不再声称已删除的 grid_total_estimate 字段。
-        self.assertNotIn("grid_total_estimate", condition)
-        self.assertNotIn("EstimationModelOutput", condition)
-        self.assertIn("estimate_total_cells", condition)
-        # 旧文案（无条件恒真/自动取消通配）不得残留。
-        self.assertNotIn("勾选具体项会自动取消“不限制”", condition)
-        self.assertNotIn("· 没有任何启用条件时，条件整体视为成立", condition)
-        self.assertNotIn("· 启用但所有字段都未设置的行恒真", condition)
-        # 条件行类 docstring 同步为“先取消不限制再勾选”（保留程序性反选实现）。
-        row_doc: str = ConditionRowWidget.__doc__ or ""
-        self.assertIn("若要选具体项，请先取消“不限制”再勾选", row_doc)
-        self.assertNotIn("勾选具体项时会自动取消", row_doc)
-        # 每个回合的内联条件帮助同步限定 R2 起，并明确 R1 一律不满足。
-        for round_no in range(1, 6):
-            with self.subTest(inline_condition_help=round_no):
-                inline: str = self._label(
-                    f"r{round_no}_combinator_help_label"
-                ).text()
-                self.assertIn("R2 起，没有任何启用条件时视为条件成立", inline)
-                self.assertIn("恒真（仅 R2 起）", inline)
-                self.assertIn("R1 没有上一回合，条件策略一律不满足", inline)
-                self.assertIn("无论是否启用条件", inline)
-                self.assertNotIn("。没有任何启用条件时视为条件成立", inline)
-                self.assertNotIn("行恒真，在“任一满足”下", inline)
-
-        exit_help: str = self._label("exit_help_label").text()
-        for keyword in (
-            "严格小于",
-            "阈值 0 = 不设限",
-            "system_estimate = 0",
-            "未知",
-            "不触发退出",
-            "信任模型建议",
-            "suggest_exit",
-            "天黑了",
-            "R1",
-            "仅在本策略下",
-            "本回合出价提交前",
-        ):
-            self.assertIn(keyword, exit_help)
-        self.assertIn("严格小于", self._label("exit_threshold_help_label").text())
-
-        report: str = self._label("report_help_label").text()
-        for keyword in (
-            "举报界面",
-            "等级 0",
-            "已退出",
-            "曾出价 0",
-            "OR",
-            "记住已判退出",
-            "耗时",
-            "每回合时间预算",
-            "时间不足",
-            "跳过",
-            "不是每回合必做",
-            "默认关闭",
-        ):
-            self.assertIn(keyword, report)
-
-        pending: str = self._label("pending_clear_help_label").text()
-        for keyword in (
-            "不在",
-            "活跃页面",
-            "核对",
-            "未决动作",
-            "一次性",
-            "正常运行不要勾选",
-            "开始后会自动清空",
-            "不会解锁",
-        ):
-            self.assertIn(keyword, pending)
-
-        basic: str = self._label("basic_help_label").text()
-        for keyword in ("程序", "核对", "角色只核对", "不会自动切换", "仪器组"):
-            self.assertIn(keyword, basic)
-        instruments: str = self._label("instruments_help_label").text()
-        for keyword in ("R1~R5", "R6", "no_instrument", "每回合最多使用一件"):
-            self.assertIn(keyword, instruments)
-        advanced: str = self._label("bidding_help_label").text()
-        for keyword in (
-            "公共预算",
-            "不在此处重复",
-            "三档之和必须为 1",
-            "非递减",
-            "R6",
-            "即使某回合",
-            "不使用道具",
-            "build_run_config",
-            "非负",
-        ):
-            self.assertIn(keyword, advanced)
-        self.assertIn("不是公共预算", advanced)
-        # 模型说明来自目录（不是页面写死的介绍）。
-        valuation: ValuationModelInfo = self.catalog.valuation_models[0]
-        valuation_text: str = self._label("valuation_description_label").text()
-        self.assertIn(valuation.description, valuation_text)
-        self.assertIn(valuation.model_id, valuation_text)
-        self.assertIn("预估价", valuation_text)
-        self.assertIn("均值 mean", valuation_text)
-        bidding: BiddingModelInfo = self.catalog.bidding_models[0]
-        bidding_text: str = self._label("bidding_description_label").text()
-        self.assertIn(bidding.description, bidding_text)
-        self.assertIn("公共预算", bidding_text)
-
-    def test_offscreen_layout_scrolls_without_blank_or_horizontal_overflow(self) -> None:
-        self._show_page()
+    def test_model_descriptions_are_short_user_facing_copy(self) -> None:
         page: AutoAuctionPage = self.page
-        scroll: QScrollArea = page.scroll_area
-        self.assertTrue(scroll.isVisible())
-        self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
-        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
-        self.assertGreater(scroll.viewport().height(), 300)
-        self.assertTrue(page.status_panel.isVisible())
-        self.assertTrue(page.start_button.isVisible())
-        self.assertTrue(page.stop_button.isVisible())
-        # 帮助文本全宽显示（不再被挤在 QFormLayout 的 field 列）。
-        ratio_help: QLabel = self._label("budget_ratio_help_label")
-        self.assertGreater(ratio_help.width(), 800)
-        self.assertLess(ratio_help.height(), 50)
-        self.assertGreaterEqual(page.budget_ratio_spin.width(), 120)
-        self.assertGreaterEqual(page.budget_offset_spin.width(), 150)
-        self.assertGreaterEqual(page.special_budget_spins[4].width(), 170)
-        # 表单末尾没有大段空白：根容器高度与最后可见分组底部基本一致。
-        top_keys: tuple[str, ...] = (
-            "basic", "models", "budget", "exit", "instruments", "launch"
+        self._show_page()
+        valuation: ValuationModelInfo = self.catalog.valuation_models[0]
+        bidding: BiddingModelInfo = self.catalog.bidding_models[0]
+        self.assertEqual(valuation.description, _EXPECTED_VALUATION_DESCRIPTION)
+        self.assertEqual(bidding.description, _EXPECTED_BIDDING_DESCRIPTION)
+        self.assertIn("均值", valuation.description)
+        self.assertIn("预算", bidding.description)
+
+        for label, expected in (
+            (page.valuation_description_label, _EXPECTED_VALUATION_DESCRIPTION),
+            (page.bidding_description_label, _EXPECTED_BIDDING_DESCRIPTION),
+        ):
+            with self.subTest(label=label.objectName()):
+                self.assertTrue(label.isVisible())
+                self.assertEqual(label.text(), expected)
+                self.assertEqual(label.property("role"), "description")
+                self.assertTrue(label.wordWrap())
+                self.assertTrue(
+                    bool(
+                        label.textInteractionFlags()
+                        & Qt.TextInteractionFlag.TextSelectableByMouse
+                    ),
+                    "模型介绍应可选中复制（QLabel 只读）",
+                )
+                for old_fragment in (
+                    "所见即所得",
+                    "仅适配金色加倍",
+                    "公共预算不在此模型的私有参数内重复配置",
+                    "对手历史出价 H 三档情景",
+                    "模型：",
+                    "报告统计口径",
+                    "校准版本",
+                    "quantile=",
+                    "model_id=",
+                ):
+                    with self.subTest(old_fragment=old_fragment):
+                        self.assertNotIn(old_fragment, label.text())
+
+    def test_help_buttons_have_exact_tooltips_and_metadata(self) -> None:
+        page: AutoAuctionPage = self.page
+        self._show_page()
+        expected: dict[str, str] = _expected_help_tooltips()
+        icons: list[HelpIcon] = page.findChildren(HelpIcon)
+        self.assertEqual(len(icons), 26)
+        self.assertCountEqual([icon.objectName() for icon in icons], list(expected))
+        self.assertEqual(
+            sum(icon.objectName().endswith("_use_help_button") for icon in icons), 5
         )
-        visible_sections: list[CollapsibleSection] = [
-            page.sections[key] for key in top_keys if not page.sections[key].isHidden()
+        self.assertEqual(
+            sum(icon.objectName().endswith("_cells_help_button") for icon in icons), 15
+        )
+        for name, tip in expected.items():
+            with self.subTest(help_button=name):
+                icon: HelpIcon | None = page.findChild(HelpIcon, name)
+                self.assertIsNotNone(icon)
+                if icon is None:
+                    continue
+                self.assertIsInstance(icon, QToolButton)
+                self.assertEqual(icon.text(), "?")
+                self.assertEqual(icon.toolTip(), tip)
+                self.assertTrue(icon.property("helpIcon"))
+                self.assertEqual(icon.focusPolicy(), Qt.FocusPolicy.StrongFocus)
+                self.assertEqual((icon.width(), icon.height()), (20, 20))
+                self.assertEqual((icon.minimumWidth(), icon.maximumWidth()), (20, 20))
+                self.assertEqual((icon.minimumHeight(), icon.maximumHeight()), (20, 20))
+                self.assertTrue(icon.accessibleName().strip())
+
+        # 每回合：1 个使用方式帮助 + 3 个条件行总格数帮助，且都在对应回合面板内。
+        for round_no in range(1, 6):
+            with self.subTest(round_no=round_no):
+                panel: RoundPolicyPanel = page.round_panels[round_no - 1]
+                use_icon = panel.findChild(
+                    HelpIcon, f"r{round_no}_use_help_button"
+                )
+                self.assertIsNotNone(use_icon)
+                cell_icons: list[HelpIcon] = [
+                    icon
+                    for icon in panel.findChildren(HelpIcon)
+                    if icon.objectName().endswith("_cells_help_button")
+                ]
+                self.assertEqual(len(cell_icons), 3)
+                self.assertEqual(
+                    {icon.objectName() for icon in cell_icons},
+                    {
+                        f"r{round_no}_cond{row_no}_cells_help_button"
+                        for row_no in range(1, 4)
+                    },
+                )
+        models_section = page.sections["models"]
+        for name in ("valuation_help_button", "bidding_help_button"):
+            icon = page.findChild(HelpIcon, name)
+            self.assertIsNotNone(icon)
+            if icon is not None:
+                self.assertTrue(models_section.content.isAncestorOf(icon))
+
+        # 特别预算组已改为普通 QWidget（非 QGroupBox），帮助图标与六个 spin 仍在其内。
+        special_group: QWidget | None = page.findChild(
+            QWidget, "special_budget_group"
+        )
+        self.assertIsNotNone(special_group)
+        if special_group is not None:
+            self.assertNotIsInstance(special_group, QGroupBox)
+            self.assertTrue(
+                special_group.isAncestorOf(page.special_budget_help_button)
+            )
+            for spin in page.special_budget_spins.values():
+                self.assertTrue(special_group.isAncestorOf(spin))
+
+    def test_help_buttons_focus_click_without_side_effects(self) -> None:
+        page: AutoAuctionPage = self.page
+        self._show_page()
+        self._select_role()
+        before: RunConfigDraft = self._draft()
+
+        # 固定的 6 个帮助图标：可见、可聚焦、点击能显示对应提示且不弹模态。
+        for name, expected_tip in _FIXED_HELP_TOOLTIPS.items():
+            with self.subTest(focus_click=name):
+                icon = page.findChild(HelpIcon, name)
+                if icon is None:
+                    self.fail(f"缺少帮助图标 {name}")
+                self.assertTrue(icon.isVisible(), name)
+                icon.setFocus()
+                self._pump(2)
+                self.assertTrue(icon.hasFocus(), f"{name} 应可键盘聚焦")
+                icon.click()
+                self._pump(2)
+                self.assertEqual(QToolTip.text(), expected_tip)
+                self.assertIsNone(QApplication.activeModalWidget())
+
+        # 1~5 回合切换后，使用方式帮助分别可见并可聚焦/点击，提示原文一致。
+        for index in range(5):
+            round_no: int = index + 1
+            with self.subTest(use_help=round_no):
+                page.round_tabs.setCurrentIndex(index)
+                self._pump(3)
+                icon = page.round_panels[index].findChild(
+                    HelpIcon, f"r{round_no}_use_help_button"
+                )
+                if icon is None:
+                    self.fail(f"缺少 r{round_no}_use_help_button")
+                self.assertTrue(icon.isVisible())
+                icon.setFocus()
+                self._pump(2)
+                icon.click()
+                self._pump(2)
+                self.assertEqual(QToolTip.text(), _USE_HELP_TOOLTIP)
+
+        QToolTip.hideText()
+        self._pump(2)
+        self.assertEqual(page.findChildren(QMessageBox), [])
+        self.assertEqual(self._draft(), before, "点击帮助图标不得改动配置")
+
+    def test_removed_help_labels_absent_and_copy_stays_concise(self) -> None:
+        page: AutoAuctionPage = self.page
+        self._show_page()
+        # 旧的内联帮助/描述标签必须保持删除；现有三个模型 description 是 QLabel 而非旧长帮助。
+        old_names = (
+            "basic_help_label",
+            "budget_formula_label",
+            "budget_ratio_help_label",
+            "budget_offset_help_label",
+            "special_budget_help_label",
+            "condition_help_label",
+            "exit_help_label",
+            "exit_threshold_help_label",
+            "report_help_label",
+            "instruments_help_label",
+            "max_games_help_label",
+            "pending_clear_help_label",
+            "launch_summary_label",
+            "bidding_help_label",
+            "bidding_exit_help_label",
+            "bidding_dark_help_label",
+            "bidding_ratio_help_label",
+            "bidding_probability_help_label",
+            "bidding_raise_help_label",
+        )
+        for name in old_names:
+            with self.subTest(old_object=name):
+                self.assertIsNone(page.findChild(QWidget, name))
+        for round_no in range(1, 6):
+            for suffix in (
+                "mode_help_label",
+                "primary_help_label",
+                "fallback_help_label",
+                "combinator_help_label",
+                "primary_summary_label",
+                "fallback_summary_label",
+            ):
+                name = f"r{round_no}_{suffix}"
+                with self.subTest(old_object=name):
+                    self.assertIsNone(page.findChild(QWidget, name))
+
+        texts: list[str] = [
+            label.text()
+            for label in page.findChildren(QLabel)
+            if label.isVisible() and label.text().strip()
         ]
-        self.assertEqual(len(visible_sections), 6)
-        bottom: int = 0
-        for section in visible_sections:
-            bottom = max(
-                bottom,
-                section.mapTo(page.form_root, section.rect().bottomLeft()).y(),
+        texts.extend(
+            checkbox.text()
+            for checkbox in page.findChildren(QCheckBox)
+            if checkbox.isVisible() and checkbox.text().strip()
+        )
+        visible_copy: str = "\n".join(texts)
+        for forbidden in (
+            "帮助",
+            "口径",
+            "build_run_config",
+            "高级参数",
+            "天黑了",
+            "快照",
+            "模型参数与版本",
+            "provenance",
+            "single_linear",
+        ):
+            with self.subTest(forbidden=forbidden):
+                haystack = visible_copy.lower() if forbidden == "provenance" else visible_copy
+                self.assertNotIn(forbidden, haystack)
+
+        # 用户点名保留的短模型介绍与短状态标签（不是旧长帮助）。
+        for allowed in (
+            _EXPECTED_VALUATION_DESCRIPTION,
+            _EXPECTED_BIDDING_DESCRIPTION,
+            "启用路人逃跑判定",
+            "R6 不使用道具",
+            "0 = 不设限",
+            "确认游戏安全，清除上次未完成动作（仅本次）",
+            "最多连续局数（0 = 不设限）",
+        ):
+            with self.subTest(allowed_copy=allowed):
+                self.assertIn(allowed, visible_copy)
+        self.assertNotIn("启用举报逃跑判定", visible_copy)
+        # 条件规则提示仅在条件区展开时可见；结构保留且不是旧帮助标签。
+        for round_no in range(1, 6):
+            with self.subTest(condition_rule_hint=round_no):
+                self.assertIsNotNone(
+                    page.findChild(QLabel, f"r{round_no}_condition_rule_label")
+                )
+
+        up: QPushButton = self._primary_up(_LARGE_APPRAISAL, 1)
+        down: QPushButton = self._primary_down(_LARGE_APPRAISAL, 1)
+        self.assertEqual(up.text(), "↑")
+        self.assertEqual(down.text(), "↓")
+        # tooltip 白名单：仅 ↑/↓ 顺序按钮与 26 个 HelpIcon；其他 Auto 控件为空。
+        expected_help: dict[str, str] = _expected_help_tooltips()
+        tips: list[tuple[QWidget, str]] = [
+            (widget, widget.toolTip())
+            for widget in page.findChildren(QWidget)
+            if widget.toolTip()
+        ]
+        self.assertTrue(tips, "应保留顺序按钮与帮助图标的短 tooltip")
+        seen_help: set[str] = set()
+        for widget, tip in tips:
+            if isinstance(widget, HelpIcon):
+                name = widget.objectName()
+                seen_help.add(name)
+                self.assertIn(name, expected_help)
+                self.assertEqual(tip, expected_help[name])
+                continue
+            self.assertIsInstance(widget, QPushButton)
+            name = widget.objectName()
+            self.assertTrue(
+                "_primary_up_" in name
+                or "_primary_down_" in name
+                or "_fallback_up_" in name
+                or "_fallback_down_" in name,
+                name,
             )
-        self.assertLessEqual(page.form_root.height() - bottom, 160)
-        self.assertLess(page.form_root.height(), 4500)
-        # 折叠/滚动后根容器高度应随内容收紧，而不是留下旧空白。
-        page.sections["bidding_advanced"].set_expanded(True)
-        self._pump(4)
-        self.assertGreater(page.form_root.height(), 2500)
-        bottom_expanded: int = 0
-        for section in visible_sections:
-            bottom_expanded = max(
-                bottom_expanded,
-                section.mapTo(page.form_root, section.rect().bottomLeft()).y(),
-            )
-        self.assertLessEqual(page.form_root.height() - bottom_expanded, 160)
-        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+            self.assertIn(tip, ("上移", "下移"))
+        self.assertEqual(seen_help, set(expected_help))
+        self.assertEqual(up.toolTip(), "上移")
+        self.assertEqual(down.toolTip(), "下移")
 
     def test_collapsible_section_toggle_keeps_values_and_is_keyboard_focusable(self) -> None:
         self._show_page()
         page: AutoAuctionPage = self.page
-        advanced: CollapsibleSection = page.sections["bidding_advanced"]
-        toggle: QToolButton = self._child(
-            QToolButton, "section_bidding_advanced_toggle"
-        )
+        section: CollapsibleSection = page.sections["budget"]
+        toggle: QToolButton = self._child(QToolButton, "section_budget_toggle")
         self.assertTrue(toggle.isCheckable())
         self.assertNotEqual(toggle.focusPolicy(), Qt.FocusPolicy.NoFocus)
-        self.assertFalse(advanced.is_expanded())
-        self.assertTrue(advanced.content.isHidden())
+        self.assertTrue(section.is_expanded())
+        self.assertTrue(section.content.isVisible())
+        page.budget_ratio_spin.setValue(12.5)
+        page.budget_offset_spin.setValue(-4321)
+
         toggle.click()
         self._pump(4)
-        self.assertTrue(advanced.is_expanded())
-        self.assertTrue(advanced.content.isVisible())
-        spin: QDoubleSpinBox = page.bidding_trend_weight_spin
-        self.assertTrue(spin.isVisible())
-        spin.setValue(0.75)
-        self._select_role()
-        self.assertEqual(self._draft().bidding_settings.trend_weight, 0.75)
-        toggle.click()
-        self._pump(4)
-        self.assertFalse(advanced.is_expanded())
-        self.assertTrue(advanced.content.isHidden())
-        self.assertFalse(spin.isVisible())
-        self.assertEqual(spin.value(), 0.75)
+        self.assertFalse(section.is_expanded())
+        self.assertTrue(section.content.isHidden())
+        self.assertFalse(page.budget_ratio_spin.isVisible())
         # 收起后仍按控件值收集，不丢配置。
-        self.assertEqual(self._draft().bidding_settings.trend_weight, 0.75)
-        # 键盘（空格）也能展开。
+        self._select_role()
+        draft: RunConfigDraft = self._draft()
+        self.assertEqual(draft.budget_ratio_percent, 12.5)
+        self.assertEqual(draft.budget_offset, -4321)
+        self._build()
+
+        # 键盘（空格）展开，值仍在且可编辑。
         toggle.setFocus()
-        self._pump()
+        self._pump(2)
         QTest.keyClick(toggle, Qt.Key.Key_Space)
         self._pump(4)
-        self.assertTrue(advanced.is_expanded())
+        self.assertTrue(section.is_expanded())
+        self.assertTrue(section.content.isVisible())
+        self.assertTrue(page.budget_ratio_spin.isVisible())
+        self.assertEqual(page.budget_ratio_spin.value(), 12.5)
+        self.assertEqual(page.budget_offset_spin.value(), -4321)
 
 
 # ============================================================================
@@ -953,7 +1149,7 @@ class AutoDraftMappingTests(AutoPageTestBase):
         self.assertIsInstance(caught.exception, ValueError)
         message: str = str(caught.exception)
         self.assertIn("请先选择角色", message)
-        self.assertIn("不会自动切换", message)
+        self.assertNotIn("不会自动切换", message)
         # 抛错不改任何控件/不清空错误区。
         self.assertEqual(self.page.assistant_combo.currentIndex(), 0)
         self.assertEqual(self.page.status_label.text(), "待机")
@@ -978,7 +1174,7 @@ class AutoDraftMappingTests(AutoPageTestBase):
         self.assertEqual(draft.exit_strategy, ExitStrategy.NEVER)
         self.assertEqual(draft.round_exit_thresholds, (0, 0, 0, 0, 0, 0))
         self.assertFalse(draft.report_check_enabled)
-        self.assertEqual(draft.max_games, 0)
+        self.assertEqual(draft.max_games, 1)
         self.assertEqual(draft.required_min_assets, 0)
         self.assertEqual(
             draft.round_instrument_policies, (no_instrument(),) * 6
@@ -1006,7 +1202,7 @@ class AutoDraftMappingTests(AutoPageTestBase):
         self.assertEqual(config.exit_strategy, ExitStrategy.NEVER)
         self.assertEqual(config.round_exit_thresholds, (0,) * 6)
         self.assertFalse(config.report_check_enabled)
-        self.assertEqual(config.max_games, 0)
+        self.assertEqual(config.max_games, 1)
         self.assertEqual(config.required_min_assets, 0)
         self.assertEqual(len(config.round_instrument_policies), 6)
         self.assertTrue(
@@ -1046,7 +1242,6 @@ class AutoDraftMappingTests(AutoPageTestBase):
         self.assertEqual(config.budget_rule.budget_offset, -12_345)
         self.assertEqual(int(draft.budget_offset), -12_345)
         self.assertEqual(built.assembly.provenance.valuation_model.config_name, "conservative")
-        self.assertEqual(self._label("valuation_description_label").text().count(conservative.description), 1)
 
     def test_budget_ratio_percent_to_budget_ratio_mapping(self) -> None:
         self._select_role()
@@ -1069,7 +1264,6 @@ class AutoDraftMappingTests(AutoPageTestBase):
                 self.assertAlmostEqual(
                     built.config.budget_rule.budget_ratio, expected_ratio, places=12
                 )
-        # 12.5 的示例在帮助里明确写出。
         self.assertEqual(self._draft().budget_ratio_percent, 0.01)
 
     def test_special_budgets_map_zeros_omitted_nonzero_and_maximum(self) -> None:
@@ -1104,159 +1298,7 @@ class AutoDraftMappingTests(AutoPageTestBase):
             {item.item_id: item.maximum for item in self.page.special_budget_items},
         )
 
-    def test_all_eleven_advanced_fields_map_with_exact_types(self) -> None:
-        page: AutoAuctionPage = self.page
-        self._select_role()
-        page.bidding_exit_small_grid_max_spin.setValue(123)
-        page.bidding_exit_low_mean_max_spin.setValue(900_000)
-        page.bidding_exit_street_premium_spin.setValue(600_000)
-        page.bidding_exit_unknown_ratio_spin.setValue(0.25)
-        dark: tuple[int, ...] = (60, 70, 85, 96, 99, 100)
-        for spin, value in zip(page.dark_bid_percentage_spins, dark, strict=True):
-            spin.setValue(value)
-        ratios: tuple[float, ...] = (0.25, 0.35, 0.50)
-        for spin, value in zip(page.opening_h_ratio_spins, ratios, strict=True):
-            spin.setValue(value)
-        opening_probs: tuple[float, ...] = (0.25, 0.50, 0.25)
-        for spin, value in zip(page.opening_h_probability_spins, opening_probs, strict=True):
-            spin.setValue(value)
-        opponent_probs: tuple[float, ...] = (0.40, 0.35, 0.25)
-        for spin, value in zip(
-            page.opponent_scenario_probability_spins, opponent_probs, strict=True
-        ):
-            spin.setValue(value)
-        page.bidding_first_raise_ratio_spin.setValue(0.08)
-        page.bidding_high_extra_raise_ratio_spin.setValue(0.15)
-        page.bidding_trend_weight_spin.setValue(0.75)
-
-        draft: RunConfigDraft = self._draft()
-        settings: BiddingSettingsDraft = draft.bidding_settings
-        self.assertEqual(
-            settings,
-            BiddingSettingsDraft(
-                exit_small_grid_max=123,
-                exit_low_mean_max=900_000,
-                exit_street_premium=600_000,
-                exit_unknown_ratio=0.25,
-                dark_bid_percentages=dark,
-                opening_h_ratios=ratios,
-                opening_h_probabilities=opening_probs,
-                opponent_scenario_probabilities=opponent_probs,
-                first_raise_ratio=0.08,
-                high_extra_raise_ratio=0.15,
-                trend_weight=0.75,
-            ),
-        )
-        # 严格类型：int 字段是 int，float 字段是 float，元组字段是 tuple。
-        for name in ("exit_small_grid_max", "exit_low_mean_max", "exit_street_premium"):
-            value = getattr(settings, name)
-            self.assertIs(type(value), int, name)
-        for name in (
-            "exit_unknown_ratio",
-            "first_raise_ratio",
-            "high_extra_raise_ratio",
-            "trend_weight",
-        ):
-            value = getattr(settings, name)
-            self.assertIs(type(value), float, name)
-        self.assertIsInstance(settings.dark_bid_percentages, tuple)
-        self.assertTrue(all(type(value) is int for value in settings.dark_bid_percentages))
-        for name in (
-            "opening_h_ratios",
-            "opening_h_probabilities",
-            "opponent_scenario_probabilities",
-        ):
-            values: tuple[float, ...] = getattr(settings, name)
-            self.assertIsInstance(values, tuple, name)
-            self.assertTrue(all(type(value) is float for value in values), name)
-        # 全量设置经 builder 后与 SimpleLinearSettings 一致。
-        expected_settings: SimpleLinearSettings = SimpleLinearSettings(
-            exit_small_grid_max=123,
-            exit_low_mean_max=900_000,
-            exit_street_premium=600_000,
-            exit_unknown_ratio=0.25,
-            dark_bid_percentages=dark,
-            opening_h_ratios=ratios,
-            opening_h_probabilities=opening_probs,
-            opponent_scenario_probabilities=opponent_probs,
-            first_raise_ratio=0.08,
-            high_extra_raise_ratio=0.15,
-            trend_weight=0.75,
-        )
-        self.assertEqual(build_bidding_settings(settings), expected_settings)
-        built: BuiltRun = self._build()
-        self.assertEqual(
-            built.config.bidding_model_id, self.catalog.bidding_models[0].model_id
-        )
-        self.assertEqual(
-            built.assembly.bidding_model.config_snapshot().model_id,
-            built.config.bidding_model_id,
-        )
-        # 模型快照来自实际设置（不是新建默认值）。
-        snapshot: ModelSnapshot = built.assembly.bidding_snapshot
-        parameter_names: set[str] = {parameter.name for parameter in snapshot.parameters}
-        self.assertTrue(set(_ADVANCED_FIELD_NAMES).issubset(parameter_names))
-
-    def test_invalid_probability_sum_is_not_normalized_and_builder_reports_it(self) -> None:
-        page: AutoAuctionPage = self.page
-        self._select_role()
-        for spin, value in zip(
-            page.opening_h_probability_spins, (0.50, 0.30, 0.30), strict=True
-        ):
-            spin.setValue(value)
-        draft: RunConfigDraft = self._draft()
-        self.assertEqual(draft.bidding_settings.opening_h_probabilities, (0.50, 0.30, 0.30))
-        with self.assertRaises(ConfigBuildError) as caught:
-            build_run_config(draft, catalog=self.catalog)
-        fields: list[str] = self._error_fields(caught.exception)
-        self.assertIn("opening_h_probabilities", fields)
-        message: str = str(caught.exception)
-        self.assertIn("三档概率之和必须为 1", message)
-        self.assertIn("1.1", message)
-        # 收集本身不会把非法概率“修好”。
-        self.assertEqual(self._draft().bidding_settings.opening_h_probabilities, (0.50, 0.30, 0.30))
-        # 另一组概率：各档合法但和不为 1。
-        for spin, value in zip(
-            page.opening_h_probability_spins, (0.30, 0.45, 0.25), strict=True
-        ):
-            spin.setValue(value)
-        for spin, value in zip(
-            page.opponent_scenario_probability_spins, (0.50, 0.30, 0.30), strict=True
-        ):
-            spin.setValue(value)
-        draft = self._draft()
-        self.assertEqual(
-            draft.bidding_settings.opponent_scenario_probabilities, (0.50, 0.30, 0.30)
-        )
-        with self.assertRaises(ConfigBuildError) as caught2:
-            build_run_config(draft, catalog=self.catalog)
-        self.assertIn("opponent_scenario_probabilities", self._error_fields(caught2.exception))
-        self.assertIn("三档概率之和必须为 1", str(caught2.exception))
-
-    def test_invalid_ratio_order_is_not_normalized_and_builder_reports_it(self) -> None:
-        page: AutoAuctionPage = self.page
-        self._select_role()
-        for spin, value in zip(
-            page.opening_h_ratio_spins, (0.45, 0.30, 0.20), strict=True
-        ):
-            spin.setValue(value)
-        draft: RunConfigDraft = self._draft()
-        self.assertEqual(draft.bidding_settings.opening_h_ratios, (0.45, 0.30, 0.20))
-        with self.assertRaises(ConfigBuildError) as caught:
-            build_run_config(draft, catalog=self.catalog)
-        self.assertIn("opening_h_ratios", self._error_fields(caught.exception))
-        self.assertIn("非递减", str(caught.exception))
-        self.assertEqual(
-            self._draft().bidding_settings.opening_h_ratios, (0.45, 0.30, 0.20)
-        )
-        # 恢复非递减后构建成功。
-        for spin, value in zip(
-            page.opening_h_ratio_spins, (0.20, 0.30, 0.45), strict=True
-        ):
-            spin.setValue(value)
-        self._build()
-
-    def test_crafted_invalid_advanced_values_get_field_messages_from_builder(self) -> None:
+    def test_crafted_invalid_bidding_settings_get_field_messages_from_builder(self) -> None:
         self._select_role()
         valid: RunConfigDraft = self._draft()
         base: BiddingSettingsDraft = valid.bidding_settings
@@ -1295,7 +1337,9 @@ class AutoDraftMappingTests(AutoPageTestBase):
         )
         for settings, field_name, keyword in cases:
             with self.subTest(field=field_name):
-                bad_draft: RunConfigDraft = dataclasses.replace(valid, bidding_settings=settings)
+                bad_draft: RunConfigDraft = dataclasses.replace(
+                    valid, bidding_settings=settings
+                )
                 with self.assertRaises(ConfigBuildError) as caught:
                     build_run_config(bad_draft, catalog=self.catalog)
                 self.assertIn(field_name, self._error_fields(caught.exception))
@@ -1312,23 +1356,27 @@ class AutoDraftMappingTests(AutoPageTestBase):
         page.budget_ratio_spin.setValue(7.25)
         page.budget_offset_spin.setValue(-4321)
         page.special_budget_spins[4].setValue(1234567)
+        page.max_games_spin.setValue(3)
         page.report_check_checkbox.setChecked(True)
-        # 故意保留一个非法概率和：collect 不能静默修正。
-        for spin, value in zip(
-            page.opening_h_probability_spins, (0.50, 0.30, 0.30), strict=True
-        ):
-            spin.setValue(value)
+        self._select_exit(ExitStrategy.THRESHOLD_PER_ROUND)
+        page.exit_threshold_spins[0].setValue(1_000_000)
         before_values: tuple[str, ...] = self._control_fingerprint()
         first: RunConfigDraft = self._draft()
         second: RunConfigDraft = self._draft()
         self.assertEqual(first, second)
-        self.assertEqual(first.bidding_settings.opening_h_probabilities, (0.50, 0.30, 0.30))
+        self.assertEqual(
+            first.bidding_settings,
+            BiddingSettingsDraft.from_settings(
+                self.catalog.bidding_models[0].default_settings
+            ),
+        )
         after_values: tuple[str, ...] = self._control_fingerprint()
         self.assertEqual(before_values, after_values)
-        self.assertEqual(page.exit_strategy_combo.currentIndex(), 0)
-        self.assertRaises(
-            ConfigBuildError, build_run_config, first, catalog=self.catalog
-        )
+        self.assertEqual(page.exit_strategy_combo.currentIndex(), 2)
+        self.assertEqual(first.round_exit_thresholds, (1_000_000, 0, 0, 0, 0, 0))
+        built: BuiltRun = build_run_config(first, catalog=self.catalog)
+        self.assertEqual(built.config.max_games, 3)
+        self.assertEqual(built.config.round_exit_thresholds, first.round_exit_thresholds)
 
     def _control_fingerprint(self) -> tuple[str, ...]:
         """收集前后控件值指纹（字符串化，避免混合值类型容器）。"""
@@ -1338,7 +1386,7 @@ class AutoDraftMappingTests(AutoPageTestBase):
             str(page.budget_ratio_spin.value()),
             str(page.budget_offset_spin.value()),
             str(page.special_budget_spins[4].value()),
-            str(tuple(spin.value() for spin in page.opening_h_probability_spins)),
+            str(page.max_games_spin.value()),
             str(p1.mode_combo.currentIndex()),
             str(p1.primary_list.checked_ids()),
             str(p1.fallback_list.checked_ids()),
@@ -1346,95 +1394,188 @@ class AutoDraftMappingTests(AutoPageTestBase):
             str(p1.condition_rows[0].cells_threshold_spin.value()),
             str(page.report_check_checkbox.isChecked()),
             str(page.exit_strategy_combo.currentIndex()),
+            str(tuple(spin.value() for spin in page.exit_threshold_spins)),
             str(page.assistant_combo.currentIndex()),
         )
         return values
 
-    def test_public_budget_is_absent_from_advanced_draft_and_widgets(self) -> None:
+    def test_public_budget_is_separate_from_private_bidding_settings(self) -> None:
         page: AutoAuctionPage = self.page
-        field_names: tuple[str, ...] = tuple(field.name for field in dataclasses.fields(BiddingSettingsDraft))
-        self.assertEqual(field_names, _ADVANCED_FIELD_NAMES)
+        field_names: tuple[str, ...] = tuple(
+            field.name for field in dataclasses.fields(BiddingSettingsDraft)
+        )
+        self.assertEqual(field_names, _BIDDING_SETTINGS_FIELD_NAMES)
         self.assertTrue(all("budget" not in name for name in field_names))
         self.assertNotIn("budget_rule", field_names)
-        advanced: QWidget = page.sections["bidding_advanced"].content
-        spins: list[QAbstractSpinBox] = advanced.findChildren(QAbstractSpinBox)
-        self.assertEqual(len(spins), 22)
-        for spin in spins:
-            self.assertTrue(spin.objectName().startswith("bidding_"), spin.objectName())
-            self.assertNotIn("budget", spin.objectName())
-        self.assertIsNone(advanced.findChild(QWidget, "budget_ratio_spin"))
-        self.assertIsNone(advanced.findChild(QWidget, "budget_offset_spin"))
-        for item in page.special_budget_items:
-            self.assertIsNone(
-                advanced.findChild(QWidget, f"special_budget_{item.item_id}_spin")
-            )
+        self.assertNotIn("bidding_advanced", page.sections)
         self.assertIsNotNone(page.findChild(QWidget, "budget_ratio_spin"))
         self.assertIsNotNone(page.findChild(QWidget, "budget_offset_spin"))
-        draft: RunConfigDraft = self._build_draft_after_role()
-        self.assertFalse(hasattr(draft.bidding_settings, "budget_ratio"))
-        self.assertFalse(hasattr(draft.bidding_settings, "budget_offset"))
-        self.assertFalse(hasattr(draft.bidding_settings, "special_item_budgets"))
+        for item in page.special_budget_items:
+            self.assertIsNotNone(
+                page.findChild(QWidget, f"special_budget_{item.item_id}_spin")
+            )
 
-    def _build_draft_after_role(self) -> RunConfigDraft:
         self._select_role()
-        return self._draft()
+        page.budget_ratio_spin.setValue(5.0)
+        page.budget_offset_spin.setValue(12_345)
+        page.special_budget_spins[4].setValue(500_000)
+        draft: RunConfigDraft = self._draft()
+        self.assertEqual(draft.budget_ratio_percent, 5.0)
+        self.assertEqual(draft.budget_offset, 12_345)
+        self.assertEqual(
+            [(entry.item_id, entry.amount) for entry in draft.special_item_budgets][0],
+            (4, 500_000),
+        )
+        for private_name in ("budget_ratio", "budget_offset", "special_item_budgets"):
+            with self.subTest(private_name=private_name):
+                self.assertFalse(hasattr(draft.bidding_settings, private_name))
+        built: BuiltRun = self._build()
+        self.assertEqual(built.config.budget_rule.budget_ratio, 0.05)
+        self.assertEqual(built.config.budget_rule.budget_offset, 12_345)
+        self.assertEqual(
+            dict(built.config.budget_rule.special_item_budget_adjustments)[4],
+            500_000,
+        )
 
-    def test_model_combos_use_catalog_and_descriptions_update(self) -> None:
-        page: AutoAuctionPage = self.page
+    def test_model_and_config_selection_updates_descriptions_and_draft(self) -> None:
         valuation: ValuationModelInfo = self.catalog.valuation_models[0]
-        initial: str = page.valuation_description_label.text()
-        self.assertIn(valuation.description, initial)
-        self.assertIn(valuation.model_id, initial)
-        default_option: ValuationConfigOption = self.catalog.valuation_config(
-            valuation.model_id, valuation.default_config_name
-        )
-        for option in valuation.configs:
-            if option.is_default:
-                self.assertIn(option.description, initial)
-        self.assertIn(default_option.description, initial)
-        self.assertIn(default_option.display_name, initial)
-        self.assertIn("报告统计口径", initial)
-        self.assertIn(
-            f"quantile={default_option.config.report.quantile:g}", initial
-        )
-        self.assertIn(
-            f"校准版本：{default_option.config.prior.calibration_version}", initial
-        )
-        self.assertIn("均值 mean", initial)
-        # 切换配置档：说明、统计口径与校准版本随目录配置更新。
-        aggressive: ValuationConfigOption = self.catalog.valuation_config(valuation.model_id, "aggressive")
-        index: int = page.valuation_config_combo.findText(aggressive.display_name)
-        self.assertGreaterEqual(index, 0)
-        page.valuation_config_combo.setCurrentIndex(index)
-        updated: str = page.valuation_description_label.text()
-        self.assertIn(aggressive.description, updated)
-        self.assertIn(aggressive.display_name, updated)
-        self.assertIn("分位数 quantile", updated)
-        self.assertIn(f"quantile={aggressive.config.report.quantile:g}", updated)
-        self.assertIn(
-            f"校准版本：{aggressive.config.prior.calibration_version}", updated
-        )
-        self.assertNotIn(default_option.description, updated)
-        self.assertIn("预估价", updated)
-        # 切回默认档。
-        page.valuation_config_combo.setCurrentIndex(
-            page.valuation_config_combo.findText(default_option.display_name)
-        )
-        self.assertIn(default_option.description, page.valuation_description_label.text())
-        # 出价模型说明来自目录。
         bidding: BiddingModelInfo = self.catalog.bidding_models[0]
-        bidding_text: str = page.bidding_description_label.text()
-        self.assertIn(bidding.display_name, bidding_text)
-        self.assertIn(bidding.description, bidding_text)
-        self.assertIn("公共预算", bidding_text)
-        self.assertIn("不在此模型的私有参数内重复配置", bidding_text)
+        alt_configs: tuple[ValuationConfigOption, ...] = (
+            dataclasses.replace(
+                valuation.configs[1],
+                name="beta_default",
+                display_name="Beta 默认",
+                is_default=True,
+            ),
+            dataclasses.replace(
+                valuation.configs[0],
+                name="beta_alt",
+                display_name="Beta 备选",
+                is_default=False,
+            ),
+        )
+        alt_valuation: ValuationModelInfo = dataclasses.replace(
+            valuation,
+            model_id="valuation_beta",
+            display_name="备用估价模型",
+            description="备用估价说明：按均值与道具信息估算。",
+            configs=alt_configs,
+        )
+        base_settings: SimpleLinearSettings = self.catalog.bidding_models[0].default_settings
+        alt_settings: SimpleLinearSettings = dataclasses.replace(
+            base_settings, exit_small_grid_max=222, trend_weight=0.375
+        )
+        alt_bidding: BiddingModelInfo = dataclasses.replace(
+            bidding,
+            model_id="bidding_beta",
+            display_name="备用出价模型",
+            description="备用出价说明：按自身估价与预算出价。",
+            default_settings=alt_settings,
+        )
+        custom_catalog: ModelCatalog = dataclasses.replace(
+            self.catalog,
+            valuation_models=(valuation, alt_valuation),
+            bidding_models=(bidding, alt_bidding),
+        )
+        page = AutoAuctionPage(custom_catalog)
+        try:
+            page.assistant_combo.setCurrentIndex(
+                page.assistant_combo.findText(AssistantRole.ADLER.value)
+            )
+            # 初始说明来自当前目录模型。
+            self.assertEqual(
+                page.valuation_description_label.text(), valuation.description
+            )
+            self.assertEqual(
+                page.bidding_description_label.text(), bidding.description
+            )
+
+            # 估价模型切换：配置档选项与默认档随目录刷新。
+            page.valuation_model_combo.setCurrentIndex(1)
+            self._pump(3)
+            self.assertEqual(page.valuation_model_combo.currentText(), "备用估价模型")
+            self.assertEqual(
+                page.valuation_description_label.text(),
+                "备用估价说明：按均值与道具信息估算。",
+            )
+            self.assertNotEqual(
+                page.valuation_description_label.text(), valuation.description
+            )
+            self.assertEqual(
+                [page.valuation_config_combo.itemText(i) for i in range(page.valuation_config_combo.count())],
+                ["Beta 默认", "Beta 备选"],
+            )
+            self.assertEqual(page.valuation_config_combo.currentText(), "Beta 默认")
+            page.valuation_config_combo.setCurrentIndex(1)
+            draft: RunConfigDraft = page.collect_draft()
+            self.assertEqual(draft.valuation_model_id, "valuation_beta")
+            self.assertEqual(draft.valuation_config, "beta_alt")
+
+            # 切回原模型：配置档列表与默认档恢复为原目录项。
+            page.valuation_model_combo.setCurrentIndex(0)
+            self._pump(3)
+            self.assertEqual(
+                page.valuation_description_label.text(), valuation.description
+            )
+            self.assertEqual(
+                [page.valuation_config_combo.itemText(i) for i in range(page.valuation_config_combo.count())],
+                [option.display_name for option in valuation.configs],
+            )
+            default_option = custom_catalog.valuation_config(
+                valuation.model_id, valuation.default_config_name
+            )
+            self.assertEqual(page.valuation_config_combo.currentText(), default_option.display_name)
+            aggressive = custom_catalog.valuation_config(valuation.model_id, "aggressive")
+            page.valuation_config_combo.setCurrentIndex(
+                page.valuation_config_combo.findText(aggressive.display_name)
+            )
+            draft = page.collect_draft()
+            self.assertEqual(draft.valuation_model_id, valuation.model_id)
+            self.assertEqual(draft.valuation_config, "aggressive")
+
+            # 出价模型切换：id 与默认私有参数都随所选目录项进入 draft。
+            page.bidding_model_combo.setCurrentIndex(1)
+            self._pump(2)
+            self.assertEqual(
+                page.bidding_description_label.text(),
+                "备用出价说明：按自身估价与预算出价。",
+            )
+            self.assertNotEqual(
+                page.bidding_description_label.text(), bidding.description
+            )
+            draft = page.collect_draft()
+            self.assertEqual(draft.bidding_model_id, "bidding_beta")
+            self.assertEqual(
+                draft.bidding_settings,
+                BiddingSettingsDraft.from_settings(alt_settings),
+            )
+            page.bidding_model_combo.setCurrentIndex(0)
+            self._pump(2)
+            self.assertEqual(
+                page.bidding_description_label.text(), bidding.description
+            )
+            draft = page.collect_draft()
+            self.assertEqual(draft.bidding_model_id, bidding.model_id)
+            self.assertEqual(
+                draft.bidding_settings,
+                BiddingSettingsDraft.from_settings(base_settings),
+            )
+            built: BuiltRun = build_run_config(draft, catalog=self.catalog)
+            self.assertEqual(
+                build_bidding_settings(draft.bidding_settings), base_settings
+            )
+            self.assertIsNotNone(built.assembly.bidding_snapshot)
+        finally:
+            page.close()
+            page.deleteLater()
+            self._pump(3)
 
     def test_exit_strategy_threshold_visibility_and_mapping(self) -> None:
         page: AutoAuctionPage = self.page
         self._select_role()
         combo: QComboBox = page.exit_strategy_combo
         container: QWidget = page.exit_threshold_container
-        self.assertEqual(combo.currentText(), "始终不退出（NEVER）")
+        self.assertEqual(combo.currentText(), "始终不退出")
         self.assertTrue(container.isHidden())
         self.assertFalse(container.isEnabled())
         # 非阈值策略：即使隐藏的阈值控件被程序性改了值，也不带入草稿。
@@ -1549,14 +1690,14 @@ class AutoDraftMappingTests(AutoPageTestBase):
         # R1 DIRECT：按点击顺序选择。
         self._primary_check(InstrumentId.GOLD_COUNT, 1).click()
         self._primary_check(InstrumentId.SPECIAL_IDENTIFY, 1).click()
-        self.assertEqual(self._panel(1).mode_combo.currentText(), "直接按顺序使用")
+        self.assertEqual(self._panel(1).mode_combo.currentText(), "直接使用")
 
         # R2 CONDITIONAL + 品质多选 + 总格数阈值，ANY。
         self._panel(2).primary_list.set_checked_ids([InstrumentId.SUPER_APPRAISAL])
         self._select_mode(InstrumentPolicyMode.CONDITIONAL, 2)
         self._panel(2).fallback_list.set_checked_ids([InstrumentId.SUPER_SIZE])
         self._panel(2).combinator_combo.setCurrentIndex(
-            self._panel(2).combinator_combo.findText("任一满足（ANY）")
+            self._panel(2).combinator_combo.findText("任一满足")
         )
         self._enable_condition(
             2, 1, ConditionKind.QUALITY_EXISTS,
@@ -1569,7 +1710,7 @@ class AutoDraftMappingTests(AutoPageTestBase):
         self._enable_condition(3, 1, ConditionKind.BOX_IS, box=BoxType.PEARL_BRIGHT)
 
         # R4 不使用道具（默认）。
-        self.assertEqual(self._panel(4).mode_combo.currentText(), "不使用道具")
+        self.assertEqual(self._panel(4).mode_combo.currentText(), "不使用")
 
         # R5 CONDITIONAL：buff + 轮廓多选，ALL；第 3 行保持未启用。
         self._panel(5).primary_list.set_checked_ids([InstrumentId.SUPER_SIZE])
@@ -1590,30 +1731,6 @@ class AutoDraftMappingTests(AutoPageTestBase):
         page.report_check_checkbox.setChecked(True)
         page.pending_clear_checkbox.setChecked(True)
 
-        page.bidding_exit_small_grid_max_spin.setValue(120)
-        page.bidding_exit_low_mean_max_spin.setValue(900_000)
-        page.bidding_exit_street_premium_spin.setValue(600_000)
-        page.bidding_exit_unknown_ratio_spin.setValue(0.20)
-        for spin, value in zip(
-            page.dark_bid_percentage_spins, (60, 70, 85, 96, 99, 100), strict=True
-        ):
-            spin.setValue(value)
-        for spin, value in zip(
-            page.opening_h_ratio_spins, (0.25, 0.35, 0.50), strict=True
-        ):
-            spin.setValue(value)
-        for spin, value in zip(
-            page.opening_h_probability_spins, (0.25, 0.50, 0.25), strict=True
-        ):
-            spin.setValue(value)
-        for spin, value in zip(
-            page.opponent_scenario_probability_spins, (0.40, 0.35, 0.25), strict=True
-        ):
-            spin.setValue(value)
-        page.bidding_first_raise_ratio_spin.setValue(0.08)
-        page.bidding_high_extra_raise_ratio_spin.setValue(0.15)
-        page.bidding_trend_weight_spin.setValue(0.75)
-
         draft: RunConfigDraft = self._draft()
         self.assertEqual(draft.venue, Venue.PEARL)
         self.assertEqual(draft.assistant, AssistantRole.JIUYUAN)
@@ -1624,7 +1741,7 @@ class AutoDraftMappingTests(AutoPageTestBase):
         self.assertEqual(draft.exit_strategy, ExitStrategy.THRESHOLD_PER_ROUND)
         self.assertEqual(draft.round_exit_thresholds, thresholds)
         self.assertTrue(draft.report_check_enabled)
-        self.assertEqual(draft.max_games, 0)
+        self.assertEqual(draft.max_games, 1)
         self.assertEqual(draft.required_min_assets, 0)
 
         expected_policies: tuple[InstrumentPolicy, ...] = (
@@ -1699,7 +1816,7 @@ class AutoDraftMappingTests(AutoPageTestBase):
         self.assertEqual(config.exit_strategy, ExitStrategy.THRESHOLD_PER_ROUND)
         self.assertEqual(config.round_exit_thresholds, thresholds)
         self.assertTrue(config.report_check_enabled)
-        self.assertEqual(config.max_games, 0)
+        self.assertEqual(config.max_games, 1)
         self.assertEqual(config.required_min_assets, 0)
         self.assertAlmostEqual(config.budget_rule.budget_ratio, -0.125, places=12)
         self.assertEqual(config.budget_rule.budget_offset, 250_000)
@@ -1708,21 +1825,16 @@ class AutoDraftMappingTests(AutoPageTestBase):
             {4: 30_000_000, 7: 3_000_000, 1: 10_000_000, 3: 5_000_000},
         )
         self.assertEqual(built.assembly.provenance.valuation_model.config_name, "conservative")
+        default_settings: SimpleLinearSettings = (
+            self.catalog.bidding_models[0].default_settings
+        )
+        self.assertEqual(
+            draft.bidding_settings,
+            BiddingSettingsDraft.from_settings(default_settings),
+        )
         self.assertEqual(
             build_bidding_settings(draft.bidding_settings),
-            SimpleLinearSettings(
-                exit_small_grid_max=120,
-                exit_low_mean_max=900_000,
-                exit_street_premium=600_000,
-                exit_unknown_ratio=0.20,
-                dark_bid_percentages=(60, 70, 85, 96, 99, 100),
-                opening_h_ratios=(0.25, 0.35, 0.50),
-                opening_h_probabilities=(0.25, 0.50, 0.25),
-                opponent_scenario_probabilities=(0.40, 0.35, 0.25),
-                first_raise_ratio=0.08,
-                high_extra_raise_ratio=0.15,
-                trend_weight=0.75,
-            ),
+            default_settings,
         )
 
 
@@ -1740,7 +1852,7 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         self._select_role()
         panel: RoundPolicyPanel = self._panel(1)
         self.assertEqual(panel.mode_combo.objectName(), "r1_mode_combo")
-        self.assertEqual(panel.mode_combo.currentText(), "不使用道具")
+        self.assertEqual(panel.mode_combo.currentText(), "不使用")
         self.assertFalse(panel.mode_combo.isEnabled())
         self.assertTrue(panel.fallback_container.isHidden())
         self.assertTrue(panel.condition_container.isHidden())
@@ -1748,7 +1860,7 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         self.assertTrue(checkbox.isEnabled())
         checkbox.click()
         self.assertEqual(panel.primary_list.checked_ids(), (_GOLD_TOTAL,))
-        self.assertEqual(panel.mode_combo.currentText(), "直接按顺序使用")
+        self.assertEqual(panel.mode_combo.currentText(), "直接使用")
         self.assertTrue(panel.mode_combo.isEnabled())
         self.assertTrue(panel.fallback_container.isHidden())
         self.assertTrue(panel.condition_container.isHidden())
@@ -1764,7 +1876,7 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         # 取消最后一个道具 → 回到 NONE 且使用方式再次置灰。
         checkbox.click()
         self.assertEqual(panel.primary_list.checked_ids(), ())
-        self.assertEqual(panel.mode_combo.currentText(), "不使用道具")
+        self.assertEqual(panel.mode_combo.currentText(), "不使用")
         self.assertFalse(panel.mode_combo.isEnabled())
         self.assertEqual(self._draft().round_instrument_policies[0], no_instrument())
         self._build()
@@ -1912,9 +2024,12 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         self.assertFalse(panel.condition_container.isHidden())
         self.assertTrue(panel.condition_container.isEnabled())
         self.assertTrue(panel.fallback_container.isEnabled())
-        self.assertEqual(panel.combinator_combo.currentText(), "同时满足（ALL）")
-        self.assertIn("不使用道具", panel.fallback_summary_label.text())
-        # 不满足时的候补：可配置、有顺序、为空时明确“不使用道具”。
+        self.assertEqual(panel.combinator_combo.currentText(), "全部满足")
+        self.assertEqual(
+            [panel.combinator_combo.itemText(i) for i in range(panel.combinator_combo.count())],
+            ["全部满足", "任一满足"],
+        )
+        # 不满足时的候补：可配置、有顺序。
         fallback_checks: dict[InstrumentId, QCheckBox] = {
             instrument: self._fallback_check(instrument, 1)
             for instrument in _GROUP_INSTRUMENTS
@@ -1929,7 +2044,6 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         self.assertEqual(
             self._child(QLabel, "r1_fallback_order_GOLD_CELLS").text(), "2."
         )
-        self.assertNotIn("不使用道具", panel.fallback_summary_label.text())
         policy: InstrumentPolicy = self._draft().round_instrument_policies[0]
         self.assertEqual(
             policy,
@@ -1952,7 +2066,7 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         )
         # 组合方式 ANY/ALL 精确映射。
         panel.combinator_combo.setCurrentIndex(
-            panel.combinator_combo.findText("任一满足（ANY）")
+            panel.combinator_combo.findText("任一满足")
         )
         self.assertIs(
             self._draft().round_instrument_policies[0].combinator,
@@ -1960,7 +2074,7 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         )
         self._build()
         panel.combinator_combo.setCurrentIndex(
-            panel.combinator_combo.findText("同时满足（ALL）")
+            panel.combinator_combo.findText("全部满足")
         )
         self.assertIs(
             self._draft().round_instrument_policies[0].combinator,
@@ -1986,7 +2100,7 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
             self.assertEqual(
                 self._child(QLabel, f"r1_primary_order_{instrument.name}").text(), ""
             )
-        self.assertEqual(panel.mode_combo.currentText(), "不使用道具")
+        self.assertEqual(panel.mode_combo.currentText(), "不使用")
         self.assertFalse(panel.mode_combo.isEnabled())
         self.assertTrue(panel.fallback_container.isHidden())
         self.assertTrue(panel.condition_container.isHidden())
@@ -2000,7 +2114,7 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         self._build()
         # 再次选择主选：自动 DIRECT，之前的条件状态不会被带入。
         self._primary_check(_GOLD_TOTAL, 1).click()
-        self.assertEqual(panel.mode_combo.currentText(), "直接按顺序使用")
+        self.assertEqual(panel.mode_combo.currentText(), "直接使用")
         policy = self._draft().round_instrument_policies[0]
         self.assertEqual(
             policy,
@@ -2020,7 +2134,7 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         self.assertEqual(panel.fallback_list.checked_ids(), (_GOLD_CELLS, _GOLD_TOTAL))
         # 切 DIRECT：候补与条件清空并隐藏；收集只带主选。
         self._select_mode(InstrumentPolicyMode.DIRECT, 1)
-        self.assertEqual(panel.mode_combo.currentText(), "直接按顺序使用")
+        self.assertEqual(panel.mode_combo.currentText(), "直接使用")
         self.assertEqual(panel.fallback_list.checked_ids(), ())
         self.assertTrue(panel.fallback_container.isHidden())
         self.assertTrue(panel.condition_container.isHidden())
@@ -2077,7 +2191,7 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         self._build()
         # 候选清空后回到 NONE、使用方式置灰、条件区隐藏。
         panel.fallback_list.clear()
-        self.assertEqual(panel.mode_combo.currentText(), "不使用道具")
+        self.assertEqual(panel.mode_combo.currentText(), "不使用")
         self.assertFalse(panel.mode_combo.isEnabled())
         self.assertTrue(panel.fallback_container.isHidden())
         self.assertTrue(panel.condition_container.isHidden())
@@ -2086,7 +2200,7 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
     def test_selecting_only_fallback_via_api_normalizes_to_conditional(self) -> None:
         self._select_role()
         panel: RoundPolicyPanel = self._panel(1)
-        self.assertEqual(panel.mode_combo.currentText(), "不使用道具")
+        self.assertEqual(panel.mode_combo.currentText(), "不使用")
         panel.fallback_list.set_checked_ids([_GOLD_TOTAL])
         self.assertEqual(panel.mode_combo.currentText(), "条件使用")
         self.assertTrue(panel.mode_combo.isEnabled())
@@ -2126,18 +2240,16 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         hint: QLabel = page.group_change_hint_label
         self.assertFalse(hint.isHidden())
         hint_text: str = hint.text()
-        self.assertIn("仪器组已变更", hint_text)
-        self.assertIn("已移除不属于新组的道具", hint_text)
-        self.assertIn("请核对", hint_text)
-        for removed_name in ("金色总额", "金品占格仪器", "2格均价"):
-            self.assertIn(removed_name, hint_text)
+        self.assertEqual(
+            hint_text, "已移除：金品估值仪器、金品占格仪器、二格均价仪器"
+        )
 
         # R1：只保留仍在组内的 LARGE_APPRAISAL；顺序/模式正确；旧行控件已摘除。
         self.assertEqual(p1.primary_list.checked_ids(), (_LARGE_APPRAISAL,))
         self.assertEqual(
             self._child(QLabel, "r1_primary_order_LARGE_APPRAISAL").text(), "1."
         )
-        self.assertEqual(p1.mode_combo.currentText(), "直接按顺序使用")
+        self.assertEqual(p1.mode_combo.currentText(), "直接使用")
         self.assertTrue(p1.mode_combo.isEnabled())
         self.assertIsNone(page.findChild(QCheckBox, "r1_primary_check_GOLD_TOTAL"))
         self.assertIsNone(page.findChild(QCheckBox, "r1_primary_check_GOLD_CELLS"))
@@ -2164,13 +2276,13 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         self.assertTrue(p3.mode_combo.isEnabled())
         # R4：唯一选择失效 → 回到 NONE、使用方式置灰、条件区隐藏。
         self.assertEqual(p4.primary_list.checked_ids(), ())
-        self.assertEqual(p4.mode_combo.currentText(), "不使用道具")
+        self.assertEqual(p4.mode_combo.currentText(), "不使用")
         self.assertFalse(p4.mode_combo.isEnabled())
         self.assertTrue(p4.fallback_container.isHidden())
         self.assertTrue(p4.condition_container.isHidden())
         self.assertIsNone(page.findChild(QCheckBox, "r4_primary_check_TWO_CELL_AVERAGE"))
         # R5 未配置仍为 NONE。
-        self.assertEqual(self._panel(5).mode_combo.currentText(), "不使用道具")
+        self.assertEqual(self._panel(5).mode_combo.currentText(), "不使用")
 
         draft: RunConfigDraft = self._draft()
         policies: tuple[InstrumentPolicy, ...] = draft.round_instrument_policies
@@ -2211,20 +2323,19 @@ class AutoInstrumentPolicyTests(AutoPageTestBase):
         self.assertEqual(built.config.instrument_group, new_group)
         self.assertEqual(len(built.config.round_instrument_policies), 6)
 
-    def test_instrument_group_change_without_removals_still_shows_hint(self) -> None:
+    def test_instrument_group_change_without_removals_keeps_hint_hidden(self) -> None:
         page: AutoAuctionPage = self.page
         self._select_role()
         self._select_group(InstrumentGroup.SUPER_APPRAISAL)
         hint: QLabel = page.group_change_hint_label
-        self.assertFalse(hint.isHidden())
-        self.assertIn("仪器组已变更", hint.text())
-        self.assertIn("未移除", hint.text())
-        self.assertIn("请核对", hint.text())
+        self.assertTrue(hint.isHidden())
+        self.assertEqual(hint.text(), "")
         self.assertEqual(self._draft().round_instrument_policies, (no_instrument(),) * 6)
         self._build()
-        # 回到初始组同样有提示；选择仍为空时策略合法。
+        # 回到初始组同样不显示“无移除”提示；选择仍为空时策略合法。
         self._select_group(_GROUP)
-        self.assertIn("仪器组已变更", hint.text())
+        self.assertTrue(hint.isHidden())
+        self.assertEqual(hint.text(), "")
         self.assertEqual(self._draft().round_instrument_policies, (no_instrument(),) * 6)
 
 
@@ -2571,7 +2682,7 @@ class AutoConditionTests(AutoPageTestBase):
         # 即使三行都启用，也刚好 3 条，合法。
         self.assertEqual(len(self._draft().round_instrument_policies[0].conditions), 3)
 
-    def test_enabled_empty_condition_row_is_true_from_r2_and_r1_is_documented(self) -> None:
+    def test_enabled_empty_condition_row_generates_valid_rule(self) -> None:
         panel: RoundPolicyPanel = self._conditional_panel(1)
         row: ConditionRowWidget = panel.condition_rows[0]
         row.enable_check.setChecked(True)  # 不改其他：类型=存在轮廓、不限制
@@ -2584,19 +2695,59 @@ class AutoConditionTests(AutoPageTestBase):
         )
         policy: InstrumentPolicy = self._draft().round_instrument_policies[0]
         self.assertEqual(policy.conditions, (condition,))
-        # 启用但全空的行是合法 ConditionRule；恒真只适用于 R2 起，R1 无上一回合
-        # 时领域策略整体不满足（由 P2 evaluate_conditions 保证，这里核对帮助口径）。
         self._build()
-        help_text: str = self._label("condition_help_label").text()
-        self.assertIn("恒真", help_text)
-        self.assertIn("任一满足", help_text)
-        self.assertIn("请只启用真正需要的行", help_text)
-        self.assertIn("默认 3 行全部未启用", help_text)
-        self.assertIn("R2 起，启用但所有字段都未设置的行恒真", help_text)
-        self.assertIn(
-            "R2 起，没有任何启用条件时，条件整体视为成立（走主选）", help_text
-        )
-        self.assertIn("R1 没有上一回合，条件策略一律不满足", help_text)
+        # 旧的内联“条件恒真/R1 不成立”帮助文案不再渲染。
+        self.assertIsNone(self.page.findChild(QLabel, "condition_help_label"))
+
+    def test_cells_help_button_visibility_follows_enabled_cells_kind(self) -> None:
+        page: AutoAuctionPage = self.page
+        self._show_page()
+        self._select_role()
+        for round_no in range(1, 6):
+            page.round_tabs.setCurrentIndex(round_no - 1)
+            self._pump(3)
+            panel: RoundPolicyPanel = self._panel(round_no)
+            panel.primary_list.set_checked_ids([_LARGE_APPRAISAL])
+            self._select_mode(InstrumentPolicyMode.CONDITIONAL, round_no)
+            self._pump(3)
+            self.assertFalse(panel.condition_container.isHidden())
+            for row_no, row in enumerate(panel.condition_rows, start=1):
+                with self.subTest(round_no=round_no, row_no=row_no):
+                    help_button = row.findChild(
+                        HelpIcon,
+                        f"r{round_no}_cond{row_no}_cells_help_button",
+                    )
+                    self.assertIsNotNone(help_button)
+                    if help_button is None:
+                        continue
+                    self.assertEqual(help_button.toolTip(), _CELLS_HELP_TOOLTIP)
+                    self.assertFalse(help_button.isVisible(), "未启用条件行中应隐藏")
+
+                    row.enable_check.setChecked(True)
+                    self._set_kind(row, ConditionKind.TOTAL_CELLS_ABOVE)
+                    self._pump(2)
+                    self.assertTrue(help_button.isVisible(), "启用且选总格数后应显示")
+                    self.assertTrue(help_button.isEnabled())
+
+                    if round_no == 1 and row_no == 1:
+                        help_button.setFocus()
+                        self._pump(2)
+                        help_button.click()
+                        self._pump(2)
+                        self.assertEqual(QToolTip.text(), _CELLS_HELP_TOOLTIP)
+
+                    # 仅当“总格数”值页可见时显示；切到其他条件类型即隐藏。
+                    self._set_kind(row, ConditionKind.SYSTEM_ESTIMATE_ABOVE)
+                    self._pump(2)
+                    self.assertFalse(help_button.isVisible())
+
+                    # 类型仍是总格数但行未启用，也必须隐藏。
+                    row.enable_check.setChecked(False)
+                    self._set_kind(row, ConditionKind.TOTAL_CELLS_ABOVE)
+                    self._pump(2)
+                    self.assertFalse(help_button.isVisible())
+        QToolTip.hideText()
+        self._pump(2)
 
     def test_condition_reset_when_leaving_conditional_and_policy_stays_valid(self) -> None:
         self._select_role()
@@ -2664,7 +2815,7 @@ class AutoRunStateTests(AutoPageTestBase):
         self._show_page()
         page.set_running_state(True)
         self._pump(2)
-        # 表单根内全部后代（含 tabs、模型、预算、高级参数、确认勾选）一律禁用。
+        # 表单根内全部后代（含 tabs、模型、预算、启动确认）一律禁用。
         descendants: list[QWidget] = page.form_root.findChildren(QWidget)
         self.assertGreater(len(descendants), 500)
         enabled: list[str] = [
@@ -2689,8 +2840,9 @@ class AutoRunStateTests(AutoPageTestBase):
             p1.mode_combo,
             p1.primary_list,
             p1.condition_rows[0].enable_check,
-            page.bidding_trend_weight_spin,
-            page.bidding_exit_unknown_ratio_spin,
+            page.special_budget_spins[4],
+            page.max_games_spin,
+            p1.combinator_combo,
         ):
             self.assertFalse(widget.isEnabled(), widget.objectName())
         # 状态区、错误区、滚动区、停止按钮仍可用；开始按钮禁用防重复。
@@ -2761,8 +2913,8 @@ class AutoRunStateTests(AutoPageTestBase):
             page.report_check_checkbox,
             page.pending_clear_checkbox,
             page.round_tabs,
-            page.bidding_trend_weight_spin,
-            self._child(QToolButton, "section_bidding_advanced_toggle"),
+            page.max_games_spin,
+            self._child(QToolButton, "section_budget_toggle"),
         ):
             self.assertTrue(widget.isEnabled(), widget.objectName())
         # 有选道具的 R1：mode 可用，条件联动的启用状态保留。
@@ -2771,7 +2923,7 @@ class AutoRunStateTests(AutoPageTestBase):
         self.assertTrue(p1.condition_rows[0].cells_threshold_spin.isEnabled())
         # 未选道具的 R2：mode 仍置灰，失败/恢复不会把置灰联动弄丢。
         self.assertFalse(p2.mode_combo.isEnabled())
-        self.assertEqual(p2.mode_combo.currentText(), "不使用道具")
+        self.assertEqual(p2.mode_combo.currentText(), "不使用")
         self.assertTrue(p2.condition_container.isHidden())
         self.assertFalse(p2.condition_rows[0].enable_check.isEnabled())
         # 退出阈值非 THRESHOLD：解锁后容器仍隐藏/禁用。
@@ -2961,7 +3113,7 @@ class AutoRunStateTests(AutoPageTestBase):
         page.set_run_feedback(
             make_snapshot(round_no=3, event_seq=7),
             (
-                make_event(6, "R3：已使用金色总额", kind=EventKind.ACTION, round_no=3),
+                make_event(6, "R3：已使用金品估值仪器", kind=EventKind.ACTION, round_no=3),
                 make_event(7, "R3：提交出价 180000", kind=EventKind.DECISION, round_no=3),
             ),
             None,
@@ -3104,8 +3256,10 @@ class AutoRunStateTests(AutoPageTestBase):
         # 清除：文本置空，状态不受影响。
         page.set_form_error(None)
         self.assertEqual(page.error_label.text(), "")
+        self.assertTrue(page.error_label.isHidden())
         page.set_form_error("   ")
         self.assertEqual(page.error_label.text(), "")
+        self.assertTrue(page.error_label.isHidden())
         # 运行期间可继续设置/清除错误文本（不改运行状态）。
         page.set_running_state(True)
         page.set_run_feedback(snapshot=None, events=(), error="")
@@ -3114,6 +3268,7 @@ class AutoRunStateTests(AutoPageTestBase):
         self.assertEqual(page.status_label.text(), "运行中")
         page.set_form_error(None)
         self.assertEqual(page.error_label.text(), "")
+        self.assertTrue(page.error_label.isHidden())
         self.assertEqual(page.status_label.text(), "运行中")
 
     def test_explicit_feedback_error_semantics_none_keeps_empty_clears(self) -> None:
@@ -3392,24 +3547,8 @@ class AutoRunStateTests(AutoPageTestBase):
         self.assertIn("请先选择角色", page.error_label.text())
         self.assertEqual(page.status_label.text(), "待机")
         self.assertTrue(page.start_button.isEnabled())
-        # 2) 概率和非法 → build_run_config 的字段错误显示出来，仍待机。
+        # 2) 选择角色 + 勾选一次性启动确认 → 成功流程（与 MainWindow 顺序一致）。
         self._select_role()
-        for spin, value in zip(
-            page.opening_h_probability_spins, (0.50, 0.30, 0.30), strict=True
-        ):
-            spin.setValue(value)
-        page.start_button.click()
-        self._pump(2)
-        self.assertEqual(attempts, [])
-        self.assertIn("无法开始", page.error_label.text())
-        self.assertIn("三档概率之和必须为 1", page.error_label.text())
-        self.assertEqual(page.status_label.text(), "待机")
-        self.assertTrue(page.start_button.isEnabled())
-        # 3) 修正后 + 勾选启动确认 → 成功流程（与 MainWindow 顺序一致）。
-        for spin, value in zip(
-            page.opening_h_probability_spins, (0.30, 0.45, 0.25), strict=True
-        ):
-            spin.setValue(value)
         page.pending_clear_checkbox.setChecked(True)
         page.start_button.click()
         self._pump(2)
@@ -3419,6 +3558,7 @@ class AutoRunStateTests(AutoPageTestBase):
         self.assertTrue(page.stop_button.isEnabled())
         self.assertEqual(page.status_label.text(), "运行中")
         self.assertEqual(page.error_label.text(), "")
+        self.assertTrue(page.error_label.isHidden())
         self.assertFalse(page.form_root.isEnabled())
         # 运行中再次点击开始不会产生新信号/新尝试（按钮禁用）。
         page.start_button.click()

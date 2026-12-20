@@ -224,6 +224,14 @@ _EXACT_INT_AMOUNT_RE: re.Pattern[str] = re.compile(
     r"^(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)$"
 )
 _ABBREVIATED_AMOUNT_RE: re.Pattern[str] = re.compile(r"^(?:0|[1-9]\d*)(?:\.\d+)?[KkMm]$")
+
+
+def _is_abbreviated_history_text(text: str) -> bool:
+    """历史槽原文是否为游戏正式展示的 K/M 近似金额（非精确整数）。"""
+    return (
+        _ABBREVIATED_AMOUNT_RE.fullmatch(compact_text(text).strip("。."))
+        is not None
+    )
 _BID_AMOUNT_RANGE_MARKER: str = "可输入范围"
 _BID_EMPTY_HINT_RE: re.Pattern[str] = re.compile(
     r"^可输入范围0?[~～\-—–](?:\d{1,3}(?:,\d{3})+|\d{1,3})(?:\.\d+)?$"
@@ -665,6 +673,91 @@ def _history_region(row_index: int, col_index: int) -> OcrRegion:
     return OcrRegion(col_band[0], row_band[0], col_band[1], row_band[1])
 
 
+def _read_history_glyph_value(
+    image: Image.Image, region: OcrRegion, ocr: OcrReader
+) -> HistoryValue:
+    """历史槽极小数字兜底：抠出黑底白字药丸内的白色字形，反色放大后 rec-only。
+
+    P7 实机：合法最小出价「1」仅约 4×13 px，全图 det 直接漏掉，普通 rec-only 把
+    它读成 C/0/8。这里不猜：只接受暗色药丸内清晰白字的紧致字形，重构成普通
+    黑字白底、高度放大到 48px 后再交给同款 rec 模型；仍无法严格解析则 fail-closed。
+    """
+    if image.size != (DESIGN_WIDTH, DESIGN_HEIGHT):
+        return HistoryValue(ok=False)
+    crop: Image.Image = image.crop(
+        (region.x0, region.y0, region.x1, region.y1)
+    ).convert("L")
+    arr: np.ndarray = np.asarray(crop, dtype=np.int16)
+    height, width = arr.shape
+    if height < 12 or width < 20:
+        return HistoryValue(ok=False)
+    dark_rows: np.ndarray = (arr < 60).mean(axis=1)
+    groups: list[tuple[int, int]] = []
+    start: int | None = None
+    for y in range(height):
+        if dark_rows[y] >= 0.35 and start is None:
+            start = y
+        elif dark_rows[y] < 0.35 and start is not None:
+            groups.append((start, y))
+            start = None
+    if start is not None:
+        groups.append((start, height))
+    best_glyph: np.ndarray | None = None
+    best_count: int = 0
+    for y0, y1 in groups:
+        if y1 - y0 < 10:
+            continue
+        band: np.ndarray = arr[y0:y1]
+        dark_cols: np.ndarray = (band < 60).mean(axis=0) >= 0.5
+        dark_x: np.ndarray = np.where(dark_cols)[0]
+        if len(dark_x) < 10:
+            continue
+        # 白字会把药丸的暗列分成左右两段；用整体最左/最右暗列作为药丸范围。
+        x0 = int(dark_x[0])
+        x1 = int(dark_x[-1]) + 1
+        if x1 - x0 < 20 or x1 - x0 > width - 4:
+            continue
+        inner: np.ndarray = band[:, x0 + 2 : x1 - 2]
+        if inner.shape[1] < 12:
+            continue
+        bright: np.ndarray = inner > 140
+        # 去掉药丸上下边缘的白色描边，只看内部字形。
+        edge = min(3, max(1, inner.shape[0] // 6))
+        bright[:edge, :] = False
+        bright[-edge:, :] = False
+        ys, xs = np.where(bright)
+        if len(xs) < 5:
+            continue
+        glyph = bright[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+        if glyph.shape[0] < 6 or glyph.shape[1] < 2:
+            continue
+        count = int(glyph.sum())
+        if count > best_count:
+            best_glyph = glyph
+            best_count = count
+    if best_glyph is None:
+        return HistoryValue(ok=False)
+    glyph_img: Image.Image = Image.fromarray(
+        np.where(best_glyph, 0, 255).astype("uint8")
+    )
+    target_height: int = 48
+    target_width: int = max(
+        1, int(round(glyph_img.width * target_height / glyph_img.height))
+    )
+    resized: Image.Image = glyph_img.resize(
+        (target_width, target_height), Image.Resampling.LANCZOS
+    )
+    pad: int = 8
+    canvas: Image.Image = Image.new(
+        "L", (target_width + 2 * pad, target_height + 2 * pad), 255
+    )
+    canvas.paste(resized, (pad, pad))
+    text: str = ocr.read_region(
+        canvas.convert("RGB"), OcrRegion(0, 0, canvas.width, canvas.height)
+    )
+    return parse_history_value(text, allow_small_int=True)
+
+
 def read_round_hud(
     image: Image.Image,
     tokens: Sequence[OcrToken],
@@ -773,22 +866,43 @@ def read_round_hud(
         for row_index in range(4):
             for col_index in range(round_no - 1):
                 region: OcrRegion = _history_region(row_index, col_index)
-                full_value: HistoryValue = parse_history_value(ctx.full_text(region))
-                rec_value: HistoryValue = parse_history_value(ctx.rec(region))
+                full_text: str = ctx.full_text(region)
+                rec_text: str = ctx.rec(region)
+                full_value: HistoryValue = parse_history_value(
+                    full_text, allow_small_int=True
+                )
+                rec_value: HistoryValue = parse_history_value(
+                    rec_text, allow_small_int=True
+                )
                 chosen: HistoryValue = full_value
-                if not full_value.ok and rec_value.ok:
-                    chosen: HistoryValue = rec_value
+                if not full_value.ok:
+                    # 全图漏掉的极小数字：先尝试像素隔离字形；失败才退回局部读出。
+                    glyph_value: HistoryValue = _read_history_glyph_value(
+                        ctx.image, region, ctx.ocr
+                    )
+                    if glyph_value.ok:
+                        chosen = glyph_value
+                    elif rec_value.ok:
+                        chosen = rec_value
                 elif full_value.ok and rec_value.ok:
                     same: bool = (
                         full_value.value == rec_value.value
                         and full_value.is_rank == rec_value.is_rank
                     )
                     if not same:
-                        history_complete: bool = False
-                        issues.append(
-                            f"history[{row_index + 1}][{col_index + 1}]: "
-                            f"全图({full_value.value})与局部({rec_value.value})不一致，采用全图"
-                        )
+                        # K/M 缩写是游戏对历史出价的正式展示（如 1.01M / 888.89K），
+                        # 本身只保留有限精度；rec-only 小区域常丢前导数字（P7 实机：
+                        # 全图 1.01M、888.89K；局部 1.0M、88.89K）。全图 token 对这类
+                        # 小字明显更可信，且 P2 模型只把历史金额当“近似出价”使用；
+                        # 因此全图成功解析为 K/M 缩写时，不因局部不一致否掉历史完整。
+                        if _is_abbreviated_history_text(full_text):
+                            pass
+                        else:
+                            history_complete: bool = False
+                            issues.append(
+                                f"history[{row_index + 1}][{col_index + 1}]: "
+                                f"全图({full_value.value})与局部({rec_value.value})不一致，采用全图"
+                            )
                 if chosen.ok:
                     histories[row_index][col_index] = chosen.value
                 else:
@@ -1715,6 +1829,19 @@ class ReadOnlyInterpreter:
         self._ocr: OcrReader = ocr if ocr is not None else RapidOcrReader()
         self._lock: threading.Lock = threading.Lock()
         self._token_cache: OrderedDict[str, tuple[OcrToken, ...]] = OrderedDict()
+
+    def read_region(self, image: Image.Image, region: OcrRegion) -> str:
+        """P7 快速探针：对单区域做 rec-only OCR（不做全图检测；返回规范化文本）。"""
+        if not isinstance(image, Image.Image):
+            raise TypeError("read_region 需要 PIL.Image.Image")
+        if not isinstance(region, OcrRegion):
+            raise TypeError("read_region 需要 OcrRegion")
+        if image.size != (DESIGN_WIDTH, DESIGN_HEIGHT):
+            raise ValueError(
+                f"read_region 只接受 1920×1080 客户区图，实际 "
+                f"{image.size[0]}×{image.size[1]}"
+            )
+        return self._ocr.read_region(image, region)
 
     def interpret(self, image: Image.Image) -> ScreenRead:
         """识别一帧 1920×1080 图；对应页面之外 HUD 字段为 None。"""

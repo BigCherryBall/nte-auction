@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
@@ -54,6 +56,51 @@ class EyePort(Protocol):
     def read_report(self) -> ReportObservation | None: ...
 
     def read_bid_amount(self) -> BidAmountObservation | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SetupPreparation:
+    """一次原子“准备到可开局状态”的结果。
+
+    ``setup`` 用于中枢继续做角色/资产/场地/仪器组最终校验；``receipts`` 为本次
+    准备中真实发送的语义动作回执（选场地/补全/预览/选组），由中枢统一记录与
+    发出事件；``error`` 非空表示准备失败（已发生的回执仍保留供审计）。实时
+    编排遇到 SENT/UNCERTAIN 后的不确定状态绝不重试，直接返回 error 交中枢中止。
+    """
+
+    setup: SetupObservation | None
+    receipts: tuple[InputReceipt, ...] = ()
+    error: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.setup is not None and not isinstance(self.setup, SetupObservation):
+            raise ValueError("SetupPreparation.setup 必须是 SetupObservation 或 None")
+        if not isinstance(self.receipts, tuple):
+            raise ValueError("SetupPreparation.receipts 必须是 tuple")
+        for receipt in self.receipts:
+            if not isinstance(receipt, InputReceipt):
+                raise ValueError("SetupPreparation.receipts 元素必须是 InputReceipt")
+        if self.error is not None and (
+            not isinstance(self.error, str) or not self.error.strip()
+        ):
+            raise ValueError("SetupPreparation.error 必须是非空 str 或 None")
+
+
+class SetupPreparationPort(Protocol):
+    """实时准备页原子编排端口（P7 生产实现见 ``app.live_setup``）。
+
+    只由真实会话工厂注入；自动化引擎的通用假端口路径仍走 ``EyePort.read_setup``
+    + ``HandPort.refill_instruments/select_instrument_group``。实现内部负责：读主页、
+    校验前置换场地、开一次面板、按“先补全当前组再换目标组”执行并逐步等到画面
+    确认；不重试已 SENT/UNCERTAIN 的购买/补全/选组动作。``checkpoint`` 用于在
+    等待/动作间响应用户停止请求（抛异常即可，由中枢按停止语义收尾）。
+    """
+
+    def prepare(
+        self,
+        config: RunConfig,
+        checkpoint: Callable[[], None] | None = None,
+    ) -> SetupPreparation: ...
 
 
 class HandPort(Protocol):

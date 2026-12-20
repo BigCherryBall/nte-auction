@@ -107,13 +107,12 @@
   `observe.merge_observed_grid` 校验三帧同一 batch、质量可信、来源一致；CLI 再
   逐页 OCR 校验页面/回合。P4/P7 必须走这些高层入口，不能把三张任意图配同参数。
 - 道具/退出/预算策略仍在 `automation`；
-- 真实 `EyePort` 的完整接线（`read_setup` 的可用仪器读取与打开/关闭仪器弹层
-  的编排、`read_bid_amount`、跨回合上下文、稳定轮询/超时预算）仍属于 P7；P4
-  已交付固定手 `agent.GameHand`、`read_bid_amount_hud`、
+- P7 已接真实 `EyePort`/`HandPort`/会话工厂与 `app.live_setup` 实时准备编排；
+  P4 交付固定手 `agent.GameHand`、`read_bid_amount_hud`、
   `bid_amount_observation_from_read`、`read_instrument_panel_hud` 与无仪器组
   适配。P3 的 `ReadOnlyInterpreter` / `observe` 是只读观察与回放入口。
-- 仪器 UI 文案与领域旧枚举的别名只在 `perception.observations.INSTRUMENT_UI_LABELS`
-  维护；不改 `InstrumentId` 值。真实 UI “二格均价仪器”对应
-  `TWO_CELL_AVERAGE`（兼容 OCR 的“2格均价仪器”）。
-- `used_instrument_this_round` 仍由 P7 从本回合手回执显式传入；DARK R2+
-  `own_bidding_history` 的生产者仍未接入 `round_flow`（P7）。
+- 2026-12-20 清单更新后，`InstrumentId` 值就是官方完整 UI 文案（由
+  `instruments.json` 生成）；`perception.observations.INSTRUMENT_UI_LABELS` 逐项
+  显式映射并额外兼容 OCR 的“2格均价仪器”数字写形；旧简称不再映射。
+- P7 已从本回合手回执显式传入 `used_instrument_this_round`，并在
+  `round_flow` 由已完成回合生成 DARK R2+ 本人 `own_bidding_history`。

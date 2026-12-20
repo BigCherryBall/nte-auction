@@ -251,12 +251,16 @@ class HistoryValue:
             raise ValueError("HistoryValue.is_rank 必须是 bool")
 
 
-def parse_history_value(text: str) -> HistoryValue:
+def parse_history_value(
+    text: str, *, allow_small_int: bool = False
+) -> HistoryValue:
     """左侧历史槽文本 → 金额或名次（天黑了）。
 
     只接受严格合法的模式：
     - 名次：``第1名``..``第4名``；
-    - 金额：``0``、千分位整数、K/M 缩写、>=4 位纯数字。
+    - 金额：``0``、千分位整数、K/M 缩写、>=4 位纯数字；
+      ``allow_small_int=True`` 时另接受 1..999 的正常十进制整数（游戏允许
+      最小 1 的正式出价；P7 实机 R2 历史槽出现真实「1」）。
     空槽的 ``S`` / ``3`` / ``C`` / ``1`` / ``N688`` / ``G90K`` 等一律 ``ok=False``。
     """
     compact: str = compact_text(text).strip("。.")
@@ -271,8 +275,13 @@ def parse_history_value(text: str) -> HistoryValue:
         return HistoryValue(ok=True, value=int(compact.replace(",", "")), is_rank=False)
     if _ABBREV_MONEY_RE.fullmatch(compact):
         return HistoryValue(ok=True, value=parse_money(compact), is_rank=False)
-    if _PLAIN_INT_RE.fullmatch(compact) and len(compact) >= 4:
-        return HistoryValue(ok=True, value=int(compact), is_rank=False)
+    if _PLAIN_INT_RE.fullmatch(compact):
+        if len(compact) >= 4:
+            return HistoryValue(ok=True, value=int(compact), is_rank=False)
+        if allow_small_int and compact[0] != "0":
+            small_value: int = int(compact)
+            if 1 <= small_value <= 999:
+                return HistoryValue(ok=True, value=small_value, is_rank=False)
     return HistoryValue(ok=False)
 
 

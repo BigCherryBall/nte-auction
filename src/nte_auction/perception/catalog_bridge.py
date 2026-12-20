@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import unicodedata
 from dataclasses import dataclass
 from enum import Enum
@@ -34,7 +35,25 @@ from nte_auction.models.valuation.contracts import GridItem
 if TYPE_CHECKING:
     from nte_auction.perception.vendor.grid_recognizer import ItemDatabase
 
-VENDOR_ASSETS_DIR: Path = Path(__file__).resolve().parent / "vendor" / "assets"
+
+def _default_vendor_assets_dir() -> Path:
+    """vendor 资产目录：开发态相对源码；PyInstaller 冻结态在 ``_MEIPASS`` 下。"""
+    if bool(getattr(sys, "frozen", False)):
+        bundle_dir: str | None = getattr(sys, "_MEIPASS", None)
+        if bundle_dir:
+            frozen: Path = (
+                Path(bundle_dir)
+                / "nte_auction"
+                / "perception"
+                / "vendor"
+                / "assets"
+            )
+            if frozen.is_dir():
+                return frozen
+    return Path(__file__).resolve().parent / "vendor" / "assets"
+
+
+VENDOR_ASSETS_DIR: Path = _default_vendor_assets_dir()
 VENDOR_ITEMS_CACHE_PATH: Path = VENDOR_ASSETS_DIR / "items_cache.json"
 VENDOR_ITEMS_XLSX_PATH: Path = VENDOR_ASSETS_DIR / "items.xlsx"
 VENDOR_TEMPLATES_DIR: Path = VENDOR_ASSETS_DIR / "templates"

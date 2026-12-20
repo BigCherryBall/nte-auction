@@ -634,6 +634,14 @@ class ValueParsingTests(unittest.TestCase):
                 parsed: HistoryValue = parse_history_value(bad)
                 self.assertFalse(parsed.ok)
                 self.assertEqual(parsed.value, 0)
+        # 正式历史槽允许最小出价 1..999（HUD 读取时显式开启）；空槽噪声默认仍拒绝。
+        self.assertTrue(parse_history_value("1", allow_small_int=True).ok)
+        self.assertEqual(parse_history_value("1", allow_small_int=True).value, 1)
+        self.assertEqual(parse_history_value("999", allow_small_int=True).value, 999)
+        for bad_small in ("00", "01", "1000x", "S", "C"):
+            self.assertFalse(
+                parse_history_value(bad_small, allow_small_int=True).ok
+            )
 
     def test_parse_revealed_bid(self) -> None:
         cases: dict[str, tuple[RevealedBidKind, int]] = {
@@ -1530,10 +1538,10 @@ class RealScreenshotTests(unittest.TestCase):
         self.assertIs(read.page.page, PageKind.AUCTION_HOME)
         hud: SetupHudObservation = _setup(read)
         self.assertIs(hud.overlay, HomeOverlay.INSTRUMENT_GROUP)
-        # 顶部选中的是「初级泛用仪器组」，不在现有 4 个 InstrumentGroup 枚举里。
-        self.assertIsNone(hud.instrument_group)
+        # 2026-12-20 清单更新后，初级泛用仪器组已录入且可完整确认。
+        self.assertIs(hud.instrument_group, InstrumentGroup.GENERAL_BASIC)
         self.assertEqual(hud.assets, 228251331)
-        self.assertTrue(any("初级泛用仪器组" in issue for issue in hud.issues))
+        self.assertEqual(hud.issues, ())
 
     def test_setup_instrument_group_used_supreme(self) -> None:
         read: ScreenRead = read_new(
@@ -1590,7 +1598,7 @@ class RealScreenshotTests(unittest.TestCase):
                 InstrumentGroup.SUPREME,
                 None,
                 InstrumentGroup.SUPREME,
-                None,
+                InstrumentGroup.GENERAL_BASIC,
                 InstrumentGroup.SUPREME,
             ],
         )

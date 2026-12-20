@@ -1,4 +1,4 @@
-"""P6 对局数据页测试：展示层格式化/完整详情 HTML 与离屏 PySide6 页面交互。
+"""P6 对局数据页测试：展示层格式化/用户摘要详情 HTML 与离屏 PySide6 页面交互。
 
 - 顶层先设置 ``QT_QPA_PLATFORM=offscreen`` 再导入 PySide6；不需要显示器；
 - QApplication 全模块单例复用；每个测试结束关闭并 ``deleteLater`` 页面；
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDateEdit,
+    QFrame,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -42,13 +43,11 @@ from nte_auction.app.history import (
     HistoryReader,
     HistoryService,
 )
-from nte_auction.domain.actions import ActionRecord
 from nte_auction.domain.config import RunConfig
 from nte_auction.domain.enums import BoxType, GameResult, Venue
-from nte_auction.domain.observations import RoundObservation, SettlementObservation
-from nte_auction.domain.provenance import RunProvenance
-from nte_auction.domain.records import GameRecord, RoundRecord
-from nte_auction.models.bidding import AssistantRole, Player
+from nte_auction.domain.observations import SettlementObservation
+from nte_auction.domain.records import GameRecord
+from nte_auction.models.bidding import AssistantRole
 from nte_auction.models.catalog import CatalogItem, JsonCatalog
 from nte_auction.models.contracts import FieldBuff
 from nte_auction.storage import (
@@ -119,8 +118,9 @@ from tests.storage_test_helpers import (
 UTC = timezone.utc
 
 # 展示层/页面断言用的关键 token
-SETTLEMENT_TOKEN: str = "退出，无结算、无真值"
-NO_PROVENANCE_TOKEN: str = "模型参数与版本未采集"
+EXITED_NOTICE_TOKEN: str = "已退出，无结算与真值藏品"
+_OLD_EXITED_TOKEN: str = "退出，无结算、无真值"
+_OLD_PROVENANCE_TOKEN: str = "模型参数与版本未采集"
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +143,44 @@ def _plain_text_from_html(html_text: str) -> str:
     browser.deleteLater()
     ensure_qapp().processEvents()
     return plain
+
+
+def _model_labels_for(
+    record: GameRecord, options: HistoryFilterOptions
+) -> dict[str, str]:
+    """按页面相同口径解析三组模型/配置显示名，用于直接调用详情渲染器。"""
+
+    def pick(candidates: tuple[FilterOption, ...], value: str) -> str:
+        for option in candidates:
+            if option.value == value:
+                return short_option_label(option.label)
+        return value
+
+    return {
+        "valuation_model_label": pick(
+            options.valuation_models, record.config.valuation_model_id
+        ),
+        "valuation_config_label": pick(
+            options.valuation_configs, record.config.valuation_config
+        ),
+        "bidding_model_label": pick(
+            options.bidding_models, record.config.bidding_model_id
+        ),
+    }
+
+
+def _detail_plain_for(
+    record: GameRecord,
+    catalog: JsonCatalog,
+    options: HistoryFilterOptions,
+    **label_overrides: str,
+) -> str:
+    """用显示名渲染详情并返回 QTextBrowser 可读纯文本。"""
+    labels: dict[str, str] = _model_labels_for(record, options)
+    labels.update(label_overrides)
+    return _plain_text_from_html(
+        render_game_detail(record, catalog, local_tz=LOCAL_TZ, **labels)
+    )
 
 
 def _make_new_exit_record() -> GameRecord:
@@ -411,6 +449,9 @@ class _PageTestBase(unittest.TestCase):
     def _summary_text(self, page: HistoryPage) -> str:
         return self._label(page, "summary_label").text()
 
+    def _page_text(self, page: HistoryPage) -> str:
+        return self._label(page, "page_label").text()
+
     def _occurrence_rows(self, page: HistoryPage) -> list[list[str]]:
         table: QTableWidget = self._table(page, "occurrences_table")
         rows: list[list[str]] = []
@@ -425,7 +466,7 @@ class _PageTestBase(unittest.TestCase):
 
 
 class TestPresenters(_PageTestBase):
-    """中文格式化、列表单元格与完整结构化详情 HTML。"""
+    """中文格式化、列表单元格与用户摘要详情 HTML。"""
 
     def test_money_signed_percent_and_enum_labels(self) -> None:
         self.assertEqual(MONEY_SYMBOL, "¥")
@@ -553,562 +594,427 @@ class TestPresenters(_PageTestBase):
         )
         self.assertEqual(
             occurrence_table_cells(occurrence, item_name="未知门禁卡"),
-            ("11", "未知门禁卡", "4", "3"),
+            ("未知门禁卡", "4", "3"),
         )
-        self.assertEqual(occurrence_table_cells(occurrence), ("11", "#11", "4", "3"))
-        self.assertEqual(OCCURRENCE_TABLE_HEADERS, ("藏品 ID", "藏品名称", "出现次数", "涉及局数"))
+        self.assertEqual(
+            occurrence_table_cells(occurrence), ("#11 未知藏品", "4", "3")
+        )
+        self.assertEqual(OCCURRENCE_TABLE_HEADERS, ("藏品", "件数", "对局数"))
 
-    def test_settled_detail_basic_config_and_provenance(self) -> None:
+    def test_settled_detail_summary_and_settings(self) -> None:
         record: GameRecord = self._stored(GAME_A)
-        html_text: str = render_game_detail(record, self.catalog, local_tz=LOCAL_TZ)
-        plain: str = _plain_text_from_html(html_text)
-        self.assertIn("对局详情", plain)
-        self.assertIn(GAME_A, plain)
-        self.assertIn(RUN_ID, plain)
-        self.assertIn("局序号（game_index）", plain)
-        self.assertIn("开始时间（本地）", plain)
-        self.assertIn("2026-12-20 11:55:30（UTC+08:00）", plain)
-        self.assertIn("2026-12-20 12:05:30（UTC+08:00）", plain)
-        self.assertIn("正常结算（settled）", plain)
-        self.assertIn("他人获胜（other_won）", plain)
-        self.assertIn("正常结算（无退出）", plain)
-
-        # 结算
+        plain: str = _detail_plain_for(record, self.catalog, self.options)
         for token in (
-            "结算（settlement）",
-            "胜者（winner_name）",
+            "对局详情",
+            "对局摘要",
+            "结果",
+            "他人获胜",
+            "开始时间",
+            "2026-12-20 11:55",
+            "完成时间",
+            "2026-12-20 12:05",
+            "购买方",
             "老周",
-            "成交价（deal_price）",
+            "成交价",
             "¥1,000,000",
-            "实际价值（actual_value）",
+            "实际价值",
             "¥1,080,000",
-            "收益（profit_loss，正数为盈利、负数为亏损）",
+            "收益",
             "+¥80,000",
-            "奖励金（bonus）",
+            "奖励金",
             "¥12,345",
-        ):
-            self.assertIn(token, plain)
-
-        # 配置
-        for token in (
-            "场地（venue）",
+            "对局设置",
+            "场地",
             "珊瑚场",
+            "角色",
             "哈尼娅",
+            "仪器组",
             "高级泛用仪器组",
-            "single_cell_average",
-            "standard",
-            "simple_linear",
-            "举报检查（report_check_enabled）",
-            "开启",
-            "最低资产要求（required_min_assets）",
-            "¥5,000,000",
-            "最大局数（max_games）",
-            "+12.5%（budget_ratio=0.125）",
-            "-¥70,000",
-            "按回合阈值退出（threshold_per_round）",
-            "特别关注藏品预算项（special_item_budget_adjustments，共 4 项）",
-            "+¥50,000",
-            "-¥20,000",
-            "+¥12,345",
-            "回合退出阈值（round_exit_thresholds）",
-            "¥40,000",
-            "¥0（未启用）",
-            "每回合道具策略（round_instrument_policies）",
-            "条件使用（conditional）",
-            "主选顺序",
-            "候补顺序",
-            "大型品鉴仪器 → 大型尺寸仪器",
-            "2格均价",
-            "任一满足（或）（any）",
-            "全部满足（且）（all）",
-            "规则 1［启用］存在轮廓：2×1、1×2、5×5",
-            "规则 2［未启用］存在品质：金色、红色、紫色",
-            "规则 3［启用］箱子为：机械宝箱",
-            "场地 buff 为：加倍！！！",
-            "系统估价 > ¥100,000",
-            "总格数 > 50",
-            "直接使用（direct）",
-            "不使用道具（none）",
-            "轮询间隔（poll_interval_seconds）",
-            "0.25 秒",
-            "回合时间预算（round_time_budget_seconds）",
-            "37.5 秒",
-            "保存最大尝试次数（save_max_attempts）",
+            "估价模型",
+            "单格均价",
+            "估价配置",
+            "标准",
+            "出价模型",
+            "简单线性",
         ):
             self.assertIn(token, plain)
-
-        # 特别关注藏品名称来自图鉴（按 item_id 查）
-        catalog_names: dict[int, str] = {item.item_id: item.name for item in self.catalog.items}
-        self.assertIn(catalog_names[1], plain)
-        self.assertIn(catalog_names[31], plain)
-        self.assertIn(catalog_names[32], plain)
-
-        # 运行溯源：全部版本字段 + 两个模型快照的全部参数（名/类型/值）
-        provenance: RunProvenance | None = record.config.provenance
-        if provenance is None:
-            raise AssertionError("夹具 A 应带 provenance")
+        # 只保留简短本地时间；不显示主键、原始枚举、口径注脚或“胜者”等旧字段名。
         for token in (
-            "应用版本（app_version）",
-            "0.1.0-p5-test",
-            "图鉴 schema 版本（catalog_schema_version）",
-            "图鉴摘要（catalog_digest）",
-            provenance.catalog_digest,
-            "权重摘要（weights_digest）",
-            provenance.weights_digest,
-            "校准版本（calibration_version）",
-            "pending_data",
-            "布局版本（layout_version）",
-            "2026-12-20.p4.2",
-            "估价模型参数快照（valuation_model）",
-            "出价模型参数快照（bidding_model）",
-            "（空，无命名配置）",
-            "参数数量",
-            "19",
-            "11",
+            GAME_A,
+            RUN_ID,
+            "UTC",
+            "（本地）",
+            "2026-12-20 11:55:30",
+            "2026-12-20 12:05:30",
+            "胜者",
+            "winner_name",
+            "结束类型",
+            "局序号",
+            "game_id",
+            "run_id",
         ):
-            self.assertIn(token, plain)
-        for snapshot in (provenance.valuation_model, provenance.bidding_model):
-            for parameter in snapshot.parameters:
-                self.assertIn(parameter.name, plain)
-                self.assertIn(format_model_parameter_value(parameter), plain)
-                self.assertIn(parameter_kind_label(parameter.kind), plain)
+            self.assertNotIn(token, plain)
 
-    def test_settled_detail_rounds_decisions_actions_and_truth(self) -> None:
+    def test_detail_two_argument_call_remains_compatible(self) -> None:
+        """旧调用方式 render_game_detail(record, catalog, local_tz=...) 仍可直接使用。"""
         record: GameRecord = self._stored(GAME_A)
         plain: str = _plain_text_from_html(
             render_game_detail(record, self.catalog, local_tz=LOCAL_TZ)
         )
-        # 回合标题/outcome
-        self.assertIn("第 1 回合（R1）— 出价已确认（bid_confirmed）", plain)
-        self.assertIn("第 2 回合（R2）— 出价已确认（bid_confirmed）", plain)
-        self.assertIn("四、每回合结构化数据（共 2 回合）", plain)
-        self.assertNotIn(SETTLEMENT_TOKEN, plain)
-
-        # 最终快照
         for token in (
-            "最终快照（final_snapshot）",
-            "系统估价（system_estimate）",
-            "¥120,000",
-            "资产（assets）",
-            "本回合使用道具（used_instrument_this_round）",
-            "玩家（4 人，来自 final_snapshot.players）",
-            "阿青",
+            "对局详情",
+            "对局摘要",
+            "购买方",
             "老周",
-            "小满",
-            "R1=0 R2=0 R3=0 R4=0 R5=0 R6=0",
-            "R1=300,000",
-            "R1=1,000,000",
-            "R1=250,000",
-            "道具历史（R1→R6）",
-            "最后一回合的对手出价没有下一快照",
-            "0 不能解读为“确认未使用”",
+            "¥1,000,000",
+            "关键回合",
+            "真值藏品（3 件）",
         ):
             self.assertIn(token, plain)
 
-        # 8 类情报全部显式呈现
+    def test_settled_detail_key_rounds_and_truth_items(self) -> None:
+        record: GameRecord = self._stored(GAME_A)
+        plain: str = _detail_plain_for(record, self.catalog, self.options)
         for token in (
-            "情报（infos，共 8 条）",
-            "每格平均价值（CellsAvg）",
-            "每 63 格：¥25,000",
-            "藏品总数（TotalCount）",
-            "总件数：12",
-            "品质集合件数（TierSetCount）",
-            "紫色、金色 组合：3 件",
-            "品质件数（TierCount）",
-            "金色 品质：2 件",
-            "总格数（TotalCells）",
-            "共 100 格",
-            "品质格数（TierCells）",
-            "红色 品质：5 格",
-            "品质价值总和（TierSum）",
-            "金色 品质：¥900,000",
-            "品质平均价值（TierAvg）",
-            "紫色 品质：¥120,000",
+            "关键回合",
+            "回合",
+            "结果/操作",
+            "系统估价",
+            "模型建议",
+            "最终出价",
+            "使用道具",
         ):
             self.assertIn(token, plain)
+        r1_row: str = (
+            "R1\n出价\n¥120,000\n¥1,200,000\n¥1,000,000\n二格均价仪器"
+        )
+        r2_row: str = "R2\n出价\n¥150,000\n¥400,000\n¥400,000\n大型鉴定仪器"
+        self.assertIn(r1_row, plain)
+        self.assertIn(r2_row, plain)
+        self.assertLess(plain.index(r1_row), plain.index(r2_row))
 
-        # 累计网格（5 条，完整逐项）
+        # 最终真值只列名称、价值、品质；按结算真值顺序（存储后排序：31、21、11）。
         for token in (
-            "累计网格（grid，共 5 条）",
-            "碧波天垂（#4）",
-            "金锦鲤雕像（#1）",
-            "Pendragon模型（#2）",
-            "「永恒之心」（#7）",
-            "未知藏品（#0）",
-            "展示格：行 6，列 5（轮廓未知）",
-            "3×3",
-            "¥300,000",
-        ):
-            self.assertIn(token, plain)
-
-        # 道具决策 + 条件评估 + 道具动作
-        for token in (
-            "道具决策（instrument_decision）",
-            "策略模式（mode）",
-            "条件使用（conditional）",
-            "命中分支（branch）",
-            "候补（fallback）",
-            "选用道具（chosen）",
-            "有（见下方“条件评估”）",
-            "条件评估",
-            "评估回合（round_no）",
-            "0（无上一回合）",
-            "任一满足（或）（any）",
-            "整体是否满足（satisfied）",
-            "上一回合总格数（total_cells）",
-            "总格数是否精确（total_cells_precise）",
-            "108",
-            "规则索引（rule_index）",
-            "存在轮廓（shape_exists）",
-            "存在品质（quality_exists）",
-            "箱子为（box_is）",
-            "道具动作回执（1/1）",
-            "使用道具（use_instrument）",
-            "g1-r1-use-instrument",
-            "已发送（sent）",
-            "100.250 秒",
-            "已确认（confirmed）",
-            "效果已确认（effect_confirmed）",
-        ):
-            self.assertIn(token, plain)
-
-        # 估价
-        for token in (
-            "估价（valuation）",
-            "点估计价格（price_estimate）",
-            "¥900,000",
-            "分布均值（mean）",
-            "¥880,000",
-            "¥700,000",
-            "¥780,000",
-            "¥860,000",
-            "¥950,000",
-            "¥1,100,000",
-            "点估计方法（point_method）",
-            "mean",
-            "config_alpha",
-            "已知价值（known_value）",
-            "¥420,000",
-            "未知部分期望价值（unknown_expected_value）",
-            "¥460,000",
-            "可靠（ok）",
-        ):
-            self.assertIn(token, plain)
-
-        # 举报检查
-        for token in (
-            "举报检查（report_check）",
-            "是否执行（performed）",
-            "等级读数（levels）",
-            "3（小满）、0（阿青）",
-            "0（已退出）",
-            "剩余时间不足（insufficient_time）",
-        ):
-            self.assertIn(token, plain)
-
-        # 出价（模型建议）vs 退出决策 vs 最终出价计划
-        for token in (
-            "出价决策（bidding，模型建议）",
-            "模型建议出价（bid_decision）",
-            "¥1,200,000",
-            "模型建议退出（suggest_exit）",
-            "出价意图（intent）",
-            "竞得（win）",
-            "坚持（stick）",
-            "退出策略（strategy）",
-            "退出阈值（threshold）",
-            "¥50,000",
-            "请求退出（requested）",
-            "系统估价未低于阈值（threshold_not_met）",
-            "原始出价（original_bid）",
-            "最终出价（final_bid）",
-            "是否允许出价（allowed）",
-            "是否因资产上限被截断（clamped_by_assets）",
-            "拒绝原因（rejection）",
-            "模型建议 ¥1,200,000 → 最终出价 ¥1,000,000（已调整）。",
-            "最终出价与模型建议一致：¥400,000。",
-        ):
-            self.assertIn(token, plain)
-
-        # 所有 bid_actions（R1 六条、R2 三条）
-        for token in (
-            "出价动作（bid_actions，共 6 条）",
-            "出价动作 1/6",
-            "出价动作 6/6",
-            "g1-r1-clear-not-sent",
-            "g1-r1-clear-1",
-            "g1-r1-enter-uncertain",
-            "g1-r1-clear-2",
-            "g1-r1-enter-final",
-            "g1-r1-submit",
-            "窗口不在前台",
-            "金额回读不一致",
-            "未发送（not_sent）",
-            "不确定是否发送（uncertain）",
-            "失败（failed）",
-            "无账本记录",
-            "出价动作（bid_actions，共 3 条）",
-            "g1-r2-clear",
-            "g1-r2-enter",
-            "g1-r2-submit",
-            "退出动作（exit_actions，共 0 条）",
-            "无退出动作记录。",
-        ):
-            self.assertIn(token, plain)
-
-        # R2：不同枚举/降级估价/未执行举报/道具动作
-        for token in (
-            "降级（degraded）",
-            "median",
-            "大型鉴定仪器",
-            "整体是否满足（satisfied）",
-            "模型建议退出（suggest_exit）",
-        ):
-            self.assertIn(token, plain)
-
-        # 最终真值网格：按结算 final_grid（存储后按位置排序：31、21、11）
-        for token in (
-            "五、最终真值网格",
-            "最终真值网格（settlement.final_grid，共 3 条",
-            "K01模型（#31）",
-            "家用游戏机（#21）",
-            "未知门禁卡（#11）",
+            "真值藏品（3 件）",
+            "藏品名称",
+            "价值",
+            "品质",
+            "K01模型",
+            "家用游戏机",
+            "未知门禁卡",
             "¥1,080,000",
             "¥90,000",
-            "2×2",
-            "行 0，列 0",
-            "展示格：行 0，列 1（轮廓未知）",
-            "行 5，列 0",
-            "来自结算页真值，不是末回合累计网格",
+            "未知",
+            "红色",
+            "白色",
+            "绿色",
         ):
             self.assertIn(token, plain)
-        # 真值顺序：31 在 21 前、21 在 11 前
-        self.assertLess(plain.index("K01模型（#31）"), plain.rindex("家用游戏机（#21）"))
+        self.assertLess(plain.index("K01模型"), plain.index("家用游戏机"))
+        self.assertLess(plain.index("家用游戏机"), plain.index("未知门禁卡"))
+
+        # 不再转储过程网格、回合四件套、动作回执、估价分布或旧口径说明。
+        for token in (
+            "累计网格",
+            "最终真值网格",
+            "settlement.final_grid",
+            "轮廓",
+            "坐标",
+            "序号",
+            "道具决策",
+            "条件评估",
+            "举报检查",
+            "出价动作",
+            "退出动作",
+            "p10",
+            "p90",
+            "模型建议 ¥1,200,000 →",
+            "来自结算页真值",
+            "不是末回合累计网格",
+        ):
+            self.assertNotIn(token, plain)
 
     def test_exited_detail_has_no_fake_settlement_or_truth(self) -> None:
         record: GameRecord = self._stored(GAME_E)
-        plain: str = _plain_text_from_html(
-            render_game_detail(record, self.catalog, local_tz=LOCAL_TZ)
-        )
+        plain: str = _detail_plain_for(record, self.catalog, self.options)
+        self.assertEqual(plain.count(EXITED_NOTICE_TOKEN), 1)
         for token in (
-            "退出（无结算、无真值）",
-            SETTLEMENT_TOKEN,
-            "无（退出局不结算）",
-            "退出局无真值网格",
-            "无估价记录（本回合未进入估价，或为退出回合）。",
-            "第 2 回合（R2）— 已退出（exited）",
-            "本回合以退出结束：不进入最终出价；退出局无结算、无真值。",
-            "模型建议退出（model_suggested）",
-            "按模型建议退出（model_suggestion）",
-            "无最终出价计划（退出回合不进入最终出价，未生成出价计划）。",
-            "仅作为建议记录，不是实际出价。",
-            "模型建议出价（bid_decision）",
-            "¥50,000",
-            "退出动作 1/2",
-            "退出动作 2/2",
-            "g2-r2-open-exit",
-            "g2-r2-confirm-exit",
-            "打开退出确认（open_exit_confirm）",
-            "确认退出（confirm_exit）",
-            "退出动作（exit_actions，共 2 条）",
-            "退出局无真值网格：退出局不结算，不展示也不统计最终真值藏品。",
-            "未观测（None，不能解读为未使用）",
+            "对局详情",
+            "结果\n退出",
+            "开始时间",
+            "2026-12-19 23:50",
+            "完成时间",
+            "2026-12-20 00:30",
+            EXITED_NOTICE_TOKEN,
+            "对局设置",
+            "估价模型",
+            "单格均价",
+            "估价配置",
+            "标准",
+            "出价模型",
+            "简单线性",
+            "关键回合",
+            "R1\n出价\n¥120,000\n¥1,200,000\n¥1,000,000\n二格均价仪器",
+            "R2\n退出 · 模型建议退出\n¥150,000\n¥50,000（建议退出）\n—\n—",
         ):
             self.assertIn(token, plain)
-        # 退出局没有结算金额行，也没有“0 收益”冒充数据
         for forbidden in (
-            "成交价（deal_price）",
-            "实际价值（actual_value）",
-            "收益（profit_loss",
-            "奖励金（bonus）",
-            "结算（settlement）",
-            "0 收益",
-            "最终真值网格（settlement.final_grid",
-            "K01模型（#31）",
+            "购买方",
+            "成交价",
+            "实际价值",
+            "收益",
+            "奖励金",
+            "藏品名称",
+            "品质",
+            "真值藏品（",
+            "K01模型",
+            "未知门禁卡",
+            "¥0",
+            "+¥",
+            "-¥",
+            _OLD_EXITED_TOKEN,
+            "最终真值网格",
+            "退出局无真值网格",
+            "g2-r2-confirm-exit",
+            "exit_actions",
+            "final_bid_plan",
+            "本回合以退出结束",
         ):
             self.assertNotIn(forbidden, plain)
-        # R2（退出回合）没有出价提交动作与最终出价计划；R1 仍保留真实提交记录
-        r2_start: int = plain.index("第 2 回合（R2）")
-        r2_plain: str = plain[r2_start:]
-        self.assertIn("无出价动作记录。", r2_plain)
-        self.assertIn("无最终出价计划（退出回合不进入最终出价，未生成出价计划）。", r2_plain)
-        self.assertNotIn("提交出价（submit_bid）", r2_plain)
-        self.assertNotIn("g2-r2-submit", r2_plain)
-        self.assertIn("提交出价（submit_bid）", plain[:r2_start])
-        self.assertIn("g1-r1-submit", plain[:r2_start])
 
     def test_minimal_round_one_exit_detail(self) -> None:
         record: GameRecord = make_round_one_exit_record()
-        plain: str = _plain_text_from_html(
-            render_game_detail(record, self.catalog, local_tz=LOCAL_TZ)
-        )
+        plain: str = _detail_plain_for(record, self.catalog, self.options)
+        self.assertEqual(plain.count(EXITED_NOTICE_TOKEN), 1)
         for token in (
-            "退出（无结算、无真值）",
-            SETTLEMENT_TOKEN,
-            "第 1 回合（R1）— 已退出（exited）",
-            "无出价决策记录（本回合未进入出价）。",
-            "无最终出价计划（退出回合不进入最终出价，未生成出价计划）。",
-            "无道具动作记录（未使用道具、策略未命中或动作未发送）。",
-            "无举报检查记录（本回合未进入举报检查）。",
-            "无估价记录（本回合未进入估价，或为退出回合）。",
-            "退出动作 1/2",
-            "退出动作 2/2",
-            "g-r1-exit-open",
-            "g-r1-exit-confirm",
-            "道具跳过原因（instrument_skip_reason）",
-            "策略未启用（不使用道具）（policy_disabled）",
-            "退出局无真值网格",
-            "无条件评估记录（本回合非条件策略，或策略未启用）。",
+            "对局详情",
+            "结果\n退出",
+            "开始时间",
+            "完成时间",
+            EXITED_NOTICE_TOKEN,
+            "对局设置",
+            "场地",
+            "珊瑚场",
+            "估价模型",
+            "单格均价",
+            "估价配置",
+            "标准",
+            "出价模型",
+            "简单线性",
+            "关键回合",
+            "R1\n退出 · 模型建议退出\n¥120,000\n建议退出\n—\n—",
         ):
             self.assertIn(token, plain)
         for forbidden in (
-            "成交价（deal_price）",
-            "实际价值（actual_value）",
-            "奖励金（bonus）",
-            "最终真值网格（settlement.final_grid",
-            "0 收益",
+            "购买方",
+            "成交价",
+            "实际价值",
+            "收益",
+            "奖励金",
+            "藏品名称",
+            "品质",
+            "真值藏品（",
+            "¥0",
+            "无出价决策记录",
+            "无最终出价计划",
+            "无道具动作记录",
+            "无估价记录",
+            "无举报检查记录",
+            "无条件评估记录",
+            "g-r1-exit-open",
+            "g-r1-exit-confirm",
         ):
             self.assertNotIn(forbidden, plain)
 
-    def test_dark_buff_note_explains_rank_history_not_amounts(self) -> None:
-        record: GameRecord = self._stored(GAME_D)
-        plain: str = _plain_text_from_html(
-            render_game_detail(record, self.catalog, local_tz=LOCAL_TZ)
-        )
-        self.assertIn(
-            "本回合场地 buff 为“天黑了”：对手出价历史存的是名次（0..4，可并列），"
-            "不是金额；本人实际出价金额见最终出价计划与动作。",
-            plain,
-        )
-        # 天黑了时出价历史按原值（名次/占位）展示，不用金额千分位
-        self.assertIn("R1=300000", plain)
-        self.assertNotIn("R1=300,000", plain)
-        # 仍展示快照里的场地 buff 原值
-        self.assertIn("天黑了", plain)
-
-    def test_six_round_detail_lists_all_rounds(self) -> None:
+    def test_six_round_detail_lists_compact_round_rows(self) -> None:
         record: GameRecord = make_six_round_record()
-        plain: str = _plain_text_from_html(
-            render_game_detail(record, self.catalog, local_tz=LOCAL_TZ)
-        )
-        self.assertIn("四、每回合结构化数据（共 6 回合）", plain)
+        plain: str = _detail_plain_for(record, self.catalog, self.options)
         for round_no in range(1, 7):
-            self.assertIn(f"第 {round_no} 回合（R{round_no}）", plain)
-        self.assertEqual(plain.count("最终快照（final_snapshot）"), 6)
-        self.assertEqual(plain.count("道具决策（instrument_decision）"), 6)
-        self.assertIn(
-            "第 6 回合（R6）— 出价已确认（bid_confirmed）", plain
-        )
-        self.assertIn("该回合阈值为 0（未启用）（threshold_disabled）", plain)
-        self.assertIn("不使用道具（none）", plain)
-        self.assertIn("他人获胜（other_won）", plain)
-        self.assertIn("最终真值网格（settlement.final_grid，共 3 条", plain)
-        # 无估价/无举报/无道具动作的简化回合也有明确占位，不伪造
-        self.assertIn("无道具动作记录（未使用道具、策略未命中或动作未发送）。", plain)
-        self.assertIn("无估价记录（本回合未进入估价，或为退出回合）。", plain)
+            self.assertIn(f"R{round_no}\n", plain)
+        self.assertIn("R6\n出价\n¥150,000\n¥400,000\n¥400,000\n—", plain)
+        self.assertIn("真值藏品（3 件）", plain)
+        self.assertNotIn("最终快照", plain)
+        self.assertNotIn("道具决策", plain)
+        self.assertNotIn("第 6 回合", plain)
+        self.assertEqual(plain.count("已退出，无结算与真值藏品"), 0)
 
-    def test_provenance_none_explicitly_not_collected(self) -> None:
-        record: GameRecord = make_no_provenance_record()
-        self.assertIsNone(record.config.provenance)
-        plain: str = _plain_text_from_html(
-            render_game_detail(record, self.catalog, local_tz=LOCAL_TZ)
-        )
-        self.assertIn(NO_PROVENANCE_TOKEN, plain)
-        self.assertIn("provenance 为空", plain)
-        self.assertIn("不使用当前默认值或当前图鉴信息替代", plain)
+    def test_detail_omits_backend_dump_and_technical_ids(self) -> None:
+        record: GameRecord = self._stored(GAME_A)
+        plain: str = _detail_plain_for(record, self.catalog, self.options)
         for forbidden in (
-            "应用版本（app_version）",
-            "估价模型参数快照（valuation_model）",
-            "出价模型参数快照（bidding_model）",
-            "权重摘要（weights_digest）",
-            "0.1.0-p5-test",
+            "RunConfig",
+            "RunProvenance",
+            "run_id",
+            "game_id",
+            "game_index",
+            "end_kind",
+            "provenance",
+            "final_snapshot",
+            "players",
+            "infos",
+            "settlement.final_grid",
+            "instrument_decision",
+            "condition_evaluation",
+            "bid_actions",
+            "exit_actions",
+            "final_bid_plan",
+            "attempt_id",
+            "ledger_status",
+            "effect_confirmed",
+            "dispatch_status",
+            "point_method",
+            "known_value",
+            "unknown_expected_value",
+            "reliability",
+            "checkpoint",
+            "ActionKind",
+            "config_alpha",
+            "single_cell_average",
+            "simple_linear",
+            "standard",
+            "参数数量",
+            _OLD_PROVENANCE_TOKEN,
+            "运行溯源",
+            "运行配置",
+            "每回合结构化数据",
+            "累计网格",
+            "最终真值网格",
+            "玩家（",
+            "情报（",
+            "道具决策",
+            "条件评估",
+            "道具动作",
+            "举报检查",
+            "出价决策",
+            "退出决策",
+            "最终出价计划",
+            "出价动作",
+            "退出动作",
+            "（settled）",
+            "（other_won）",
+            "（bid_confirmed）",
+            "（exited）",
+            "（model_suggested）",
+            "winner_name",
+            "deal_price",
+            "profit_loss",
+            "actual_value",
+            "bonus",
+            "来自结算页真值",
+            "不是末回合累计网格",
+            "不把缺失值显示为 0",
+            "正数为盈利",
+            "g1-r1-submit",
+            "g1-r1-enter-uncertain",
         ):
             self.assertNotIn(forbidden, plain)
-        # 仍展示本局配置里实际保存的模型 ID，而不是当成参数快照
-        self.assertIn("single_cell_average", plain)
-        self.assertIn("simple_linear", plain)
+
+    def test_detail_without_provenance_has_no_collection_notice(self) -> None:
+        record: GameRecord = make_no_provenance_record()
+        plain: str = _detail_plain_for(record, self.catalog, self.options)
+        for token in (
+            _OLD_PROVENANCE_TOKEN,
+            "provenance",
+            "RunProvenance",
+            "应用版本",
+            "权重摘要",
+            "参数数量",
+            "参数快照",
+        ):
+            self.assertNotIn(token, plain)
+        for token in (
+            "对局详情",
+            "购买方",
+            "单格均价",
+            "标准",
+            "简单线性",
+            "关键回合",
+            "真值藏品（3 件）",
+        ):
+            self.assertIn(token, plain)
 
     def test_render_escapes_untrusted_record_and_catalog_text(self) -> None:
         record: GameRecord = self._stored(GAME_A)
         settlement: SettlementObservation | None = record.settlement
         if settlement is None:
             raise AssertionError("夹具 A 缺少 settlement")
-        round1: RoundRecord = record.rounds[0]
-        action: ActionRecord | None = round1.instrument_action
-        if action is None:
-            raise AssertionError("夹具 R1 缺少 instrument_action")
-        bad_game_id: str = '<script>alert("gid")</script>'
-        bad_winner: str = "<img src=x onerror=alert(1)>胜者"
-        bad_player: str = "<b>坏人</b>"
-        bad_error: str = '<script>alert("x")</script>'
-        players: tuple[Player, ...] = round1.final_snapshot.players
-        bad_snapshot: RoundObservation = replace(
-            round1.final_snapshot,
-            players=(replace(players[0], name=bad_player),) + players[1:],
-        )
-        bad_action: ActionRecord = replace(
-            action, receipt=replace(action.receipt, error=bad_error)
-        )
-        bad_round: RoundRecord = replace(
-            round1, final_snapshot=bad_snapshot, instrument_action=bad_action
-        )
-        bad_record: GameRecord = replace(
-            record,
-            game_id=bad_game_id,
-            settlement=replace(settlement, winner_name=bad_winner),
-            rounds=(bad_round,) + record.rounds[1:],
-        )
-        html_text: str = render_game_detail(bad_record, self.catalog, local_tz=LOCAL_TZ)
-        for raw in (
-            bad_game_id,
-            bad_winner,
-            bad_player,
-            bad_error,
-            "<script>",
-            "<img src=x",
-            "<b>坏人</b>",
-        ):
-            self.assertNotIn(raw, html_text)
-        for escaped in (
-            html_lib.escape(bad_game_id, quote=True),
-            html_lib.escape(bad_winner, quote=True),
-            html_lib.escape(bad_player, quote=True),
-            html_lib.escape(bad_error, quote=True),
-        ):
-            self.assertIn(escaped, html_text)
-        plain: str = _plain_text_from_html(html_text)
-        for literal in (bad_game_id, bad_winner, bad_player, bad_error):
-            self.assertIn(literal, plain)
-
-        # 图鉴名称同样必须转义
         item31: CatalogItem | None = next(
             (item for item in self.catalog.items if item.item_id == 31), None
         )
         if item31 is None:
             raise AssertionError("图鉴缺少 item_id=31")
+        bad_winner: str = '<img src=x onerror=alert(1)>购买方'
+        bad_model: str = '<script>alert("model")</script>'
+        bad_config: str = "<b>配置</b>"
+        bad_bidding: str = "<i>出价模型</i>"
+        bad_catalog_name: str = '<script>alert("catalog")</script>'
         bad_catalog: JsonCatalog = JsonCatalog(
-            [replace(item31, name='<script>alert("catalog")</script>')]
+            [replace(item31, name=bad_catalog_name)]
         )
-        catalog_plain: str = _plain_text_from_html(
-            render_game_detail(record, bad_catalog, local_tz=LOCAL_TZ)
+        bad_record: GameRecord = replace(
+            record,
+            settlement=replace(settlement, winner_name=bad_winner),
         )
-        # 纯文本里应显示字面文本；HTML 源码中则必须是转义实体
-        self.assertIn('<script>alert("catalog")</script>', catalog_plain)
-        # 上述断言只看纯文本字面；HTML 中必须为转义实体
-        catalog_html: str = render_game_detail(record, bad_catalog, local_tz=LOCAL_TZ)
-        self.assertNotIn("<script>alert", catalog_html)
-        self.assertIn("&lt;script&gt;alert(&quot;catalog&quot;)&lt;/script&gt;", catalog_html)
+        html_text: str = render_game_detail(
+            bad_record,
+            bad_catalog,
+            local_tz=LOCAL_TZ,
+            valuation_model_label=bad_model,
+            valuation_config_label=bad_config,
+            bidding_model_label=bad_bidding,
+        )
+        for raw in (
+            bad_winner,
+            bad_model,
+            bad_config,
+            bad_bidding,
+            bad_catalog_name,
+            "<script>",
+            "<img src=x",
+            "<b>配置</b>",
+            "<i>出价模型</i>",
+        ):
+            self.assertNotIn(raw, html_text)
+        for escaped in (
+            html_lib.escape(bad_winner, quote=True),
+            html_lib.escape(bad_model, quote=True),
+            html_lib.escape(bad_config, quote=True),
+            html_lib.escape(bad_bidding, quote=True),
+            html_lib.escape(bad_catalog_name, quote=True),
+        ):
+            self.assertIn(escaped, html_text)
+        plain: str = _plain_text_from_html(html_text)
+        for literal in (
+            bad_winner,
+            bad_model,
+            bad_config,
+            bad_bidding,
+            bad_catalog_name,
+        ):
+            self.assertIn(literal, plain)
+        self.assertIn("购买方", plain)
+        for token in ("老周", "K01模型", "单格均价", "标准", "简单线性"):
+            self.assertNotIn(token, plain)
 
     def test_unknown_catalog_ids_are_not_guessed(self) -> None:
         record: GameRecord = self._stored(GAME_A)
         only_first: JsonCatalog = JsonCatalog([self.catalog.items[0]])
-        plain: str = _plain_text_from_html(
-            render_game_detail(record, only_first, local_tz=LOCAL_TZ)
+        plain: str = _detail_plain_for(record, only_first, self.options)
+        for token in ("#31 未知藏品", "#21 未知藏品", "#11 未知藏品"):
+            self.assertIn(token, plain)
+        self.assertNotIn("K01模型", plain)
+
+        settlement: SettlementObservation | None = record.settlement
+        if settlement is None:
+            raise AssertionError("夹具 A 缺少 settlement")
+        zero_item = replace(settlement.final_grid[0], item_id=0, value=0)
+        zero_record: GameRecord = replace(
+            record,
+            settlement=replace(settlement, final_grid=(zero_item,)),
         )
-        self.assertIn("#31 未知藏品", plain)
-        self.assertIn("#21 未知藏品", plain)
-        self.assertIn("#11 未知藏品", plain)
-        self.assertIn("未知藏品（#0）", plain)
+        zero_plain: str = _detail_plain_for(zero_record, self.catalog, self.options)
+        self.assertIn("#0 未知藏品", zero_plain)
+        self.assertIn("未知", zero_plain)
 
     def test_render_notice_escapes_html(self) -> None:
         html_text: str = render_notice("<b>标题</b>", "<script>alert(1)</script>")
@@ -1139,8 +1045,9 @@ class TestHistoryPage(_PageTestBase):
         self.assertEqual(header_texts, list(GAME_TABLE_HEADERS))
         self.assertEqual(self._row_ids(table), list(MAIN_RESULT_ORDER))
 
-        # 默认筛选为不限：总览/分页/行数一致
-        self.assertEqual(self._summary_text(page), "共 5 局 · 第 1 / 1 页 · 每页 20 条")
+        # 默认筛选为不限：摘要只留总数，页码/页大小独立在分页工具栏
+        self.assertEqual(self._summary_text(page), "共 5 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
         self.assertEqual(self._error_text(page), "")
         self.assertFalse(self._label(page, "error_label").isVisible())
         self.assertFalse(self._button(page, "previous_button").isEnabled())
@@ -1175,7 +1082,8 @@ class TestHistoryPage(_PageTestBase):
         if first_item is None:
             raise AssertionError("首行缺少第 0 列")
         self.assertEqual(first_item.data(Qt.ItemDataRole.UserRole), GAME_C)
-        self.assertIn("game_id：", first_item.toolTip())
+        self.assertEqual(first_item.toolTip(), "")
+        self.assertEqual(table.toolTip(), "")
 
         # 只读/整行选择
         self.assertEqual(table.editTriggers(), QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -1222,6 +1130,7 @@ class TestHistoryPage(_PageTestBase):
         # 未选行：详情提示
         self.assertIn(DETAIL_PLACEHOLDER_TEXT, self._detail_plain(page))
         self.assertEqual(self._browser(page).toPlainText().strip() != "", True)
+        self.assertEqual(self._browser(page).toolTip(), "")
 
         # 真值藏品统计（同筛选全部匹配对局；未知 id 显示“#999 未知藏品”）
         occ_table: QTableWidget = self._table(page, "occurrences_table")
@@ -1233,13 +1142,117 @@ class TestHistoryPage(_PageTestBase):
         self.assertEqual(
             occ_rows,
             [
-                ["11", catalog_names[11], "4", "4"],
-                ["21", catalog_names[21], "4", "4"],
-                ["31", catalog_names[31], "4", "4"],
-                ["999", "#999 未知藏品", "1", "1"],
+                [catalog_names[11], "4", "4"],
+                [catalog_names[21], "4", "4"],
+                [catalog_names[31], "4", "4"],
+                ["#999 未知藏品", "1", "1"],
             ],
         )
-        self.assertIn("共 4 种真值藏品", self._label(page, "occurrences_label").text())
+        self.assertEqual(self._label(page, "occurrences_label").text(), "4 种 · 13 件")
+        self.assertEqual(occ_table.toolTip(), "")
+
+    def test_compact_filter_layout_and_pager_toolbar(self) -> None:
+        page: HistoryPage = self._page()
+        page.resize(1120, 700)
+        self.app.processEvents()
+
+        filter_frame: QFrame | None = page.findChild(QFrame, "history_filter")
+        if filter_frame is None:
+            raise AssertionError("缺少 history_filter 容器")
+        self.assertEqual(filter_frame.objectName(), "history_filter")
+        filter_layout = filter_frame.layout()
+        self.assertIsNotNone(filter_layout)
+        if filter_layout is None:
+            return
+        # 四行筛选；按钮行已取消，刷新移到分页工具栏。
+        self.assertEqual(filter_layout.count(), 4)
+        self.assertIsNone(filter_frame.findChild(QPushButton, "refresh_button"))
+        filter_button_texts: list[str] = [
+            button.text() for button in filter_frame.findChildren(QPushButton)
+        ]
+        self.assertIn("查询", filter_button_texts)
+        self.assertIn("重置", filter_button_texts)
+        self.assertNotIn("刷新", filter_button_texts)
+        self.assertEqual(self._button(page, "refresh_button").text(), "刷新")
+
+        # 1120 宽下所有直接子控件都在筛选容器可见范围内，无水平溢出。
+        for child in filter_frame.findChildren(QWidget):
+            if child.parentWidget() is filter_frame:
+                self.assertGreaterEqual(child.geometry().left(), 0)
+                self.assertLessEqual(
+                    child.geometry().right(), filter_frame.width() - 1
+                )
+        filter_labels: list[str] = [
+            label.text() for label in filter_frame.findChildren(QLabel)
+        ]
+        self.assertIn("场地效果", filter_labels)
+        self.assertNotIn("场地 buff", filter_labels)
+
+        # 紧凑固定宽度，且日期输入仍是 QDateEdit、金额仍是 QLineEdit。
+        for name in (
+            "finished_from_date",
+            "finished_to_date",
+            "started_from_date",
+            "started_to_date",
+        ):
+            self.assertEqual(self._date_edit(page, name).width(), 114)
+        for name in (
+            "deal_price_min_edit",
+            "deal_price_max_edit",
+            "actual_value_min_edit",
+            "actual_value_max_edit",
+            "profit_loss_min_edit",
+            "profit_loss_max_edit",
+        ):
+            self.assertEqual(self._line_edit(page, name).width(), 88)
+        self.assertEqual(self._combo(page, "valuation_model_combo").width(), 176)
+        self.assertEqual(self._combo(page, "valuation_config_combo").width(), 160)
+        self.assertEqual(self._combo(page, "bidding_model_combo").width(), 160)
+
+        # 摘要只保留总数；分页信息全部在工具栏。
+        self.assertEqual(self._summary_text(page), "共 5 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
+        self.assertEqual(
+            self._combo(page, "page_size_combo").currentText(), "20 条/页"
+        )
+
+        # 用户可见控件不再带解释性长 tooltip 或内部 ID。
+        for name in (
+            "finished_from_date",
+            "finished_to_date",
+            "started_from_date",
+            "started_to_date",
+            "venue_combo",
+            "assistant_combo",
+            "box_combo",
+            "buff_combo",
+            "outcome_combo",
+            "valuation_model_combo",
+            "valuation_config_combo",
+            "bidding_model_combo",
+            "deal_price_min_edit",
+            "deal_price_max_edit",
+            "actual_value_min_edit",
+            "actual_value_max_edit",
+            "profit_loss_min_edit",
+            "profit_loss_max_edit",
+            "query_button",
+            "reset_button",
+            "refresh_button",
+            "page_size_combo",
+            "previous_button",
+            "next_button",
+            "table",
+            "detail_browser",
+            "occurrences_table",
+            "summary_label",
+            "page_label",
+            "occurrences_label",
+        ):
+            widget: QWidget | None = page.findChild(QWidget, name)
+            if widget is None:
+                raise AssertionError(f"缺少控件：{name}")
+            self.assertEqual(widget.toolTip(), "", name)
 
     def test_empty_library_shows_empty_state_not_error(self) -> None:
         empty_records: tuple[GameRecord, ...] = ()
@@ -1250,6 +1263,7 @@ class TestHistoryPage(_PageTestBase):
         page: HistoryPage = self._page(service=empty_service)
         self.assertEqual(self._table(page).rowCount(), 0)
         self.assertEqual(self._summary_text(page), EMPTY_RESULT_TEXT)
+        self.assertEqual(self._page_text(page), "第 0 / 0 页")
         self.assertEqual(self._error_text(page), "")
         self.assertFalse(self._label(page, "error_label").isVisible())
         self.assertEqual(
@@ -1262,56 +1276,100 @@ class TestHistoryPage(_PageTestBase):
         # 再次查询/刷新仍保持空态，不会变成错误或崩溃
         self._query(page)
         self.assertEqual(self._summary_text(page), EMPTY_RESULT_TEXT)
+        self.assertEqual(self._page_text(page), "第 0 / 0 页")
         self.assertEqual(self._error_text(page), "")
         page.refresh()
         self.app.processEvents()
         self.assertEqual(self._summary_text(page), EMPTY_RESULT_TEXT)
+        self.assertEqual(self._page_text(page), "第 0 / 0 页")
         self.assertEqual(self._table(page).rowCount(), 0)
 
-    def test_row_selection_renders_rich_detail_and_missing_rows_are_clear(self) -> None:
+    def test_row_selection_renders_compact_detail_and_clears_errors(self) -> None:
         page: HistoryPage = self._page()
         self._select_game(page, GAME_A)
         plain: str = self._detail_plain(page)
         self.assertEqual(self._error_text(page), "")
         for token in (
             "对局详情",
+            "对局摘要",
+            "他人获胜",
+            "开始时间",
+            "2026-12-20 11:55",
+            "完成时间",
+            "2026-12-20 12:05",
+            "购买方",
+            "老周",
+            "成交价",
+            "¥1,000,000",
+            "实际价值",
+            "¥1,080,000",
+            "收益",
+            "+¥80,000",
+            "奖励金",
+            "¥12,345",
+            "对局设置",
+            "珊瑚场",
+            "哈尼娅",
+            "高级泛用仪器组",
+            "单格均价",
+            "标准",
+            "简单线性",
+            "关键回合",
+            "二格均价仪器",
+            "大型鉴定仪器",
+            "真值藏品（3 件）",
+            "K01模型",
+            "未知门禁卡",
+        ):
+            self.assertIn(token, plain)
+        for forbidden in (
             GAME_A,
             RUN_ID,
-            "2026-12-20 12:05:30（UTC+08:00）",
-            "结算（settlement）",
-            "成交价（deal_price）",
-            "¥1,000,000",
-            "收益（profit_loss，正数为盈利、负数为亏损）",
-            "+¥80,000",
-            "+12.5%（budget_ratio=0.125）",
-            "估价模型参数快照（valuation_model）",
-            "出价模型参数快照（bidding_model）",
-            "第 1 回合（R1）— 出价已确认（bid_confirmed）",
-            "模型建议 ¥1,200,000 → 最终出价 ¥1,000,000（已调整）。",
+            "UTC",
+            "single_cell_average",
+            "simple_linear",
+            "standard",
+            "config_alpha",
+            "RunConfig",
+            "RunProvenance",
             "g1-r1-enter-uncertain",
             "金额回读不一致",
-            "最终真值网格（settlement.final_grid，共 3 条",
+            "结算（settlement）",
+            "成交价（deal_price）",
+            "收益（profit_loss",
+            "+12.5%",
             "K01模型（#31）",
             "未知门禁卡（#11）",
         ):
-            self.assertIn(token, plain)
-        # 有 provenance 时全部模型参数都在详情中
-        record: GameRecord = self._stored(GAME_A)
-        provenance: RunProvenance | None = record.config.provenance
-        if provenance is None:
-            raise AssertionError("夹具 A 应带 provenance")
-        for snapshot in (provenance.valuation_model, provenance.bidding_model):
-            for parameter in snapshot.parameters:
-                self.assertIn(parameter.name, plain)
-                self.assertIn(format_model_parameter_value(parameter), plain)
+            self.assertNotIn(forbidden, plain)
 
         # 点击退出行：退出不伪造结算、不展示真值
         self._select_game(page, GAME_E)
         exit_plain: str = self._detail_plain(page)
-        self.assertIn("退出（无结算、无真值）", exit_plain)
-        self.assertIn("g2-r2-confirm-exit", exit_plain)
-        self.assertNotIn("成交价（deal_price）", exit_plain)
-        self.assertNotIn("奖励金（bonus）", exit_plain)
+        self.assertEqual(exit_plain.count(EXITED_NOTICE_TOKEN), 1)
+        for token in (
+            "结果\n退出",
+            EXITED_NOTICE_TOKEN,
+            "R1\n出价\n¥120,000\n¥1,200,000\n¥1,000,000\n二格均价仪器",
+            "R2\n退出 · 模型建议退出\n¥150,000\n¥50,000（建议退出）\n—\n—",
+        ):
+            self.assertIn(token, exit_plain)
+        for forbidden in (
+            "购买方",
+            "成交价",
+            "实际价值",
+            "收益",
+            "奖励金",
+            "藏品名称",
+            "品质",
+            "真值藏品（",
+            "g2-r2-confirm-exit",
+            _OLD_EXITED_TOKEN,
+            "¥0",
+            "+¥",
+            "-¥",
+        ):
+            self.assertNotIn(forbidden, exit_plain)
         self.assertEqual(self._error_text(page), "")
 
         # 点回正常行：详情刷新且错误保持清空
@@ -1319,8 +1377,11 @@ class TestHistoryPage(_PageTestBase):
         c_plain: str = self._detail_plain(page)
         self.assertIn("流拍", c_plain)
         self.assertIn("¥900,000", c_plain)
-        self.assertIn("未知门禁卡（#11）", c_plain)
+        self.assertIn("购买方\n无", c_plain)
+        self.assertIn("未知门禁卡", c_plain)
         self.assertIn("#999 未知藏品", c_plain)
+        self.assertIn("测试估价模型 Beta", c_plain)
+        self.assertNotIn("未知门禁卡（#11）", c_plain)
         self.assertEqual(self._error_text(page), "")
 
     def test_missing_detail_and_detail_read_error(self) -> None:
@@ -1332,7 +1393,8 @@ class TestHistoryPage(_PageTestBase):
         self._select_game(page, GAME_A)
         plain: str = self._detail_plain(page)
         self.assertIn("未找到对局", plain)
-        self.assertIn(GAME_A, plain)
+        self.assertIn("可能已被清理或不存在", plain)
+        self.assertNotIn(GAME_A, plain)
         self.assertEqual(self._error_text(page), "")
         self.assertEqual(self._table(page).rowCount(), 5)
 
@@ -1382,7 +1444,8 @@ class TestHistoryPage(_PageTestBase):
                 self.assertEqual(
                     self._row_ids(self._table(page)), expected, f"{combo_name}={combo_text}"
                 )
-                self.assertEqual(self._summary_text(page), f"共 {len(expected)} 局 · 第 1 / 1 页 · 每页 20 条")
+                self.assertEqual(self._summary_text(page), f"共 {len(expected)} 局")
+                self.assertEqual(self._page_text(page), "第 1 / 1 页")
                 self.assertEqual(self._error_text(page), "")
                 self.assertFalse(self._label(page, "error_label").isVisible())
 
@@ -1409,7 +1472,8 @@ class TestHistoryPage(_PageTestBase):
             "profit_loss_max_edit",
         ):
             self.assertEqual(self._line_edit(page, edit_name).text(), "", edit_name)
-        self.assertEqual(self._summary_text(page), "共 5 局 · 第 1 / 1 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 5 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
 
     def test_reset_clears_all_filter_kinds_and_error(self) -> None:
         page: HistoryPage = self._page()
@@ -1453,7 +1517,8 @@ class TestHistoryPage(_PageTestBase):
         self._select_combo(page, "outcome_combo", outcome_label(HistoryOutcome.OTHER_WON))
         self._query(page)
         self.assertEqual(self._row_ids(self._table(page)), [GAME_A])
-        self.assertEqual(self._summary_text(page), "共 1 局 · 第 1 / 1 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 1 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
 
         # 无结果：明确空态，不是错误态
         self._click(page, "reset_button")
@@ -1462,6 +1527,7 @@ class TestHistoryPage(_PageTestBase):
         self._query(page)
         self.assertEqual(self._table(page).rowCount(), 0)
         self.assertEqual(self._summary_text(page), EMPTY_RESULT_TEXT)
+        self.assertEqual(self._page_text(page), "第 0 / 0 页")
         self.assertEqual(self._error_text(page), "")
         self.assertFalse(self._label(page, "error_label").isVisible())
         self.assertEqual(self._label(page, "occurrences_label").text(), NO_OCCURRENCES_TEXT)
@@ -1473,9 +1539,10 @@ class TestHistoryPage(_PageTestBase):
         # 重置回到全部
         self._click(page, "reset_button")
         self.assertEqual(self._row_ids(self._table(page)), list(MAIN_RESULT_ORDER))
-        self.assertEqual(self._summary_text(page), "共 5 局 · 第 1 / 1 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 5 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
         self.assertIn(DETAIL_PLACEHOLDER_TEXT, self._detail_plain(page))
-        self.assertEqual(self._label(page, "occurrences_label").text(), "共 4 种真值藏品 · 累计出现 13 次（当前筛选的全部匹配对局，非仅当前页）")
+        self.assertEqual(self._label(page, "occurrences_label").text(), "4 种 · 13 件")
 
     def test_numeric_filters_boundaries_negative_profit_and_zero(self) -> None:
         page: HistoryPage = self._page()
@@ -1533,7 +1600,7 @@ class TestHistoryPage(_PageTestBase):
     def test_invalid_numeric_inputs_show_field_errors_and_keep_previous_results(self) -> None:
         page: HistoryPage = self._page()
         baseline: list[str] = list(MAIN_RESULT_ORDER)
-        baseline_summary: str = "共 5 局 · 第 1 / 1 页 · 每页 20 条"
+        baseline_summary: str = "共 5 局"
 
         def expect_error(edit_name: str, text: str, *tokens: str) -> None:
             edit: QLineEdit = self._line_edit(page, edit_name)
@@ -1670,10 +1737,14 @@ class TestHistoryPage(_PageTestBase):
         self._query(page)
         self.assertEqual(self._row_ids(self._table(page)), [GAME_A, GAME_D])
         occ_rows: list[list[str]] = self._occurrence_rows(page)
-        self.assertEqual([row[0] for row in occ_rows], ["11", "21", "31"])
-        self.assertEqual([row[2:] for row in occ_rows], [["2", "2"], ["2", "2"], ["2", "2"]])
+        catalog_names: dict[int, str] = {item.item_id: item.name for item in self.catalog.items}
+        self.assertEqual(
+            [row[0] for row in occ_rows],
+            [catalog_names[11], catalog_names[21], catalog_names[31]],
+        )
+        self.assertEqual([row[1:] for row in occ_rows], [["2", "2"], ["2", "2"], ["2", "2"]])
         self.assertEqual(self._table(page, "occurrences_table").rowCount(), 3)
-        self.assertIn("共 3 种真值藏品", self._label(page, "occurrences_label").text())
+        self.assertEqual(self._label(page, "occurrences_label").text(), "3 种 · 6 件")
 
         self._select_combo(page, "outcome_combo", outcome_label(HistoryOutcome.EXITED))
         self._query(page)
@@ -1714,6 +1785,7 @@ class TestHistoryPage(_PageTestBase):
         self.assertIn("模拟列表故障", message)
         self.assertTrue(self._label(page, "error_label").isVisible())
         self.assertEqual(self._summary_text(page), SUMMARY_ERROR_TEXT)
+        self.assertEqual(self._page_text(page), "第 0 / 0 页")
         self.assertEqual(self._table(page).rowCount(), 0)
         self.assertEqual(self._label(page, "occurrences_label").text(), OCCURRENCES_UNAVAILABLE_TEXT)
         self.assertEqual(self._table(page, "occurrences_table").rowCount(), 0)
@@ -1726,7 +1798,8 @@ class TestHistoryPage(_PageTestBase):
         self._click(page, "refresh_button")
         self.assertEqual(self._table(page).rowCount(), 5)
         self.assertEqual(self._row_ids(self._table(page)), list(MAIN_RESULT_ORDER))
-        self.assertIn("共 5 局", self._summary_text(page))
+        self.assertEqual(self._summary_text(page), "共 5 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
         self.assertEqual(self._error_text(page), "")
         self.assertFalse(self._label(page, "error_label").isVisible())
         self.assertEqual(self._table(page, "occurrences_table").rowCount(), 4)
@@ -1736,6 +1809,7 @@ class TestHistoryPage(_PageTestBase):
         self._query(page)
         self.assertTrue(self._error_text(page).startswith("查询历史失败："))
         self.assertEqual(self._summary_text(page), SUMMARY_ERROR_TEXT)
+        self.assertEqual(self._page_text(page), "第 0 / 0 页")
         self.assertEqual(self._table(page).rowCount(), 0)
         self.assertEqual(self._table(page, "occurrences_table").rowCount(), 0)
         self.assertEqual(self._label(page, "occurrences_label").text(), OCCURRENCES_UNAVAILABLE_TEXT)
@@ -1764,6 +1838,7 @@ class TestHistoryPage(_PageTestBase):
         self.assertGreater(len(message), len("查询历史失败："))
         self.assertTrue(self._label(healthy_page, "error_label").isVisible())
         self.assertEqual(self._summary_text(healthy_page), SUMMARY_ERROR_TEXT)
+        self.assertEqual(self._page_text(healthy_page), "第 0 / 0 页")
         self.assertEqual(self._table(healthy_page).rowCount(), 0)
         self.assertNotEqual(self._summary_text(healthy_page), EMPTY_RESULT_TEXT)
         self.assertEqual(self._label(healthy_page, "occurrences_label").text(), OCCURRENCES_UNAVAILABLE_TEXT)
@@ -1789,13 +1864,15 @@ class TestHistoryPage(_PageTestBase):
         self._select_combo(page, "outcome_combo", outcome_label(HistoryOutcome.EXITED))
         self._query(page)
         self.assertEqual(self._row_ids(self._table(page)), [GAME_E])
-        self.assertEqual(self._summary_text(page), "共 1 局 · 第 1 / 1 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 1 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
 
         save_records(self.store, (_make_new_exit_record(),))
         page.refresh()
         self.app.processEvents()
         self.assertEqual(self._row_ids(self._table(page)), ["game-history-e2", GAME_E])
-        self.assertEqual(self._summary_text(page), "共 2 局 · 第 1 / 1 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 2 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
         self.assertEqual(self._error_text(page), "")
 
         # 未提交的表单改动不参与 refresh（仍使用已生效的 EXITED 筛选）
@@ -1803,7 +1880,8 @@ class TestHistoryPage(_PageTestBase):
         page.refresh()
         self.app.processEvents()
         self.assertEqual(self._row_ids(self._table(page)), ["game-history-e2", GAME_E])
-        self.assertEqual(self._summary_text(page), "共 2 局 · 第 1 / 1 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 2 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
         self.assertEqual(self._combo(page, "outcome_combo").currentText(), "我方获胜")
 
         # 重置后看到全部 6 局（含新增的退出局）
@@ -1812,7 +1890,8 @@ class TestHistoryPage(_PageTestBase):
             self._row_ids(self._table(page)),
             ["game-history-e2", GAME_C, GAME_B, GAME_A, GAME_E, GAME_D],
         )
-        self.assertEqual(self._summary_text(page), "共 6 局 · 第 1 / 1 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 6 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
 
     def test_enter_key_in_numeric_field_triggers_query(self) -> None:
         page: HistoryPage = self._page()
@@ -1831,7 +1910,8 @@ class TestHistoryPage(_PageTestBase):
         page: HistoryPage = self._page(service=paging_service)
         table: QTableWidget = self._table(page)
         self.assertEqual(table.rowCount(), 20)
-        self.assertEqual(self._summary_text(page), "共 25 局 · 第 1 / 2 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 25 局")
+        self.assertEqual(self._page_text(page), "第 1 / 2 页")
         self.assertFalse(self._button(page, "previous_button").isEnabled())
         self.assertTrue(self._button(page, "next_button").isEnabled())
         page1_ids: list[str] = self._row_ids(table)
@@ -1855,7 +1935,8 @@ class TestHistoryPage(_PageTestBase):
                 "page-shell-01",
             ],
         )
-        self.assertEqual(self._summary_text(page), "共 25 局 · 第 2 / 2 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 25 局")
+        self.assertEqual(self._page_text(page), "第 2 / 2 页")
         self.assertTrue(self._button(page, "previous_button").isEnabled())
         self.assertFalse(self._button(page, "next_button").isEnabled())
         self.assertEqual(self._combo(page, "venue_combo").currentText(), Venue.SEA_SHELL.value)
@@ -1872,7 +1953,8 @@ class TestHistoryPage(_PageTestBase):
         self._select_combo(page, "page_size_combo", "50 条/页")
         self.assertEqual(self._combo(page, "page_size_combo").currentText(), "50 条/页")
         self.assertEqual(table.rowCount(), 25)
-        self.assertEqual(self._summary_text(page), "共 25 局 · 第 1 / 1 页 · 每页 50 条")
+        self.assertEqual(self._summary_text(page), "共 25 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
         self.assertFalse(self._button(page, "previous_button").isEnabled())
         self.assertFalse(self._button(page, "next_button").isEnabled())
         self.assertEqual(self._combo(page, "venue_combo").currentText(), Venue.SEA_SHELL.value)
@@ -1880,20 +1962,23 @@ class TestHistoryPage(_PageTestBase):
         # 现在点“查询”才应用海贝场筛选（22 局，每页仍 50 → 一页）
         self._query(page)
         self.assertEqual(table.rowCount(), 22)
-        self.assertEqual(self._summary_text(page), "共 22 局 · 第 1 / 1 页 · 每页 50 条")
+        self.assertEqual(self._summary_text(page), "共 22 局")
+        self.assertEqual(self._page_text(page), "第 1 / 1 页")
         self.assertFalse(self._button(page, "next_button").isEnabled())
 
         # 每页改回 20：海贝场 22 局 → 第 1 页 20 条、第 2 页 2 条
         self._select_combo(page, "page_size_combo", "20 条/页")
         self.assertEqual(table.rowCount(), 20)
-        self.assertEqual(self._summary_text(page), "共 22 局 · 第 1 / 2 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 22 局")
+        self.assertEqual(self._page_text(page), "第 1 / 2 页")
         self.assertTrue(self._button(page, "next_button").isEnabled())
         # 未提交的场地改为珊瑚场，再翻页仍按已生效的海贝场筛选
         self._select_combo(page, "venue_combo", Venue.CORAL.value)
         self._click(page, "next_button")
         self.assertEqual(table.rowCount(), 2)
         self.assertEqual(self._row_ids(table), ["page-shell-02", "page-shell-01"])
-        self.assertEqual(self._summary_text(page), "共 22 局 · 第 2 / 2 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 22 局")
+        self.assertEqual(self._page_text(page), "第 2 / 2 页")
         self.assertFalse(self._button(page, "next_button").isEnabled())
         self.assertEqual(self._combo(page, "venue_combo").currentText(), Venue.CORAL.value)
 
@@ -1901,7 +1986,8 @@ class TestHistoryPage(_PageTestBase):
         self._select_combo(page, "venue_combo", Venue.SEA_SHELL.value)
         self._query(page)
         self.assertEqual(table.rowCount(), 20)
-        self.assertEqual(self._summary_text(page), "共 22 局 · 第 1 / 2 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 22 局")
+        self.assertEqual(self._page_text(page), "第 1 / 2 页")
         self.assertFalse(self._button(page, "previous_button").isEnabled())
         self.assertTrue(self._button(page, "next_button").isEnabled())
 
@@ -1910,13 +1996,14 @@ class TestHistoryPage(_PageTestBase):
         self.assertEqual(self._combo(page, "venue_combo").currentIndex(), 0)
         self.assertEqual(self._combo(page, "page_size_combo").currentText(), "20 条/页")
         self.assertEqual(table.rowCount(), 20)
-        self.assertEqual(self._summary_text(page), "共 25 局 · 第 1 / 2 页 · 每页 20 条")
+        self.assertEqual(self._summary_text(page), "共 25 局")
+        self.assertEqual(self._page_text(page), "第 1 / 2 页")
         self.assertEqual(self._row_ids(table), page1_ids)
 
     def test_page_size_options_match_module_constant(self) -> None:
         self.assertEqual(PAGE_SIZE_OPTIONS, (20, 50, 100))
 
-    def test_list_uses_short_model_labels_while_combos_keep_full_labels(self) -> None:
+    def test_list_combos_and_detail_use_short_model_labels(self) -> None:
         long_options: HistoryFilterOptions = HistoryFilterOptions(
             valuation_models=(
                 FilterOption("single_cell_average", "单格均价（single_cell_average）"),
@@ -1939,24 +2026,26 @@ class TestHistoryPage(_PageTestBase):
         self.assertEqual(self._game_row_cells(page, GAME_C)[8], "测试估价模型 Beta / Beta 配置")
         self.assertEqual(self._game_row_cells(page, GAME_A)[9], "简单线性")
         self.assertEqual(self._game_row_cells(page, GAME_C)[9], "测试出价模型 Beta")
-        # 下拉框保留完整标签（含技术 ID）
+        # 下拉框也只显示可读名称，不展示括号里的技术 ID。
         self.assertEqual(
             self._combo(page, "valuation_model_combo").itemText(1),
-            "单格均价（single_cell_average）",
+            "单格均价",
         )
         self.assertEqual(
             self._combo(page, "valuation_config_combo").itemText(1),
-            "标准型（standard）",
+            "标准型",
         )
         self.assertEqual(
             self._combo(page, "bidding_model_combo").itemText(1),
-            "简单线性（simple_linear）",
+            "简单线性",
         )
-        # 详情仍保留完整 ID
+        # 详情使用显示名，不再回显技术 ID。
         self._select_game(page, GAME_A)
         detail: str = self._detail_plain(page)
-        self.assertIn("single_cell_average", detail)
-        self.assertIn("simple_linear", detail)
+        for token in ("单格均价", "标准型", "简单线性"):
+            self.assertIn(token, detail)
+        for token in ("single_cell_average", "simple_linear", "（standard）"):
+            self.assertNotIn(token, detail)
 
 
 if __name__ == "__main__":

@@ -279,7 +279,7 @@ class UnavailableFactoryTest(_WorkerTestCase):
         with self.assertRaises(RunNotAvailableError) as caught:
             factory(make_request("run-x"))
         self.assertIsInstance(caught.exception, RuntimeError)
-        self.assertIn("P6 未接线，未向游戏发送任何输入", str(caught.exception))
+        self.assertIn("自动拍卖会话未装配，未向游戏发送任何输入", str(caught.exception))
 
     def test_factory_detail_is_included_and_validated(self) -> None:
         factory: UnavailableSessionFactory = UnavailableSessionFactory(
@@ -289,7 +289,7 @@ class UnavailableFactoryTest(_WorkerTestCase):
         with self.assertRaises(RunNotAvailableError) as caught:
             factory(make_request())
         message: str = str(caught.exception)
-        self.assertIn("P6 未接线，未向游戏发送任何输入", message)
+        self.assertIn("自动拍卖会话未装配，未向游戏发送任何输入", message)
         self.assertIn("真实眼睛/手与游戏联调将在 P7 接入", message)
         with self.assertRaises(TypeError):
             UnavailableSessionFactory(123)
@@ -313,16 +313,16 @@ class UnavailableFactoryTest(_WorkerTestCase):
         self.assertIsNone(first.snapshot)
         self.assertEqual(first.events, ())
         self.assertIsNone(first.outcome)
-        self.assertIn("P6 未接线，未向游戏发送任何输入", require_error(first))
+        self.assertIn("自动拍卖会话未装配，未向游戏发送任何输入", require_error(first))
         self.assertIn("RunNotAvailableError", require_error(first))
         self.assertTrue(second.finished)
         self.assertFalse(second.running)
         self.assertEqual(second.run_id, "run-b")
         self.assertEqual(second.events, ())
-        self.assertIn("P6 未接线，未向游戏发送任何输入", require_error(second))
+        self.assertIn("自动拍卖会话未装配，未向游戏发送任何输入", require_error(second))
         log_text: str = "\n".join(captured.output)
         self.assertIn("Traceback", log_text)
-        self.assertIn("P6 未接线，未向游戏发送任何输入", log_text)
+        self.assertIn("自动拍卖会话未装配，未向游戏发送任何输入", log_text)
         self.assertIn("RunNotAvailableError", log_text)
 
 

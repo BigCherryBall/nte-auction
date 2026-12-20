@@ -1,4 +1,4 @@
-"""P6“对局数据”标签页：只读历史筛选、分页列表、完整详情与真值藏品统计。
+"""P6“对局数据”标签页：只读历史筛选、分页列表、用户摘要详情与真值藏品统计。
 
 - 只通过 :class:`HistoryService` 读取历史（不导入具体 ``SqliteGameStore``）；只读，
   不写数据库、不控制运行；
@@ -19,7 +19,7 @@
 ``deal_price_max_edit`` / ``actual_value_min_edit`` / ``actual_value_max_edit`` /
 ``profit_loss_min_edit`` / ``profit_loss_max_edit`` / ``query_button`` /
 ``reset_button`` / ``refresh_button`` / ``error_label`` / ``summary_label`` /
-``page_size_combo`` / ``previous_button`` / ``next_button`` / ``table`` /
+``page_label`` / ``page_size_combo`` / ``previous_button`` / ``next_button`` / ``table`` /
 ``detail_browser`` / ``occurrences_table`` / ``occurrences_label``。
 """
 
@@ -30,8 +30,10 @@ from datetime import date, datetime
 from PySide6.QtCore import QDate, QItemSelectionModel, QModelIndex, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QDateEdit,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -70,6 +72,7 @@ from nte_auction.ui.presenters import (
     render_notice,
     short_option_label,
 )
+from nte_auction.ui.wheel_guard import ensure_wheel_guard
 
 DEFAULT_PAGE_SIZE: int = 20
 PAGE_SIZE_OPTIONS: tuple[int, ...] = (20, 50, 100)
@@ -81,8 +84,8 @@ EMPTY_RESULT_TEXT: str = "没有符合条件的对局"
 NO_OCCURRENCES_TEXT: str = "无真值藏品"
 OCCURRENCES_UNAVAILABLE_TEXT: str = "藏品统计未加载"
 SUMMARY_ERROR_TEXT: str = "查询失败"
-DETAIL_PLACEHOLDER_TEXT: str = "请在上方列表中选择一局，查看完整结构化详情。"
-DETAIL_EMPTY_RESULT_TEXT: str = "没有符合条件的对局；调整筛选条件后重新查询。"
+DETAIL_PLACEHOLDER_TEXT: str = "请选择一局查看详情。"
+DETAIL_EMPTY_RESULT_TEXT: str = "没有符合条件的对局。"
 QUERY_ERROR_PREFIX: str = "查询历史失败："
 DETAIL_ERROR_PREFIX: str = "读取对局详情失败："
 DETAIL_RENDER_ERROR_PREFIX: str = "展示对局详情失败："
@@ -100,7 +103,7 @@ _RIGHT_ALIGNED_COLUMNS: tuple[int, ...] = (
     GAME_TABLE_HEADERS.index("收益"),
     GAME_TABLE_HEADERS.index("回合"),
 )
-_OCCURRENCE_NAME_COLUMN: int = OCCURRENCE_TABLE_HEADERS.index("藏品名称")
+_OCCURRENCE_NAME_COLUMN: int = OCCURRENCE_TABLE_HEADERS.index("藏品")
 
 
 def _describe_error(exc: Exception) -> str:
@@ -143,7 +146,7 @@ class HistoryPage(QWidget):
     _bidding_model_values: tuple[str | None, ...]
 
     # ---- 控件
-    _filter_group: QGroupBox
+    _filter_group: QFrame
     _finished_from_date: QDateEdit
     _finished_to_date: QDateEdit
     _started_from_date: QDateEdit
@@ -167,6 +170,7 @@ class HistoryPage(QWidget):
     _refresh_button: QPushButton
     _error_label: QLabel
     _summary_label: QLabel
+    _page_label: QLabel
     _page_size_combo: QComboBox
     _previous_button: QPushButton
     _next_button: QPushButton
@@ -183,6 +187,9 @@ class HistoryPage(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        app: QApplication | None = QApplication.instance()
+        if isinstance(app, QApplication):
+            ensure_wheel_guard(app)
         if not isinstance(options, HistoryFilterOptions):
             raise TypeError("options 必须是 HistoryFilterOptions")
         self._service = service
@@ -224,7 +231,7 @@ class HistoryPage(QWidget):
 
     # ------------------------------------------------------------------ 构建 UI
 
-    def _make_date_edit(self, name: str, tooltip: str) -> QDateEdit:
+    def _make_date_edit(self, name: str) -> QDateEdit:
         edit: QDateEdit = QDateEdit()
         edit.setObjectName(name)
         edit.setCalendarPopup(True)
@@ -233,17 +240,15 @@ class HistoryPage(QWidget):
         edit.setMinimumDate(minimum)
         edit.setSpecialValueText(UNSET_DATE_TEXT)
         edit.setDate(minimum)
-        edit.setToolTip(tooltip)
         edit.setFixedWidth(114)
         return edit
 
-    def _make_int_edit(self, name: str, placeholder: str, tooltip: str) -> QLineEdit:
+    def _make_int_edit(self, name: str, placeholder: str) -> QLineEdit:
         edit: QLineEdit = QLineEdit()
         edit.setObjectName(name)
         edit.setPlaceholderText(placeholder)
         edit.setAlignment(Qt.AlignmentFlag.AlignRight)
-        edit.setFixedWidth(104)
-        edit.setToolTip(tooltip)
+        edit.setFixedWidth(88)
         return edit
 
     def _make_readonly_table(self, name: str, headers: tuple[str, ...]) -> QTableWidget:
@@ -261,47 +266,38 @@ class HistoryPage(QWidget):
     def _build_ui(self) -> None:
         self.setObjectName("history_page")
         root: QVBoxLayout = QVBoxLayout(self)
-        root.setContentsMargins(10, 8, 10, 8)
-        root.setSpacing(6)
+        root.setContentsMargins(8, 6, 8, 6)
+        root.setSpacing(5)
 
-        # ---- 筛选表单
-        filter_group: QGroupBox = QGroupBox(
-            "筛选条件（日期为本地自然日闭区间；金额/收益为闭区间，留空表示不限）"
-        )
+        # ---- 筛选表单（紧凑四行，不设长标题）
+        filter_group: QFrame = QFrame()
         filter_group.setObjectName("history_filter")
+        filter_group.setFrameShape(QFrame.Shape.NoFrame)
         self._filter_group = filter_group
         filter_layout: QVBoxLayout = QVBoxLayout(filter_group)
-        filter_layout.setContentsMargins(10, 8, 10, 8)
+        filter_layout.setContentsMargins(0, 0, 0, 0)
         filter_layout.setSpacing(4)
 
-        self._finished_from_date = self._make_date_edit(
-            "finished_from_date", "完成日期起（本地自然日，含当天）；“不限”表示不设下界"
-        )
-        self._finished_to_date = self._make_date_edit(
-            "finished_to_date", "完成日期止（本地自然日，含当天）；“不限”表示不设上界"
-        )
-        self._started_from_date = self._make_date_edit(
-            "started_from_date", "开始日期起（本地自然日，含当天）；“不限”表示不设下界"
-        )
-        self._started_to_date = self._make_date_edit(
-            "started_to_date", "开始日期止（本地自然日，含当天）；“不限”表示不设上界"
-        )
+        self._finished_from_date = self._make_date_edit("finished_from_date")
+        self._finished_to_date = self._make_date_edit("finished_to_date")
+        self._started_from_date = self._make_date_edit("started_from_date")
+        self._started_to_date = self._make_date_edit("started_to_date")
 
         self._venue_combo = QComboBox()
         self._venue_combo.setObjectName("venue_combo")
-        self._venue_combo.setToolTip("按运行配置里选择的场地筛选")
+        self._venue_combo.setFixedWidth(104)
         self._assistant_combo = QComboBox()
         self._assistant_combo.setObjectName("assistant_combo")
-        self._assistant_combo.setToolTip("按运行配置里选择的角色筛选")
+        self._assistant_combo.setFixedWidth(104)
         self._box_combo = QComboBox()
         self._box_combo.setObjectName("box_combo")
-        self._box_combo.setToolTip("按整局各回合快照首个非空的箱子值筛选")
+        self._box_combo.setFixedWidth(140)
         self._buff_combo = QComboBox()
         self._buff_combo.setObjectName("buff_combo")
-        self._buff_combo.setToolTip("按整局各回合快照首个非空的场地 buff 筛选")
+        self._buff_combo.setFixedWidth(128)
         self._outcome_combo = QComboBox()
         self._outcome_combo.setObjectName("outcome_combo")
-        self._outcome_combo.setToolTip("结果：我方获胜 / 他人获胜 / 流拍 / 退出（互斥）")
+        self._outcome_combo.setFixedWidth(108)
 
         self._venue_combo.addItem("不限", None)
         venue_values: list[Venue | None] = [None]
@@ -344,58 +340,69 @@ class HistoryPage(QWidget):
 
         self._valuation_model_combo = QComboBox()
         self._valuation_model_combo.setObjectName("valuation_model_combo")
-        self._valuation_model_combo.setToolTip("按估价模型 ID 筛选（选项来自模型目录）")
+        self._valuation_model_combo.setFixedWidth(176)
         self._valuation_config_combo = QComboBox()
         self._valuation_config_combo.setObjectName("valuation_config_combo")
-        self._valuation_config_combo.setToolTip("按估价配置名筛选（选项来自模型目录）")
+        self._valuation_config_combo.setFixedWidth(160)
         self._bidding_model_combo = QComboBox()
         self._bidding_model_combo.setObjectName("bidding_model_combo")
-        self._bidding_model_combo.setToolTip("按出价模型 ID 筛选（选项来自模型目录）")
+        self._bidding_model_combo.setFixedWidth(160)
 
         self._valuation_model_combo.addItem("不限", None)
         valuation_model_values: list[str | None] = [None]
         for option in self._options.valuation_models:
-            self._valuation_model_combo.addItem(option.label, option.value)
+            self._valuation_model_combo.addItem(
+                short_option_label(option.label), option.value
+            )
             valuation_model_values.append(option.value)
         self._valuation_model_values = tuple(valuation_model_values)
 
         self._valuation_config_combo.addItem("不限", None)
         valuation_config_values: list[str | None] = [None]
         for option in self._options.valuation_configs:
-            self._valuation_config_combo.addItem(option.label, option.value)
+            self._valuation_config_combo.addItem(
+                short_option_label(option.label), option.value
+            )
             valuation_config_values.append(option.value)
         self._valuation_config_values = tuple(valuation_config_values)
 
         self._bidding_model_combo.addItem("不限", None)
         bidding_model_values: list[str | None] = [None]
         for option in self._options.bidding_models:
-            self._bidding_model_combo.addItem(option.label, option.value)
+            self._bidding_model_combo.addItem(
+                short_option_label(option.label), option.value
+            )
             bidding_model_values.append(option.value)
         self._bidding_model_values = tuple(bidding_model_values)
 
-        amount_tip: str = "只能是整数；留空=不限；闭区间端点；不自动截断或改写（支持负号）"
         self._deal_price_min_edit = self._make_int_edit(
-            "deal_price_min_edit", "最低", "成交价下限（不能为负）；" + amount_tip
+            "deal_price_min_edit", "最低"
         )
         self._deal_price_max_edit = self._make_int_edit(
-            "deal_price_max_edit", "最高", "成交价上限（不能为负）；" + amount_tip
+            "deal_price_max_edit", "最高"
         )
         self._actual_value_min_edit = self._make_int_edit(
-            "actual_value_min_edit", "最低", "实际价值下限（不能为负）；" + amount_tip
+            "actual_value_min_edit", "最低"
         )
         self._actual_value_max_edit = self._make_int_edit(
-            "actual_value_max_edit", "最高", "实际价值上限（不能为负）；" + amount_tip
+            "actual_value_max_edit", "最高"
         )
         self._profit_loss_min_edit = self._make_int_edit(
-            "profit_loss_min_edit",
-            "最低",
-            "收益下限（可为负，负数表示亏损）；" + amount_tip,
+            "profit_loss_min_edit", "最低"
         )
         self._profit_loss_max_edit = self._make_int_edit(
-            "profit_loss_max_edit",
-            "最高",
-            "收益上限（可为负，负数表示亏损）；" + amount_tip,
+            "profit_loss_max_edit", "最高"
         )
+
+        self._query_button = QPushButton("查询")
+        self._query_button.setObjectName("query_button")
+        self._query_button.setMinimumWidth(68)
+        self._reset_button = QPushButton("重置")
+        self._reset_button.setObjectName("reset_button")
+        self._reset_button.setMinimumWidth(68)
+        self._refresh_button = QPushButton("刷新")
+        self._refresh_button.setObjectName("refresh_button")
+        self._refresh_button.setMinimumWidth(68)
 
         row1: QHBoxLayout = QHBoxLayout()
         row1.setSpacing(6)
@@ -409,6 +416,8 @@ class HistoryPage(QWidget):
         row1.addWidget(QLabel("至"))
         row1.addWidget(self._started_to_date)
         row1.addStretch(1)
+        row1.addWidget(self._query_button)
+        row1.addWidget(self._reset_button)
         filter_layout.addLayout(row1)
 
         row2: QHBoxLayout = QHBoxLayout()
@@ -419,7 +428,7 @@ class HistoryPage(QWidget):
         row2.addWidget(self._assistant_combo)
         row2.addWidget(QLabel("箱子"))
         row2.addWidget(self._box_combo)
-        row2.addWidget(QLabel("场地 buff"))
+        row2.addWidget(QLabel("场地效果"))
         row2.addWidget(self._buff_combo)
         row2.addWidget(QLabel("结果"))
         row2.addWidget(self._outcome_combo)
@@ -456,23 +465,6 @@ class HistoryPage(QWidget):
         row4.addStretch(1)
         filter_layout.addLayout(row4)
 
-        self._query_button = QPushButton("查询")
-        self._query_button.setObjectName("query_button")
-        self._query_button.setToolTip("按当前表单筛选并从第 1 页查询（金额输入框内回车也可触发）")
-        self._reset_button = QPushButton("重置")
-        self._reset_button.setObjectName("reset_button")
-        self._reset_button.setToolTip("清空全部筛选条件，并从第 1 页查询全部对局")
-        self._refresh_button = QPushButton("刷新")
-        self._refresh_button.setObjectName("refresh_button")
-        self._refresh_button.setToolTip("沿用已生效的筛选重新读取当前页（不套用未提交的表单改动）")
-        row5: QHBoxLayout = QHBoxLayout()
-        row5.setSpacing(6)
-        row5.addStretch(1)
-        row5.addWidget(self._query_button)
-        row5.addWidget(self._reset_button)
-        row5.addWidget(self._refresh_button)
-        filter_layout.addLayout(row5)
-
         root.addWidget(filter_group)
 
         self._error_label = QLabel("")
@@ -490,26 +482,35 @@ class HistoryPage(QWidget):
         self._summary_label.setObjectName("summary_label")
         self._summary_label.setTextFormat(Qt.TextFormat.PlainText)
         nav_row.addWidget(self._summary_label, 1)
-        nav_row.addWidget(QLabel("每页"))
-        self._page_size_combo = QComboBox()
-        self._page_size_combo.setObjectName("page_size_combo")
-        self._page_size_combo.setToolTip("每页条数；切换后沿用已生效筛选并从第 1 页重新读取")
-        for size in PAGE_SIZE_OPTIONS:
-            self._page_size_combo.addItem(f"{size} 条/页", size)
-        nav_row.addWidget(self._page_size_combo)
+
+        self._page_label = QLabel("第 0 / 0 页")
+        self._page_label.setObjectName("page_label")
+        self._page_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._page_label.setStyleSheet(f"color: {_MUTED_COLOR};")
+        nav_row.addWidget(self._page_label)
+
         self._previous_button = QPushButton("上一页")
         self._previous_button.setObjectName("previous_button")
         self._previous_button.setEnabled(False)
+        self._previous_button.setMinimumWidth(68)
         nav_row.addWidget(self._previous_button)
         self._next_button = QPushButton("下一页")
         self._next_button.setObjectName("next_button")
         self._next_button.setEnabled(False)
+        self._next_button.setMinimumWidth(68)
         nav_row.addWidget(self._next_button)
+
+        self._page_size_combo = QComboBox()
+        self._page_size_combo.setObjectName("page_size_combo")
+        self._page_size_combo.setFixedWidth(108)
+        for size in PAGE_SIZE_OPTIONS:
+            self._page_size_combo.addItem(f"{size} 条/页", size)
+        nav_row.addWidget(self._page_size_combo)
+        nav_row.addWidget(self._refresh_button)
         root.addLayout(nav_row)
 
         # ---- 列表
         self._table = self._make_readonly_table("table", GAME_TABLE_HEADERS)
-        self._table.setToolTip("按完成时间倒序；点击某一行查看该局完整结构化详情")
         self._table.setMinimumHeight(140)
         game_header: QHeaderView = self._table.horizontalHeader()
         game_header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
@@ -525,11 +526,8 @@ class HistoryPage(QWidget):
         self._detail_browser.setOpenExternalLinks(False)
         self._detail_browser.setReadOnly(True)
         self._detail_browser.setMinimumHeight(160)
-        self._detail_browser.setToolTip("对局完整结构化详情（只读；内容较长可滚动）")
 
-        occurrences_group: QGroupBox = QGroupBox(
-            "真值藏品统计（当前筛选的全部匹配对局；退出局无真值、不统计）"
-        )
+        occurrences_group: QGroupBox = QGroupBox("真值藏品统计")
         occurrences_group.setObjectName("occurrences_group")
         occurrences_layout: QVBoxLayout = QVBoxLayout(occurrences_group)
         occurrences_layout.setContentsMargins(8, 8, 8, 8)
@@ -541,9 +539,6 @@ class HistoryPage(QWidget):
         occurrences_layout.addWidget(self._occurrences_label)
         self._occurrences_table = self._make_readonly_table(
             "occurrences_table", OCCURRENCE_TABLE_HEADERS
-        )
-        self._occurrences_table.setToolTip(
-            "来自结算最终真值网格（game_items）；出现次数按件计，涉及局数为不同对局数"
         )
         occ_header: QHeaderView = self._occurrences_table.horizontalHeader()
         occ_header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
@@ -854,7 +849,7 @@ class HistoryPage(QWidget):
         self._page_count = 0
         self._set_error(f"{QUERY_ERROR_PREFIX}{_describe_error(exc)}")
         self._summary_label.setText(SUMMARY_ERROR_TEXT)
-        self._summary_label.setToolTip("")
+        self._page_label.setText("第 0 / 0 页")
         self._populating = True
         try:
             self._table.clearSelection()
@@ -928,25 +923,20 @@ class HistoryPage(QWidget):
                 first_item: QTableWidgetItem | None = self._table.item(row_index, 0)
                 if first_item is not None:
                     first_item.setData(Qt.ItemDataRole.UserRole, summary.game_id)
-                    first_item.setToolTip(
-                        f"game_id：{summary.game_id}\nrun_id：{summary.run_id}\n"
-                        f"局序号：{summary.game_index}\n点击本行查看完整详情"
-                    )
         finally:
             self._populating = False
 
         if page.total == 0:
             self._summary_label.setText(EMPTY_RESULT_TEXT)
-            self._summary_label.setToolTip("当前筛选下没有对局；请调整条件或点“重置”。")
+            self._page_label.setText("第 0 / 0 页")
             self._detail_browser.setHtml(
                 render_notice("对局详情", DETAIL_EMPTY_RESULT_TEXT)
             )
         else:
-            self._summary_label.setText(
-                f"共 {page.total} 局 · 第 {self._page_index + 1} / {self._page_count} 页"
-                f" · 每页 {self._page_size} 条"
+            self._summary_label.setText(f"共 {page.total} 局")
+            self._page_label.setText(
+                f"第 {self._page_index + 1} / {self._page_count} 页"
             )
-            self._summary_label.setToolTip("按完成时间倒序；时间均为本地时间。")
             self._show_detail_placeholder()
         self._update_navigation()
 
@@ -960,8 +950,7 @@ class HistoryPage(QWidget):
         for occurrence in occurrences:
             total_occurrences += occurrence.occurrence_count
         self._occurrences_label.setText(
-            f"共 {len(occurrences)} 种真值藏品 · 累计出现 {total_occurrences} 次"
-            "（当前筛选的全部匹配对局，非仅当前页）"
+            f"{len(occurrences)} 种 · {total_occurrences} 件"
         )
         self._occurrences_table.setRowCount(len(occurrences))
         for row_index, occurrence in enumerate(occurrences):
@@ -972,12 +961,10 @@ class HistoryPage(QWidget):
             for column, text in enumerate(cells):
                 cell: QTableWidgetItem = QTableWidgetItem(text)
                 cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                if column >= 2:
+                if column > _OCCURRENCE_NAME_COLUMN:
                     cell.setTextAlignment(
                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                     )
-                if column == _OCCURRENCE_NAME_COLUMN:
-                    cell.setToolTip(f"item_id={occurrence.item_id}：{item_name}")
                 self._occurrences_table.setItem(row_index, column, cell)
 
     # ------------------------------------------------------------------ 选择与详情
@@ -1017,30 +1004,48 @@ class HistoryPage(QWidget):
             self._detail_browser.setHtml(
                 render_notice(
                     "读取对局详情失败",
-                    "无法读取该对局的结构化详情；请稍后重试或刷新列表。",
+                    "无法读取该对局详情；请稍后重试或刷新列表。",
                 )
             )
             return
         if record is None:
             self._detail_browser.setHtml(
-                render_notice(
-                    "未找到对局",
-                    f"未找到对局 {game_id}：该记录可能已被清理或不存在。",
-                )
+                render_notice("未找到对局", "该对局可能已被清理或不存在。")
             )
             return
         try:
+            valuation_model_label: str = short_option_label(
+                _option_label(
+                    self._options.valuation_models,
+                    record.config.valuation_model_id,
+                )
+            )
+            valuation_config_label: str = short_option_label(
+                _option_label(
+                    self._options.valuation_configs,
+                    record.config.valuation_config,
+                )
+            )
+            bidding_model_label: str = short_option_label(
+                _option_label(
+                    self._options.bidding_models,
+                    record.config.bidding_model_id,
+                )
+            )
             html_text: str = render_game_detail(
                 record,
                 self._service.catalog,
                 local_tz=self._service.local_tz,
+                valuation_model_label=valuation_model_label,
+                valuation_config_label=valuation_config_label,
+                bidding_model_label=bidding_model_label,
             )
         except Exception as exc:  # 渲染失败同样转成可见错误，不让 UI 崩溃
             self._set_error(f"{DETAIL_RENDER_ERROR_PREFIX}{_describe_error(exc)}")
             self._detail_browser.setHtml(
                 render_notice(
                     "对局详情无法显示",
-                    "该对局的结构化记录无法渲染；请查看上方错误信息。",
+                    "无法显示该对局详情；请查看上方错误信息。",
                 )
             )
             return

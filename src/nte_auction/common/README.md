@@ -1,7 +1,8 @@
 # 公共基础设施（common）
 
 本目录提供与业务模型无关的公共能力，不依赖 `models`/感知/应用模块：
-包内资源定位（`resources.py`）、日志（`log.py`）、调试轨迹（`debug.py`）。
+包内资源定位（`resources.py`）、仪器目录 JSON 加载/校验（`instrument_catalog.py`）、
+日志（`log.py`）、调试轨迹（`debug.py`）。
 
 ## 1. 资源定位（`resources.py`）
 
@@ -17,6 +18,18 @@
 随包分发的资源（图鉴、模型配置、模型权重等）需在 `pyproject.toml` 的
 `[tool.setuptools.package-data]` 中声明；数据库/日志/调试轨迹等运行期数据放运行目录
 （如 `data/`），不放包资源目录。
+
+### 1.1 仪器目录（`instrument_catalog.py`）
+
+- 唯一数据源：`resources/database/instruments.json`（2026-12-20 官方 6 组 /
+  20 仪器；含 `schema_version`/`catalog_version`/`updated_at`、组内顺序、费用、
+  对象、说明、全部使用最高费用）。旧 `仪器.txt` 已删除。
+- `load_instrument_catalog()`（带缓存）→ `InstrumentCatalog`；严格校验 JSON：
+  版本支持、id/名称唯一、费用正整数、组引用存在且组内不重复、`full_use_cost ==`
+  明细合计、不允许未归属仪器；错误在启动/导入时直接暴露。
+- `domain/enums.py` 用它生成 `InstrumentId`/`InstrumentGroup` 与费用/顺序/
+  `.instruments`/`.full_use_cost`；UI 下拉、配置校验、感知映射共用同一 JSON。
+  更新游戏清单只改 JSON 的 `catalog_version`/内容，不要手改枚举或解析文本。
 
 ## 2. 日志（`log.py`）
 

@@ -1,14 +1,19 @@
-"""运行目录约定：资源只读，数据库/动作账本写入运行目录的 ``data/``。"""
+"""运行目录约定：资源只读，数据库/动作账本写入运行目录的 ``data/``。
+
+开发态以当前工作目录为运行目录；冻结打包态（PyInstaller）以 **exe 所在目录**
+为运行目录，数据固定放在 exe 旁的 ``data/``，不随临时解包目录或启动 CWD 漂移。
+"""
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 
 @dataclass(frozen=True, slots=True)
 class ApplicationPaths:
-    """一次桌面运行使用的全部可写路径（P7 打包时会显式传入 exe 目录）。"""
+    """一次桌面运行使用的全部可写路径（冻结态显式使用 exe 目录）。"""
 
     runtime_dir: Path
     data_dir: Path
@@ -31,6 +36,38 @@ class ApplicationPaths:
     def from_working_directory(cls) -> ApplicationPaths:
         """开发态入口：以当前工作目录为运行目录（与 P5 默认库路径一致）。"""
         return cls.for_runtime_dir(Path.cwd())
+
+    @classmethod
+    def for_application(
+        cls,
+        *,
+        frozen: bool | None = None,
+        executable: Path | None = None,
+        cwd: Path | None = None,
+    ) -> ApplicationPaths:
+        """按当前运行形态选择运行目录。
+
+        - 冻结态（默认由 ``sys.frozen`` 判断，PyInstaller 设置）：运行目录为
+          ``sys.executable`` 所在目录；不读 ``_MEIPASS``，也不跟启动 CWD 走。
+        - 开发态：运行目录为 ``Path.cwd()``（与 P6 一致）。
+
+        ``frozen``/``executable``/``cwd`` 仅用于测试或显式装配；正式入口不传。
+        返回值仍是纯路径描述，不创建目录、不检查写权限。
+        """
+        if frozen is not None and not isinstance(frozen, bool):
+            raise TypeError("frozen 必须是 bool 或 None")
+        if cwd is not None and not isinstance(cwd, Path):
+            raise TypeError("cwd 必须是 Path 或 None")
+        if executable is not None and not isinstance(executable, Path):
+            raise TypeError("executable 必须是 Path 或 None")
+        is_frozen: bool = (
+            bool(getattr(sys, "frozen", False)) if frozen is None else frozen
+        )
+        if is_frozen:
+            exe_path: Path = executable if executable is not None else Path(sys.executable)
+            return cls.for_runtime_dir(exe_path.resolve().parent)
+        resolved_cwd: Path = cwd if cwd is not None else Path.cwd()
+        return cls.for_runtime_dir(resolved_cwd.resolve())
 
     def ensure_directories(self) -> None:
         """创建运行期目录（不创建数据库文件本身）；失败时抛 OSError。"""
