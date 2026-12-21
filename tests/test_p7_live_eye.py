@@ -24,11 +24,7 @@ from nte_auction.domain.enums import (
     PageKind,
 )
 from nte_auction.models.bidding import AssistantRole
-from nte_auction.perception.hud import HomeOverlay, ReadOnlyInterpreter, RoundOverlay
-from nte_auction.perception.observations import (
-    InstrumentPanelObservation,
-    InstrumentPanelRow,
-)
+from nte_auction.perception.hud import ReadOnlyInterpreter
 from nte_auction.perception.observe import FrameObservation, observe_frame
 from tests.perception_fixture_support import load_fixture_frame
 
@@ -109,17 +105,13 @@ class _EmptyObserver:
 
 
 class _InspectionHand:
-    """仅实现 GameEye 使用的 4 个只读编排动作。"""
+    """仅实现 GameEye 使用的 3 个只读编排动作。"""
 
     def __init__(
         self,
         *,
-        open_status: DispatchStatus = DispatchStatus.SENT,
-        close_status: DispatchStatus = DispatchStatus.SENT,
         scroll_status: DispatchStatus = DispatchStatus.SENT,
     ) -> None:
-        self.open_status = open_status
-        self.close_status = close_status
         self.scroll_status = scroll_status
         self.calls: list[tuple[str, str]] = []
 
@@ -148,38 +140,6 @@ class _InspectionHand:
             ActionKind.SCROLL_GRID, "grid_flush", self.scroll_status
         )
 
-    def open_instrument_panel(self, attempt_id: str) -> InputReceipt:
-        self.calls.append(("open", attempt_id))
-        return self._receipt(
-            ActionKind.OPEN_INSTRUMENT_PANEL, "instrument_panel", self.open_status
-        )
-
-    def preview_instrument_group(
-        self, attempt_id: str, group: InstrumentGroup
-    ) -> InputReceipt:
-        self.calls.append(("preview", attempt_id))
-        return self._receipt(
-            ActionKind.PREVIEW_INSTRUMENT_GROUP,
-            group.value,
-            self.open_status,
-        )
-
-    def scroll_instrument_panel(
-        self, attempt_id: str, notches: int
-    ) -> InputReceipt:
-        self.calls.append(("scroll_panel", str(notches)))
-        return self._receipt(
-            ActionKind.SCROLL_INSTRUMENT_PANEL,
-            f"notches={notches}",
-            self.scroll_status,
-        )
-
-    def close_instrument_panel(self, attempt_id: str) -> InputReceipt:
-        self.calls.append(("close", attempt_id))
-        return self._receipt(
-            ActionKind.CLOSE_INSTRUMENT_PANEL, "panel_close", self.close_status
-        )
-
     def skip_settlement_animation(self, attempt_id: str) -> InputReceipt:
         self.calls.append(("skip_settle", attempt_id))
         return self._receipt(
@@ -187,31 +147,6 @@ class _InspectionHand:
             "settlement_skip",
             self.scroll_status,
         )
-
-
-def _panel(
-    group: InstrumentGroup | None,
-    rows: list[tuple[InstrumentId, bool]],
-    *,
-    row_group: InstrumentGroup | None = None,
-    complete: bool = False,
-    can_refill: bool = True,
-) -> InstrumentPanelObservation:
-    return InstrumentPanelObservation(
-        group=group,
-        rows=tuple(
-            InstrumentPanelRow(
-                instrument_id=instrument,
-                text=instrument.value,
-                used=used,
-            )
-            for instrument, used in rows
-        ),
-        available_instrument_ids=(),
-        complete=complete,
-        can_refill=can_refill,
-        issues=(),
-    )
 
 
 class LiveEyeTests(unittest.TestCase):
@@ -230,9 +165,7 @@ class LiveEyeTests(unittest.TestCase):
             return observe_frame(load_fixture_frame(path), interpreter)
 
         cls.observations = {
-            "home_no_group": load("p4_extra/拍卖主界面-无仪器组.png"),
             "home_general": load("p4_extra/拍卖主界面-已装备高级泛用.png"),
-            "panel_partial": load("p4_extra/拍卖主界面-仪器组部分使用.png"),
             "round_top": load("new_shot/网格-顶.png"),
             "round_middle": load("new_shot/网格-中.png"),
             "round_bottom": load("new_shot/网格-底.png"),
@@ -271,168 +204,6 @@ class LiveEyeTests(unittest.TestCase):
             grid_debug_dir=grid_debug_dir,
         )
         return eye, actual_hand, actual_observer
-
-    def _bottom_panel_read(
-        self,
-        top_panel: InstrumentPanelObservation,
-        *,
-        conflict: bool = False,
-    ) -> FrameObservation:
-        base = self.observations["panel_partial"]
-        expected = InstrumentGroup.GENERAL_ADVANCED.instruments
-        used = {
-            row.instrument_id: row.used
-            for row in top_panel.rows
-            if row.instrument_id is not None
-        }
-        rows: list[tuple[InstrumentId, bool]] = []
-        for index in range(1, 6):
-            instrument = expected[index]
-            is_used = used.get(instrument, False)
-            if conflict and index == 1:
-                is_used = not is_used
-            rows.append((instrument, is_used))
-        bottom_panel = _panel(None, rows, can_refill=False)
-        assert base.read.setup_hud is not None
-        read = replace(
-            base.read,
-            setup_hud=replace(base.read.setup_hud, instrument_panel=bottom_panel),
-            issues=(),
-        )
-        return replace(base, read=read)
-
-    def _panel_opened(self, home_key: str, *, can_refill: bool) -> FrameObservation:
-        base = self.observations[home_key]
-        assert base.read.setup_hud is not None
-        panel = _panel(
-            None, [], complete=False, can_refill=can_refill
-        )
-        read = replace(
-            base.read,
-            setup_hud=replace(
-                base.read.setup_hud,
-                overlay=HomeOverlay.INSTRUMENT_GROUP,
-                instrument_panel=panel,
-            ),
-            issues=(),
-        )
-        return replace(base, read=read)
-
-    def test_read_setup_no_group_opens_panel_then_returns_absent_setup(self) -> None:
-        home = self.observations["home_no_group"]
-        panel = self._panel_opened("home_no_group", can_refill=False)
-        eye, hand, _obs = self._eye([home, panel, home])
-        setup = eye.read_setup()
-        self.assertIsNotNone(setup)
-        if setup is not None:
-            self.assertIsNone(setup.instrument_group)
-            self.assertEqual(setup.available_instrument_ids, ())
-            self.assertEqual(setup.venue.value, "海贝场")
-        self.assertEqual([name for name, _ in hand.calls], ["open", "close"])
-        self.assertIsNone(eye.last_error)
-
-    def test_read_setup_complete_mismatched_group_returns_actual_group(self) -> None:
-        home = self.observations["home_general"]
-        panel = self._panel_opened("home_general", can_refill=False)
-        eye, hand, _obs = self._eye(
-            [home, panel, home],
-            expected_group=InstrumentGroup.APPRAISAL_ADVANCED,
-        )
-        setup = eye.read_setup()
-        self.assertIsNotNone(setup)
-        if setup is not None:
-            self.assertIs(setup.instrument_group, InstrumentGroup.GENERAL_ADVANCED)
-            self.assertEqual(
-                setup.available_instrument_ids,
-                InstrumentGroup.GENERAL_ADVANCED.instruments,
-            )
-        self.assertEqual([name for name, _ in hand.calls], ["open", "close"])
-        self.assertIsNone(eye.last_error)
-
-    def test_read_setup_partial_mismatched_group_reports_current_group(self) -> None:
-        # bug1 情况2：主页组不是配置目标组，但当前组有已用仪器 → 眼睛只报告
-        # “当前组需要一键补全”，不逐件判断、不滑动，由中枢先补全当前组再换组。
-        top = self.observations["panel_partial"]
-        eye, hand, _obs = self._eye(
-            [
-                self.observations["home_general"],
-                top,
-                self.observations["home_general"],
-            ],
-            expected_group=InstrumentGroup.APPRAISAL_ADVANCED,
-        )
-        setup = eye.read_setup()
-        self.assertIsNotNone(setup)
-        if setup is not None:
-            self.assertIs(setup.instrument_group, InstrumentGroup.GENERAL_ADVANCED)
-            self.assertTrue(setup.needs_refill)
-            self.assertEqual(setup.available_instrument_ids, ())
-        self.assertEqual(
-            [name for name, _ in hand.calls],
-            ["open", "close"],
-        )
-
-    def test_read_setup_partial_returns_needs_refill_without_scrolling(self) -> None:
-        top = self.observations["panel_partial"]
-        hand = _InspectionHand()
-        eye, hand, _obs = self._eye(
-            [
-                self.observations["home_general"],
-                top,
-                self.observations["home_general"],
-            ],
-            hand=hand,
-        )
-        setup = eye.read_setup()
-        self.assertIsNotNone(setup)
-        if setup is not None:
-            self.assertIs(setup.instrument_group, InstrumentGroup.GENERAL_ADVANCED)
-            self.assertTrue(setup.needs_refill)
-            self.assertEqual(setup.available_instrument_ids, ())
-            self.assertIs(setup.assistant, AssistantRole.XIAOZHI)
-        self.assertEqual(
-            [name for name, _ in hand.calls],
-            ["open", "close"],
-        )
-        # 用户口径：情况2 无需滑动仪器清单、无需判断哪件已使用。
-        self.assertNotIn("scroll_panel", [name for name, _ in hand.calls])
-        self.assertIsNone(eye.last_error)
-
-    def test_read_setup_refill_without_group_home_is_contradiction(self) -> None:
-        home = self.observations["home_no_group"]
-        panel = self._panel_opened("home_no_group", can_refill=True)
-        hand = _InspectionHand()
-        eye, hand, _obs = self._eye(
-            [home, panel], hand=hand
-        )
-        self.assertIsNone(eye.read_setup())
-        self.assertIsNotNone(eye.last_error)
-        if eye.last_error is not None:
-            self.assertIn("状态矛盾", eye.last_error)
-        self.assertEqual(
-            [name for name, _ in hand.calls], ["open", "close"]
-        )
-
-    def test_read_setup_open_refused_does_not_send_close(self) -> None:
-        hand = _InspectionHand(open_status=DispatchStatus.NOT_SENT)
-        eye, hand, _obs = self._eye(
-            [self.observations["home_general"]], hand=hand
-        )
-        self.assertIsNone(eye.read_setup())
-        self.assertEqual([name for name, _ in hand.calls], ["open"])
-        self.assertIsNotNone(eye.last_error)
-
-    def test_read_setup_close_uncertain_is_not_retried(self) -> None:
-        top = self.observations["panel_partial"]
-        hand = _InspectionHand(close_status=DispatchStatus.UNCERTAIN)
-        eye, hand, _obs = self._eye(
-            [self.observations["home_general"], top], hand=hand
-        )
-        self.assertIsNone(eye.read_setup())
-        self.assertEqual(
-            [name for name, _ in hand.calls], ["open", "close"]
-        )
-        self.assertIsNotNone(eye.last_error)
 
     def test_read_round_uses_real_fixtures_and_sent_instrument_context(self) -> None:
         context = LiveRoundContext()
@@ -484,13 +255,10 @@ class LiveEyeTests(unittest.TestCase):
         self.assertEqual(observer.rois, [(1313, 212, 1879, 776)] * 3)
         self.assertIsNone(eye.last_error)
 
-    def test_read_round_after_setup_passes_assistant_into_players(self) -> None:
+    def test_read_round_after_home_sample_passes_assistant_into_players(self) -> None:
         home = self.observations["home_general"]
-        top = self.observations["panel_partial"]
         eye, hand, _obs = self._eye(
             [
-                home,
-                top,
                 home,
                 self.observations["round_top"],
                 self.observations["round_top"],
@@ -498,8 +266,8 @@ class LiveEyeTests(unittest.TestCase):
                 self.observations["round_bottom"],
             ]
         )
-        setup = eye.read_setup()
-        self.assertIsNotNone(setup)
+        page = eye.sample_page()
+        self.assertIs(page.page, PageKind.AUCTION_HOME)
         observation = eye.read_round()
         self.assertIsNotNone(observation)
         if observation is not None:
@@ -509,15 +277,7 @@ class LiveEyeTests(unittest.TestCase):
             self.assertIsNone(observation.used_instrument_this_round)
         self.assertEqual(
             [name for name, _ in hand.calls],
-            [
-                "open",
-                "close",
-                "flush_grid",
-                "scroll_grid",
-                "scroll_grid",
-                "scroll_grid",
-                "scroll_grid",
-            ],
+            ["flush_grid", "scroll_grid", "scroll_grid", "scroll_grid", "scroll_grid"],
         )
 
     def test_read_round_page_unknown_returns_none_without_scroll(self) -> None:

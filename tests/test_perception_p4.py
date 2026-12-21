@@ -11,9 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from nte_auction.adapter.perception import setup_observation_from_read
-from nte_auction.domain.enums import InstrumentGroup, InstrumentId, PageKind, Venue
-from nte_auction.domain.observations import SetupObservation
+from nte_auction.domain.enums import InstrumentGroup, InstrumentId, PageKind
 from nte_auction.models.bidding import AssistantRole
 from nte_auction.perception import (
     BidAmountHudObservation,
@@ -391,20 +389,6 @@ class RealP4FixtureTests(unittest.TestCase):
                     _p4_image(name), read.tokens, _EmptyOcrReader()
                 )
                 self.assertEqual(direct, obs)
-
-
-@unittest.skipUnless(REAL_OCR_READY, "缺少 rapidocr 或 P4 真实截图夹具")
-class RealSetupAdaptationTests(unittest.TestCase):
-    def test_real_home_without_group_maps_to_domain_observation(self) -> None:
-        read: ScreenRead = _real_read_p4("拍卖主界面-无仪器组.png")
-        result: SetupObservation = setup_observation_from_read(
-            read, available_instrument_ids=()
-        )
-        self.assertIs(result.venue, Venue.SEA_SHELL)
-        self.assertIs(result.assistant, AssistantRole.XIAOZHI)
-        self.assertIsNone(result.instrument_group)
-        self.assertEqual(result.available_instrument_ids, ())
-        self.assertEqual(result.assets, 221_846_547)
 
 
 if __name__ == "__main__":

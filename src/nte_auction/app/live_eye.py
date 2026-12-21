@@ -5,8 +5,8 @@
 - 抓屏/OCR/页面与 HUD 读取沿用 P3/P4 的 ``ReadOnlyInterpreter``、
   ``capture`` 与 adapter；本模块不重写识别规则，也不根据估价反推身份。
 - 回合网格需要滚动到顶/中/底三页；这时会调用 ``GameHand.scroll_grid``（仅滚动
-  网格滚动条，不改变拍卖决策）。仪器组可用性需要在主页打开/滚动/关闭仪器组
-  弹层，使用 ``GameHand`` 的只读检查动作。除此之外不发送任何输入。
+  网格滚动条，不改变拍卖决策）。准备阶段的仪器栏编排由 ``LiveSetupController``
+  负责，不在眼睛内打开/关闭仪器面板。除此之外不发送任何输入。
 - ``read_round`` 的 ``used_instrument_this_round`` 来自 :class:`LiveRoundContext`
   中“手已返回 SENT 的本回合道具使用”证据；不以屏幕日志猜测。
   DARK R2+ 的 ``own_bidding_history`` 由中枢从已完成回合真实出价记录生成，
@@ -34,7 +34,6 @@ from nte_auction.adapter.perception import (
     report_observation_from_read,
     round_observation_from_read,
     settlement_observation_from_read,
-    setup_observation_from_read,
 )
 from nte_auction.agent.layout import GridScrollTarget
 from nte_auction.automation.ports import ClockPort
@@ -51,7 +50,6 @@ from nte_auction.domain.observations import (
     ReportObservation,
     RoundObservation,
     SettlementObservation,
-    SetupObservation,
 )
 from nte_auction.models.bidding import AssistantRole
 from nte_auction.models.contracts import FieldBuff
@@ -71,10 +69,7 @@ from nte_auction.perception.hud import (
     ScreenRead,
     SetupHudObservation,
 )
-from nte_auction.perception.observations import (
-    InstrumentPanelObservation,
-    round_instrument_cards,
-)
+from nte_auction.perception.observations import round_instrument_cards
 from nte_auction.perception.observe import FrameObservation, merge_observed_grid, observe_live
 from nte_auction.perception.quick_probe import quick_bid_amount, quick_page_observation
 
@@ -301,18 +296,6 @@ class InspectionHand(Protocol):
 
     def flush_grid_scrollbar(self, attempt_id: str) -> InputReceipt: ...
 
-    def open_instrument_panel(self, attempt_id: str) -> InputReceipt: ...
-
-    def preview_instrument_group(
-        self, attempt_id: str, group: InstrumentGroup
-    ) -> InputReceipt: ...
-
-    def scroll_instrument_panel(
-        self, attempt_id: str, notches: int
-    ) -> InputReceipt: ...
-
-    def close_instrument_panel(self, attempt_id: str) -> InputReceipt: ...
-
     def skip_settlement_animation(self, attempt_id: str) -> InputReceipt: ...
 
 
@@ -445,65 +428,6 @@ class GameEye:
         ):
             self._round_cache = (self._clock.monotonic(), obs)
         return page
-
-    def read_setup(self) -> SetupObservation | None:
-        self._invalidate_page_cache()
-        obs: FrameObservation | None = self._observe_stable()
-        if obs is None:
-            detail = self._observer.last_error or self._last_error or "未取得稳定画面"
-            self._note_error(f"准备页读取未取得稳定观察：{detail}")
-            _LOGGER.warning("准备页读取未取得稳定观察：%s", detail)
-            return None
-        read: ScreenRead = obs.read
-        if read.page.page is not PageKind.AUCTION_HOME:
-            return None
-        hud: SetupHudObservation | None = read.setup_hud
-        if hud is None or hud.overlay is not HomeOverlay.NONE:
-            return None
-        self._learn_from_read(read)
-        if hud.venue is None or hud.assistant is AssistantRole.UNKNOWN:
-            self._note_error("主页场地/角色未读全，不能核对仪器组")
-            return None
-        if hud.instrument_group is None and not hud.instrument_group_absent_confirmed:
-            self._note_error("主页未读到仪器组，也未确认未装备占位")
-            return None
-        home_group: InstrumentGroup | None = hud.instrument_group
-        # 用户 bug1 口径：始终点开仪器栏，按“一键补全”区分情况2 / 其余情况，
-        # 而不是在主页看一眼就跳过检查。
-        ok, needs_refill = self._inspect_panel_setup_case(home_group)
-        if not ok:
-            return None
-        try:
-            if needs_refill:
-                # 情况2：用户口径——无需判断哪件已使用、无需滑动/读取行；
-                # 看到“一键补全”即交给中枢直接补全当前组，之后重读确认完整。
-                assert home_group is not None
-                setup = SetupObservation(
-                    venue=hud.venue,
-                    assistant=hud.assistant,
-                    instrument_group=home_group,
-                    available_instrument_ids=(),
-                    assets=hud.assets,
-                    needs_refill=True,
-                )
-            elif home_group is None:
-                setup = setup_observation_from_read(read)
-            else:
-                # 情况3：主页有仪器组、点开仪器栏没有“一键补全” => 该组完整。
-                # 面板此时默认预览的是初级泛用（不是当前组），不能拿它的行数
-                # 冒充当前组；按用户规则以“无补全按钮 + 主页已装备组”确认完整。
-                setup = SetupObservation(
-                    venue=hud.venue,
-                    assistant=hud.assistant,
-                    instrument_group=home_group,
-                    available_instrument_ids=home_group.instruments,
-                    assets=hud.assets,
-                )
-        except (PerceptionAssemblyError, ValueError) as exc:
-            self._note_error(f"仪器组弹层/主页观测未能通过准备页适配：{exc}")
-            return None
-        self._assistant = setup.assistant
-        return setup
 
     def read_round(self) -> RoundObservation | None:
         initial_obs: FrameObservation | None = self._cached_round_observation()
@@ -799,142 +723,6 @@ class GameEye:
             )
             self._save_failure_frame(obs, "bid-amount")
         return result
-
-    # ------------------------------------------------------------------ 仪器面板检查
-    def _inspect_panel_setup_case(
-        self, home_group: InstrumentGroup | None
-    ) -> tuple[bool, bool]:
-        """用户 bug1：始终点开仪器栏一次并按“一键补全”分类。
-
-        - 主页未装备组（情况1）：点开后默认预览初级泛用、无一键补全；关闭并
-          返回 ``(True, False)``，由中枢进入选组。
-        - 主页已装备组、点开后出现“一键补全”（情况2）：返回
-          ``(True, True)``；**不需要判断哪件已使用，也不滑动/读取行**，由中枢
-          直接点“一键补全 → 确认”，之后重读确认完整。
-        - 主页已装备组、点开后没有“一键补全”（情况3，组完整）：返回
-          ``(True, False)``；不拿默认预览的初级泛用当当前组。
-        - 任何读不到/弹层状态矛盾/关闭失败返回 ``(False, False)``；保证只发送
-          一次打开与最多一次关闭，不重试。
-        """
-        self._invalidate_page_cache()
-        opened: bool = False
-        close_attempted: bool = False
-        try:
-            open_receipt: InputReceipt = self._hand.open_instrument_panel(
-                self._new_attempt("open-instrument-panel")
-            )
-            opened = open_receipt.dispatch_status is DispatchStatus.SENT
-            if not opened:
-                self._note_error(
-                    "打开仪器栏未成功发送："
-                    + (open_receipt.error or open_receipt.dispatch_status.value)
-                )
-                return False, False
-            top_obs: FrameObservation | None = self._observe_panel()
-            if top_obs is None:
-                self._note_error("仪器栏打开后未取得稳定弹层画面")
-                return False, False
-            top_panel: InstrumentPanelObservation | None = self._panel_from_read(
-                top_obs.read
-            )
-            if top_panel is None:
-                self._note_error("仪器栏弹层缺少面板观测")
-                return False, False
-            needs_refill: bool = False
-            if top_panel.can_refill:
-                # 情况2：看到“一键补全”即可；不读行、不滚动、不判断哪件已使用。
-                if home_group is None:
-                    self._note_error(
-                        "主页显示未装备仪器组，但点开仪器栏出现一键补全：状态矛盾"
-                    )
-                    return False, False
-                if (
-                    top_panel.group is not None
-                    and top_panel.group is not home_group
-                ):
-                    self._note_error(
-                        "一键补全面板顶部是 "
-                        f"{top_panel.group.value}，与主页当前组 {home_group.value} 不一致"
-                    )
-                    return False, False
-                needs_refill = True
-            close_attempted = True
-            close_receipt: InputReceipt | None = self._send_close_panel()
-            if close_receipt is None:
-                return False, False
-            if close_receipt.dispatch_status is not DispatchStatus.SENT:
-                self._note_error(
-                    "关闭仪器栏未成功发送："
-                    + (close_receipt.error or close_receipt.dispatch_status.value)
-                )
-                return False, False
-            if not self._await_home_after_panel_close():
-                self._note_error("关闭仪器栏后未能确认回到正常主页")
-                return False, False
-            return True, needs_refill
-        except Exception as exc:
-            self._note_error(f"仪器栏检查异常：{type(exc).__name__}: {exc}")
-            _LOGGER.exception("仪器栏检查异常")
-            return False, False
-        finally:
-            if opened and not close_attempted:
-                close_receipt = self._send_close_panel()
-                if (
-                    close_receipt is None
-                    or close_receipt.dispatch_status is not DispatchStatus.SENT
-                ):
-                    _LOGGER.warning(
-                        "仪器栏清理关闭未发送；交由后续页面观测 fail-closed"
-                    )
-
-    def _panel_from_read(self, read: ScreenRead) -> InstrumentPanelObservation | None:
-        hud: SetupHudObservation | None = read.setup_hud
-        if (
-            read.page.page is not PageKind.AUCTION_HOME
-            or hud is None
-            or hud.overlay is not HomeOverlay.INSTRUMENT_GROUP
-        ):
-            return None
-        return hud.instrument_panel
-
-    def _observe_panel(self) -> FrameObservation | None:
-        for attempt in range(_SCROLL_ATTEMPTS):
-            obs: FrameObservation | None = self._observe_stable(attempts=1)
-            if obs is not None:
-                read: ScreenRead = obs.read
-                if (
-                    read.page.page is PageKind.AUCTION_HOME
-                    and read.setup_hud is not None
-                    and read.setup_hud.overlay is HomeOverlay.INSTRUMENT_GROUP
-                ):
-                    return obs
-            if attempt + 1 < _SCROLL_ATTEMPTS:
-                self._sleep(_STABILITY_SLEEP_SECONDS)
-        return None
-
-    def _send_close_panel(self) -> InputReceipt | None:
-        """只发送一次关闭弹层点击；返回回执供调用方记录是否已尝试。"""
-        try:
-            return self._hand.close_instrument_panel(
-                self._new_attempt("close-instrument-panel")
-            )
-        except Exception as exc:
-            self._note_error(f"关闭仪器面板异常：{type(exc).__name__}: {exc}")
-            return None
-
-    def _await_home_after_panel_close(self) -> bool:
-        for attempt in range(_SCROLL_ATTEMPTS):
-            obs: FrameObservation | None = self._observe_stable(attempts=1)
-            if (
-                obs is not None
-                and obs.read.page.page is PageKind.AUCTION_HOME
-                and obs.read.setup_hud is not None
-                and obs.read.setup_hud.overlay is HomeOverlay.NONE
-            ):
-                return True
-            if attempt + 1 < _SCROLL_ATTEMPTS:
-                self._sleep(_STABILITY_SLEEP_SECONDS)
-        return False
 
     # ------------------------------------------------------------------ 网格采集
     def _sample_grid_pages(self) -> list[Frame] | None:

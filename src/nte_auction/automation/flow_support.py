@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 from nte_auction.domain.actions import (
     ActionKind,
     ActionLedgerStatus,
@@ -12,11 +10,7 @@ from nte_auction.domain.actions import (
     InputReceipt,
 )
 from nte_auction.domain.enums import EventKind, PageKind, RunEndReason
-from nte_auction.domain.observations import (
-    PageObservation,
-    RoundObservation,
-    SetupObservation,
-)
+from nte_auction.domain.observations import PageObservation, RoundObservation
 
 from .action_ledger import ActionLedgerError
 
@@ -150,30 +144,6 @@ class FlowSupportMixin:
                 and page.page is PageKind.AUCTION_ROUND
             ):
                 return page
-            if self._clock.monotonic() >= deadline:
-                return None
-            self._sleep_poll()
-
-    def _poll_setup(
-        self,
-        predicate: Callable[[SetupObservation], bool],
-        deadline: float,
-        *,
-        check_stop: bool,
-    ) -> SetupObservation | None:
-        while True:
-            if check_stop:
-                self._checkpoint()
-            page: PageObservation = self._eye.sample_page()
-            if (
-                page.stable
-                and page.window_ok
-                and page.foreground
-                and page.page is PageKind.AUCTION_HOME
-            ):
-                setup: SetupObservation | None = self._eye.read_setup()
-                if setup is not None and predicate(setup):
-                    return setup
             if self._clock.monotonic() >= deadline:
                 return None
             self._sleep_poll()

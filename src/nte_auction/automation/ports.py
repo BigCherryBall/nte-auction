@@ -13,7 +13,7 @@ from nte_auction.domain.actions import (
     InputReceipt,
 )
 from nte_auction.domain.config import RunConfig
-from nte_auction.domain.enums import ActionKind, ActionLedgerStatus, InstrumentGroup, InstrumentId, Venue
+from nte_auction.domain.enums import ActionKind, ActionLedgerStatus, InstrumentId, Venue
 from nte_auction.domain.observations import (
     BidAmountObservation,
     PageObservation,
@@ -46,8 +46,6 @@ class EyePort(Protocol):
     """眼睛：只读观测；任何方法都不得产生输入副作用。"""
 
     def sample_page(self) -> PageObservation: ...
-
-    def read_setup(self) -> SetupObservation | None: ...
 
     def read_round(self) -> RoundObservation | None: ...
 
@@ -89,11 +87,11 @@ class SetupPreparation:
 class SetupPreparationPort(Protocol):
     """实时准备页原子编排端口（P7 生产实现见 ``app.live_setup``）。
 
-    只由真实会话工厂注入；自动化引擎的通用假端口路径仍走 ``EyePort.read_setup``
-    + ``HandPort.refill_instruments/select_instrument_group``。实现内部负责：读主页、
-    校验前置换场地、开一次面板、按“先补全当前组再换目标组”执行并逐步等到画面
-    确认；不重试已 SENT/UNCERTAIN 的购买/补全/选组动作。``checkpoint`` 用于在
-    等待/动作间响应用户停止请求（抛异常即可，由中枢按停止语义收尾）。
+    由真实会话工厂注入，也是 ``AutomationEngine`` 准备阶段的唯一入口。实现内部
+    负责：读主页、校验前置换场地、开一次面板、按“先补全当前组再换目标组”执行并
+    逐步等到画面确认；不重试已 SENT/UNCERTAIN 的购买/补全/选组动作。
+    ``checkpoint`` 用于在等待/动作间响应用户停止请求（抛异常即可，由中枢按停止
+    语义收尾）。
     """
 
     def prepare(
@@ -109,14 +107,6 @@ class HandPort(Protocol):
     def open_auction_home(self, attempt_id: str) -> InputReceipt: ...
 
     def select_venue(self, attempt_id: str, venue: Venue) -> InputReceipt: ...
-
-    def select_instrument_group(
-        self, attempt_id: str, group: InstrumentGroup
-    ) -> InputReceipt: ...
-
-    def refill_instruments(
-        self, attempt_id: str, instrument_ids: tuple[InstrumentId, ...]
-    ) -> InputReceipt: ...
 
     def start_game(self, attempt_id: str) -> InputReceipt: ...
 

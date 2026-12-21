@@ -1,25 +1,12 @@
-"""P7 实机上下文/面板合并的纯逻辑测试（不读图、不触碰游戏）。"""
+"""P7 实机上下文测试（不读图、不触碰游戏）。"""
 
 from __future__ import annotations
 
 import unittest
 
 from nte_auction.app.live_context import ContextHand, LiveRoundContext
-from nte_auction.app.live_vision import (
-    PanelMergeError,
-    merge_instrument_panel_observations,
-)
 from nte_auction.domain.actions import InputReceipt
-from nte_auction.domain.enums import (
-    ActionKind,
-    DispatchStatus,
-    InstrumentGroup,
-    InstrumentId,
-)
-from nte_auction.perception.observations import (
-    InstrumentPanelObservation,
-    InstrumentPanelRow,
-)
+from nte_auction.domain.enums import ActionKind, DispatchStatus, InstrumentId
 
 
 def _receipt(
@@ -40,7 +27,7 @@ def _receipt(
 
 
 class _RecordingHand:
-    """只实现 ContextHand 会调用的 14 个 HandPort 方法。"""
+    """只实现 ContextHand 会转发的 HandPort 方法。"""
 
     def __init__(
         self,
@@ -61,8 +48,6 @@ class _RecordingHand:
             aliases: dict[str, ActionKind] = {
                 "open_home": ActionKind.OPEN_AUCTION_HOME,
                 "select_venue": ActionKind.SELECT_VENUE,
-                "select_group": ActionKind.SELECT_INSTRUMENT_GROUP,
-                "refill": ActionKind.REFILL_INSTRUMENTS,
                 "start": ActionKind.START_GAME,
                 "open_report": ActionKind.OPEN_REPORT,
                 "close_report": ActionKind.CLOSE_REPORT,
@@ -89,16 +74,6 @@ class _RecordingHand:
 
     def select_venue(self, attempt_id: str, venue: object) -> InputReceipt:
         return self._return("select_venue", attempt_id, str(venue))
-
-    def select_instrument_group(
-        self, attempt_id: str, group: object
-    ) -> InputReceipt:
-        return self._return("select_group", attempt_id, str(group))
-
-    def refill_instruments(
-        self, attempt_id: str, instrument_ids: tuple[InstrumentId, ...]
-    ) -> InputReceipt:
-        return self._return("refill", attempt_id, ",".join(i.value for i in instrument_ids))
 
     def start_game(self, attempt_id: str) -> InputReceipt:
         return self._return("start", attempt_id)
@@ -128,34 +103,6 @@ class _RecordingHand:
 
     def leave_settlement(self, attempt_id: str) -> InputReceipt:
         return self._return("leave", attempt_id)
-
-
-def _panel(
-    group: InstrumentGroup | None,
-    rows: list[tuple[int, bool]],
-    *,
-    complete: bool = False,
-    can_refill: bool = True,
-    row_group: InstrumentGroup | None = None,
-) -> InstrumentPanelObservation:
-    source_group: InstrumentGroup | None = row_group if row_group is not None else group
-    instruments = source_group.instruments if source_group is not None else ()
-    built_rows = tuple(
-        InstrumentPanelRow(
-            instrument_id=instruments[index] if source_group is not None else None,
-            text=(instruments[index].value if source_group is not None else "未知仪器") + "仪器",
-            used=used,
-        )
-        for index, used in rows
-    )
-    return InstrumentPanelObservation(
-        group=group,
-        rows=built_rows,
-        available_instrument_ids=(),
-        complete=complete,
-        can_refill=can_refill,
-        issues=(),
-    )
 
 
 class ContextHandTests(unittest.TestCase):
@@ -243,150 +190,6 @@ class ContextHandTests(unittest.TestCase):
             ContextHand(_RecordingHand(), None)  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
             ContextHand(None, LiveRoundContext())  # type: ignore[arg-type]
-
-
-class PanelMergeTests(unittest.TestCase):
-    def test_top_and_bottom_merge_into_complete_group(self) -> None:
-        group = InstrumentGroup.GENERAL_ADVANCED
-        top = _panel(
-            group,
-            [(0, True), (1, False), (2, False), (3, False), (4, False)],
-        )
-        bottom = _panel(
-            None,
-            [(1, False), (2, False), (3, False), (4, False), (5, False)],
-            row_group=group,
-        )
-        merged = merge_instrument_panel_observations([top, bottom], group)
-        self.assertTrue(merged.complete)
-        self.assertIs(merged.group, group)
-        self.assertEqual(len(merged.rows), 6)
-        self.assertEqual(
-            merged.available_instrument_ids,
-            (
-                InstrumentId.LARGE_SIZE,
-                InstrumentId.LARGE_IDENTIFY,
-                InstrumentId.GOLD_TOTAL,
-                InstrumentId.GOLD_CELLS,
-                InstrumentId.TWO_CELL_AVERAGE,
-            ),
-        )
-        self.assertTrue(merged.can_refill)
-
-    def test_single_complete_five_row_frame_is_accepted(self) -> None:
-        group = InstrumentGroup.SUPER_APPRAISAL
-        top = _panel(
-            group,
-            [(0, False), (1, False), (2, True), (3, False), (4, False)],
-            complete=True,
-        )
-        merged = merge_instrument_panel_observations([top], group)
-        self.assertTrue(merged.complete)
-        self.assertNotIn(InstrumentId.SUPER_SIZE, merged.available_instrument_ids)
-        self.assertIn(InstrumentId.SUPER_APPRAISAL, merged.available_instrument_ids)
-
-    def test_all_used_group_is_complete_with_empty_available(self) -> None:
-        group = InstrumentGroup.SUPER_APPRAISAL
-        top = _panel(group, [(i, True) for i in range(5)], complete=True)
-        merged = merge_instrument_panel_observations([top], group)
-        self.assertTrue(merged.complete)
-        self.assertEqual(merged.available_instrument_ids, ())
-        self.assertTrue(merged.can_refill)
-
-    def test_bottom_without_overlap_still_covers_if_no_gap(self) -> None:
-        group = InstrumentGroup.GENERAL_ADVANCED
-        top = _panel(group, [(0, True), (1, False), (2, False), (3, False), (4, False)])
-        bottom = _panel(None, [(5, False)], row_group=group)
-        merged = merge_instrument_panel_observations([top, bottom], group)
-        self.assertEqual(len(merged.rows), 6)
-        self.assertIn(InstrumentId.TWO_CELL_AVERAGE, merged.available_instrument_ids)
-
-    def test_missing_hidden_row_is_rejected(self) -> None:
-        group = InstrumentGroup.GENERAL_ADVANCED
-        top = _panel(group, [(0, False), (1, False), (2, False), (3, False), (4, False)])
-        bottom = _panel(
-            None, [(2, False), (3, False), (4, False)], row_group=group
-        )  # 缺第 6 件
-        with self.assertRaisesRegex(PanelMergeError, "底部仍有未读行"):
-            merge_instrument_panel_observations([top, bottom], group)
-
-    def test_gap_between_frames_is_rejected(self) -> None:
-        group = InstrumentGroup.GENERAL_ADVANCED
-        top = _panel(group, [(0, False), (1, False), (2, False)])
-        bottom = _panel(None, [(4, False), (5, False)], row_group=group)
-        with self.assertRaisesRegex(PanelMergeError, "缺少组内行"):
-            merge_instrument_panel_observations([top, bottom], group)
-
-    def test_first_frame_must_be_top_prefix(self) -> None:
-        group = InstrumentGroup.GENERAL_ADVANCED
-        top = _panel(group, [(1, False), (2, False), (3, False), (4, False), (5, False)])
-        with self.assertRaisesRegex(PanelMergeError, "不是目标组顶部"):
-            merge_instrument_panel_observations([top], group)
-
-    def test_conflicting_used_status_is_rejected(self) -> None:
-        group = InstrumentGroup.GENERAL_ADVANCED
-        top = _panel(group, [(0, False), (1, False), (2, False), (3, False), (4, False)])
-        bottom = _panel(
-            None,
-            [(1, True), (2, False), (3, False), (4, False), (5, False)],
-            row_group=group,
-        )
-        with self.assertRaisesRegex(PanelMergeError, "状态在两帧中矛盾"):
-            merge_instrument_panel_observations([top, bottom], group)
-
-    def test_wrong_group_frame_is_rejected(self) -> None:
-        group = InstrumentGroup.GENERAL_ADVANCED
-        other = _panel(InstrumentGroup.SUPER_APPRAISAL, [(0, False)], complete=False)
-        with self.assertRaisesRegex(PanelMergeError, "与目标"):
-            merge_instrument_panel_observations([other], group)
-
-    def test_unmapped_or_foreign_rows_are_rejected(self) -> None:
-        group = InstrumentGroup.GENERAL_ADVANCED
-        top = _panel(group, [(0, False), (1, False), (2, False), (3, False), (4, False)])
-        bad_row = InstrumentPanelRow(
-            instrument_id=None, text="不认识仪器", used=False
-        )
-        bottom = InstrumentPanelObservation(
-            group=None,
-            rows=(bad_row,),
-            available_instrument_ids=(),
-            complete=False,
-            can_refill=False,
-            issues=(),
-        )
-        with self.assertRaisesRegex(PanelMergeError, "无法映射"):
-            merge_instrument_panel_observations([top, bottom], group)
-
-        foreign = InstrumentPanelRow(
-            instrument_id=InstrumentId.SUPREME_IDENTIFY,
-            text="至尊鉴定仪器",
-            used=False,
-        )
-        foreign_panel = InstrumentPanelObservation(
-            group=None,
-            rows=(foreign,),
-            available_instrument_ids=(),
-            complete=False,
-            can_refill=False,
-            issues=(),
-        )
-        with self.assertRaisesRegex(PanelMergeError, "不属于"):
-            merge_instrument_panel_observations([top, foreign_panel], group)
-
-    def test_non_contiguous_frame_is_rejected(self) -> None:
-        group = InstrumentGroup.GENERAL_ADVANCED
-        top = _panel(group, [(0, False), (2, False)])
-        with self.assertRaisesRegex(PanelMergeError, "不是连续递增顺序"):
-            merge_instrument_panel_observations([top], group)
-
-    def test_empty_input_and_empty_frame_are_rejected(self) -> None:
-        with self.assertRaisesRegex(PanelMergeError, "没有可合并"):
-            merge_instrument_panel_observations([], InstrumentGroup.GENERAL_ADVANCED)
-        empty = _panel(InstrumentGroup.GENERAL_ADVANCED, [])
-        with self.assertRaisesRegex(PanelMergeError, "没有读到任何仪器行"):
-            merge_instrument_panel_observations(
-                [empty], InstrumentGroup.GENERAL_ADVANCED
-            )
 
 
 if __name__ == "__main__":

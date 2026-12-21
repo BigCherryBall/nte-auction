@@ -64,6 +64,15 @@ class _NoneObserver:
         self.calls += 1
         return None
 
+    def capture_stable(
+        self,
+        *,
+        frame_id: int,
+        batch_id: int,
+        roi: tuple[int, int, int, int] | None = None,
+    ):
+        return None
+
 
 class _FakeEnvironment:
     def __init__(self) -> None:

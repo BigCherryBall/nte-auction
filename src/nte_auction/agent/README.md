@@ -3,7 +3,10 @@
 > 状态：**P4 已完成并验收；P7 已追加实机所需的只读/辅助动作与 bug1 修正
 > （2026-12-20，实机验收进行中）**。2026-12-21 按设计评审将出价/退出动作简化为
 > **无状态固定动作**（手不维护面板/回合/一次性锁，前置条件与重试由中枢+眼睛+
-> 持久化账本负责；见 §5）。标定版本 `2026-12-20.p7.1`（见 `layout.py`），
+> 持久化账本负责；见 §5）。2026-12-21 同时删除旧准备路径遗留的
+> `select_instrument_group`/`refill_instruments`/`preview_instrument_group`/
+> `scroll_instrument_panel` 及对应旧测试；§7 中这些动作名仅作历史记录。标定版本
+> `2026-12-20.p7.1`（见 `layout.py`），
 > 针对当前游戏版本、**1920×1080 窗口化客户区**。P7 追加内容见 §10 与
 > [P7 实现报告](../../../docs/P7实现报告.md)。
 >
@@ -23,7 +26,7 @@
 | `layout.py` | 标定版本、1920×1080 设计坐标、全部语义目标、滚动落点与输入参数上限 |
 | `window.py` | 窗口/焦点/DPI/客户区守卫；Win32 只读后端；设计坐标→屏幕坐标换算 |
 | `input.py` | 鼠标/滚轮/按键驱动、`GuardedInput` 原语、`ActionRun` 多步回执聚合 |
-| `hand.py` | `GameHand`：实现 `automation.ports.HandPort` 的 14 个固定动作 + 网格滚动 |
+| `hand.py` | `GameHand`：实现 `automation.ports.HandPort` 的 12 个固定动作 + 网格/仪器分步动作 |
 
 `agent` **不导入** `perception`；它只依赖 `domain`/标准库/Win32。`GameHand` 返回
 `domain.actions.InputReceipt`，不返回布尔“成功”。
@@ -111,9 +114,10 @@
 ## 5. 固定动作（`GameHand`）
 
 构造函数：`GameHand(calibration=DEFAULT_CALIBRATION, guard=None, driver=None,
-clock=None, instrument_group=None)`。P7 应按 `RunConfig` 设置
-`instrument_group`（或由 `select_instrument_group` 成功后自动更新）；否则
-`use_instrument` / `refill_instruments` 会以 NOT_SENT 拒绝——它们不靠读屏猜当前组。
+clock=None, instrument_group=None)`。P7 按 `RunConfig` 在构造时设置
+`instrument_group`；`activate_instrument_group` 在回执 `SENT` 后更新它，供
+`use_instrument` 按组定位局内仪器行。未配置当前组或仪器不属于当前组时
+`use_instrument` 以 NOT_SENT 拒绝——手不靠读屏猜当前组。
 `bind_window(handle=None)` 为只读绑定。`GameHand` 不接收或记忆回合上下文；
 回执 `round_no` 由 `attempt_id` 的 `-rN-aXXXX-` 格式解析，解析不到记 0。
 
@@ -121,8 +125,12 @@ clock=None, instrument_group=None)`。P7 应按 `RunConfig` 设置
 |---|---|---|
 | `open_auction_home` | `M` → 地图左下「都市闲趣」 → 菜单滚到底 → 「即刻落槌」 | **仅从大世界主画面（地图未打开）**；菜单用滚轮，网格不用 |
 | `select_venue` | 「选择会场」→ 对应场按钮 | 选择后自动回主页，无二级确认 |
-| `select_instrument_group` | 仪器卡片→弹层→定位目标组（初级泛用 +80 到顶；高级泛用 -80 再 +5；其余 -80 到底）→点组行→底部按钮→统一点确认 | 保留的完整盲操作兼容入口；实时准备改用下方分步动作，由眼睛逐段核对 |
-| `refill_instruments` | 仪器卡片→当前组置顶弹层→「一键补全」→「确认」 | 前置条件：眼睛已确认当前组有已使用仪器；手不判断缺少 |
+| `open_instrument_panel` | 主页点仪器卡片打开弹层 | 只打开；是否可用/补全由 `LiveSetupController` 核对 |
+| `scroll_instrument_group_list` | 左侧组列表滚动 ±1..80 格，落点 `(250,650)` | 实时准备分步导航；只动左侧列表 |
+| `select_instrument_group_row` | 预览已定位的组行 | 只点已核对目标行；不点底部按钮/不确认 |
+| `activate_instrument_group` | 点底部「使用/购买并使用」；仅 `needs_purchase=True` 点确认 | `needs_purchase` 由眼睛读到文案决定；SENT 后更新 `_instrument_group` |
+| `refill_instruments_in_open_panel` | 面板已开且底部是「一键补全」时→补全→确认 | 不再点卡片；调用方先确认按钮存在 |
+| `close_instrument_panel` | 点弹层右上角关闭 | 只读核对/失败清理用 |
 | `start_game` | 「开始匹配」→扣入场费「确认」 | 不等待匹配/加载；实际匹配实机约 15–30s |
 | `use_instrument` | 「仪器」→ 当前组对应行→「使用」；6 件组第 6 行先点底部箭头、前 5 行先点顶部箭头；3/5 件组直接点行 | 行的顺序=组枚举顺序；无滚动条的组（3/5 件）绝不点滚动条列，否则会关闭弹窗；无自动重试 |
 | `scroll_grid` | 顶/中/底三页定点（见 §6） | **不在 P2 `HandPort` 里**，P4 新增；P7 需接入采样编排 |
@@ -145,10 +153,10 @@ clock=None, instrument_group=None)`。P7 应按 `RunConfig` 设置
 - **退出无隐式状态**：`open_exit_confirm`/`confirm_exit` 只做固定点击，不维护
   “本回合已确认退出”集合；重复保护由中枢 `exit_flow`（确认框确认、`CONFIRM_EXIT`
   先落账本再只调用一次、失败不重试）负责。
-- **统一确认点击**：`select_instrument_group` 对所有组都会在底部按钮后点一次
-  `DIALOG_CONFIRM` 位置；拥有次数时无弹窗，该点位于主页空白区（实机验证无副
-  作用）；购买/补全有二级确认时用于确认。**购买路径未实际扣款下单验证**（用户
-  已确认购买同样有二级确认，且布局与已验证的补全确认框一致）。
+- **确认点击已按需要分支**：实时准备只在 `activate_instrument_group(needs_purchase=True)`
+  时点 `DIALOG_CONFIRM`；旧的完整盲操作入口 `select_instrument_group` 及其无条件
+  确认点击已于 2026-12-21 删除。**购买路径未实际扣款下单验证**（用户已确认购买
+  同样有二级确认，且布局与已验证的补全确认框一致）。
 - **P7 实时编制的分步动作**（2026-12-20 合入，见 §10）：
   `scroll_instrument_group_list`（左侧组列表 ±1..80 格，点 (250,650)）→
   `select_instrument_group_row`（只点已核对组行，仅预览）→
@@ -264,15 +272,13 @@ P3 夹具的“网格-中”是 10 行偏移，本实现中页取 8 行（参考
    适配器辅助函数；`automation` 的引擎测试仍用假眼睛/假手。`GameHand` 本身不
    读屏，`perception.observe` CLI 也不驱动手。完整闭环、日志/截图关联与运行线程
    属于 P7。
-2. **准备页可用仪器读取仍需 P7 编排**：P4 已提供 `read_instrument_panel_hud`（仅
-   完整面板才给 `available_instrument_ids`；逐行 OCR 与徽标像素交叉核验，面板组
-   需由标题+右侧行共同确认，不完整/滚动后失配 fail-closed），并让
-   `setup_observation_from_read` 接受“确认未装备”(group=None, available=()) 及
-   “完整面板确认全部已使用”(group=已装备, instrument_panel=完整面板, available=())；
-   但 P2 `_prepare_setup` 仍先调用 `EyePort.read_setup()` 再决定 select/refill。
-   真实眼睛若要获得“已装备组的可用仪器”，必须在 P7 增加“打开/关闭仪器弹层并
-   读取”的编排（手现有 `select_instrument_group`/`refill_instruments` 是完整动作，
-   不能仅用作无副作用观察）。在没有该接线前，不能声称真实引擎能自动判断缺件。
+2. **准备编排已由 `LiveSetupController` 接管**：P4 曾提供
+   `read_instrument_panel_hud` 与 `setup_observation_from_read` 作为旧准备读取辅助；
+   2026-12-21 起旧 `EyePort.read_setup`、`GameEye.read_setup`、
+   `setup_observation_from_read` 及旧 `HandPort` 的 `select_instrument_group`/
+   `refill_instruments` 已删除。现行真实准备在 `app.live_setup.LiveSetupController`
+   中以 `quick_probe` 小区域 OCR + `GameHand` 的打开/滚动/预览/使用或购买/补全/
+   关闭分步动作完成单面板流程；中枢要求必须注入 `setup_preparer`，无静默回退。
 3. **`read_bid_amount` 已有感知/适配函数，但未接入真实 EyePort**：
    `read_bid_amount_hud` + `bid_amount_observation_from_read` 严格拒绝畸形/多候选，
    空输入=>amount=0；P7 需要用它们的返回替换假眼睛的 readback。
@@ -289,8 +295,8 @@ P3 夹具的“网格-中”是 10 行偏移，本实现中页取 8 行（参考
 7. **实机覆盖范围**：生产 `use_instrument` 实机验证第 2 行（大型尺寸）、高级泛用
    第 6 行（二格均价）与至尊组第 4 行（超级鉴定仪器，21:45 修复后成功）；第 1 行
    与高级品鉴第 6 行由手工坐标探针验证；第 3/5 行由同一布局表/离线测试覆盖，未逐行
-   实机点击。生产 `select_instrument_group` 实机
-   验证 高级泛用↔高级品鉴；SUPER_APPRAISAL/SUPREME 的生产选组未实机跑。购买路径
+   实机点击。旧 `select_instrument_group`（2026-12-21 已删除）实机
+   验证过高级泛用↔高级品鉴；SUPER_APPRAISAL/SUPREME 的生产选组未实机跑。购买路径
    仅做布局/流程实现与用户说明核对，**未实际付款购买**。
    **同局后续回合**的局内仪器列表（已用行是否仍占原行、是否置灰/置顶/隐藏）未实机
    核对；P4 的 `use_instrument` 仍按当前组固定顺序定位未使用仪器，自动化不应选择
@@ -312,11 +318,9 @@ P3 夹具的“网格-中”是 10 行偏移，本实现中页取 8 行（参考
     现行只按固定切片 R1–8/R9–18/R19–25 直拼，**没有旧自动对齐兜底**，旧 10 行偏移
     夹具已不再由生产路径兼容（改为固定切片中间页夹具）；若后续 UI 改变滑块尺寸/
     落点，必须重新标定并递增 `CALIBRATION_VERSION`，否则会直接错拼。
-11. **P7 需防中枢重试选组导致重复购买/消耗**：`session_flow` 在
-    `select_instrument_group` 回执非 NOT_SENT 但眼睛未确认改选时，会在剩余次数内
-    再次调用选组；而选组/购买不在 P2 安全账本内。手的 UNCERTAIN 意味着可能已经
-    选中/购买，P7 不能把它当成“可安全重试的幂等导航”；购买路径必须有独立的
-    确认/幂等保护。
+11. **实时准备不重试购买/补全/选组**：`LiveSetupController` 对 SENT/UNCERTAIN/
+    NOT_SENT 均不重发，未确认即中止交人工核对；旧 `session_flow` 的
+    `setup_max_attempts` 选组重试分支已于 2026-12-21 随旧准备路径删除。
 12. **审查后修复的实机边界**：加入逐行徽标像素校验、组标题+行共同确认、长滚
     分批守卫等修复后，重跑了全量离线测试与真实夹具读取；**没有再重跑一轮完整
     实机单步**（游戏仍可再由人工监督复测）。这不影响已记录的实机正常路径证据，
@@ -333,8 +337,8 @@ $env:PYTHONPATH='src'
 .\.venv\Scripts\python.exe -m unittest tests.test_agent_hand -v
 ```
 
-- `tests/test_agent_hand.py` 保留 **23 项**：
-  - `NavigationAndSetupTest`（11 项）：六组导航、bug1 仪器确认/补全面板流程；
+- `tests/test_agent_hand.py` 保留 **19 项**：
+  - `NavigationAndSetupTest`（7 项）：主页/会场/分步仪器组动作与导航表回归；
   - `InstrumentUseTest`（7 项）：R1 实机修复回归（3/5 件组不点滚动条列、仅 6 件组
     用滚动条、顶部箭头 `(681,246)`、第 6 行先滚到底、无效类型拒绝）；
   - `SettlementAndGridTest`（5 项）：网格滚动条三页落点与 `flush_grid_scrollbar`。
@@ -346,10 +350,10 @@ $env:PYTHONPATH='src'
 
 ## 10. P7 追加动作与 bug1 修正（2026-12-20，实机验收进行中）
 
-- **只读仪器组检查**（P7 眼睛用）：`open_instrument_panel`（只点开）、
-  `preview_instrument_group`（滚到组行仅预览，不点底部按钮）、
-  `scroll_instrument_panel`（±1..80 格）、`close_instrument_panel`、
-  `skip_settlement_animation`（只跳一次结算动画，不退出）。新增
+- **只读仪器组检查**（P7 实时准备用）：`open_instrument_panel`（只点开）、
+  `close_instrument_panel`，以及分步导航/预览/使用或购买/补全动作；另保留
+  `skip_settlement_animation`（只跳一次结算动画，不退出）。旧
+  `preview_instrument_group`/`scroll_instrument_panel` 已删除。新增
   `ROUND_INSTRUMENT_LIST_SCROLL_TOP=(681,246)`（2026-12-20 21:45 修正；旧
   `(682,223)` 是错误标定，已废弃，详见下）。
 - **用仪器前列表归零**（game3 后修正）：局内仪器列表可能记住上次滚动位置
@@ -362,18 +366,19 @@ $env:PYTHONPATH='src'
   6 件组第 6 行仍点底部箭头；3/5 件组只做“开列表→点行→使用”，不碰滚动条列。
   屏幕实际使用的仪器另由 `perception.round_instrument_cards`
   核对（`GameEye.read_round` 登记与屏幕卡片不一致即 fail-closed）。
-- **bug1 开局仪器确认**：`open_instrument_panel` 只打开不选择；中枢根据
-  “一键补全”决定先 `refill_instruments`（允许补全主页当前旧组）再
-  `select_instrument_group`；`refill_instruments` 不再要求缺失仪器属于配置
-  目标组（实际组由眼睛/中枢确认），仍只做一次“一键补全→确认”。
+- **bug1 开局仪器确认**：现行由 `LiveSetupController` 单面板完成；读到
+  “一键补全”时先 `refill_instruments_in_open_panel` 补全主页当前组（即使不是配置
+  目标组），确认后再通过 `scroll_instrument_group_list`→`select_instrument_group_row`
+  →`activate_instrument_group(needs_purchase=...)` 切到目标组；只做一次确认。
 - `use_instrument` 仍不自动重试；P4 的“同局后续回合已用行是否重排”边界仍
   由 P7 实机多回合核对。
 - **最新 6 组/20 仪器导航（2026-12-20 18:xx 合入）**：`instrument_group_navigation`
   是唯一滚动+行点表：`GENERAL_BASIC` 滚到顶 +80 点 (200,300)；`GENERAL_ADVANCED`
   滚到底 -80 再上滚 +5 点 (200,300)；`APPRAISAL_ADVANCED`/`SUPER_APPRAISAL`/
   `SUPER_VALUATION`/`SUPREME` 滚到底 -80 后分别点 (200,300)/(200,440)/
-  (200,636)/(200,790)。`select_instrument_group` 与 `preview_instrument_group`
-  已改用该表；旧 `group_scroll_plan` 仅保留兼容。局内点选行继续严格按
+  (200,636)/(200,790)。实时准备按该表分步滚动并核对目标行；旧
+  `select_instrument_group`/`preview_instrument_group` 与 `group_scroll_plan` 已删除。
+  局内点选行继续严格按
    `InstrumentGroup.instruments` 的 JSON 顺序；高级泛用/高级品鉴（6 件）第 6 行先
    滚到底，前 5 行先点顶部箭头归零；至尊/超级品鉴/超级估值（5 件）与初级泛用
    （3 件）没有滚动条，**不点滚动条列**。`CALIBRATION_VERSION` 升为

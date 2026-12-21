@@ -67,7 +67,6 @@ class UiTarget(Enum):
 
     HOME_INSTRUMENT_CARD = "home_instrument_card"
     HOME_INSTRUMENT_GROUP_LIST_SCROLL_AREA = "home_instrument_group_list_scroll_area"
-    HOME_INSTRUMENT_PANEL_SCROLL_AREA = "home_instrument_panel_scroll_area"
     HOME_SELECT_VENUE = "home_select_venue"
     HOME_START_MATCH = "home_start_match"
     HOME_CLOSE = "home_close"
@@ -101,8 +100,6 @@ _TARGET_POINTS: dict[UiTarget, DesignPoint] = {
     UiTarget.HOME_INSTRUMENT_CARD: DesignPoint(1400, 900),
     # 仪器组弹层左侧“仪器组列表”的滚动落点（滚轮只影响指针所在的左侧列表）。
     UiTarget.HOME_INSTRUMENT_GROUP_LIST_SCROLL_AREA: DesignPoint(250, 650),
-    # P7 只读核对：仪器组弹层右侧清单区域（滚轮只影响指针下的清单，不点选）。
-    UiTarget.HOME_INSTRUMENT_PANEL_SCROLL_AREA: DesignPoint(800, 600),
     # 「选择会场」按钮文字中心；点击后进入三卡片会场选择页。
     UiTarget.HOME_SELECT_VENUE: DesignPoint(1764, 688),
     # 「开始匹配」按钮中心；点击后弹出扣入场费确认框。

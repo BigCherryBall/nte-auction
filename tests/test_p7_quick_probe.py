@@ -14,12 +14,7 @@ from nte_auction.app.live_context import LiveRoundContext
 from nte_auction.app.live_eye import GameEye
 from nte_auction.automation.time_budget import SystemClock
 from nte_auction.domain.actions import InputReceipt
-from nte_auction.domain.enums import (
-    ActionKind,
-    DispatchStatus,
-    InstrumentGroup,
-    PageKind,
-)
+from nte_auction.domain.enums import InstrumentGroup, PageKind
 from nte_auction.domain.observations import PageObservation
 from nte_auction.perception.frame import (
     Frame,
@@ -174,20 +169,6 @@ class _NullHand:
 
     def flush_grid_scrollbar(self, attempt_id: str) -> InputReceipt:
         raise AssertionError("快速页面路径不应发输入")
-
-    def open_instrument_panel(self, attempt_id: str) -> InputReceipt:
-        raise AssertionError
-
-    def preview_instrument_group(
-        self, attempt_id: str, group: InstrumentGroup
-    ) -> InputReceipt:
-        raise AssertionError
-
-    def scroll_instrument_panel(self, attempt_id: str, notches: int) -> InputReceipt:
-        raise AssertionError
-
-    def close_instrument_panel(self, attempt_id: str) -> InputReceipt:
-        raise AssertionError
 
     def skip_settlement_animation(self, attempt_id: str) -> InputReceipt:
         raise AssertionError

@@ -284,11 +284,12 @@ $env:PYTHONPATH='src'
   `GameEye` + `GameHand` + `LiveEnvironment` + 真实模型/账本/存储；要求
   `BuiltRun.assembly.provenance == request.config.provenance`，否则拒绝；日志写
   `data/logs/runs/<safe_run_id>.log`，失败帧写 `data/logs/failures/`。
-- `live_context.py`：`ContextHand` 转发 14 个动作并只在本回合 `use_instrument`
+- `live_context.py`：`ContextHand` 转发 `HandPort` 动作，并只在本回合 `use_instrument`
   回执 `SENT` 时登记道具证据；`LiveRoundContext.used_instrument_for()` 供适配器。
-- `live_eye.py`：真实 `EyePort`（见 `live_eye` 细节）；`read_setup` 按用户
-  bug1 口径**始终点开仪器栏一次**，按“一键补全”区分情况2，再返回当前组/可用
-  或完整状态；完整回合采用“单次全图 HUD + 预滚/顶中底/回顶采样 + 固定切片合并”，
+- `live_eye.py`：真实 `EyePort`（`sample_page`/`read_round`/`read_settlement`/
+  `read_report`/`read_bid_amount`，见 `live_eye` 细节）；准备阶段编排由
+  `LiveSetupController` 负责，眼睛不承担准备读取。完整回合采用“单次全图 HUD +
+  预滚/顶中底/回顶采样 + 固定切片合并”，
   三页稳定抓屏只比较纯网格 ROI（`GRID_VIEW_BOX`，10×10/566×564），带快速页面/
   金额区域探针与 1.5s 回合观察缓存。抓屏/帧只接受恰好 1920×1080 客户区（不缩放/
   不裁剪；非该尺寸抓屏前失败）。用仪器确认前先等效果动画落地（`instrument_flow.py`
@@ -316,15 +317,13 @@ $env:PYTHONPATH='src'
   指纹核对预览→点底部按钮（仅“购买并使用”才点确认）→回主页确认目标组。
   不再走“读一次开/关→做一步再开→再读再开/关”的多次开关；SENT/UNCERTAIN
   的补全/选组/购买只发一次，超时中止不重试；异常/停止会清理已开面板。
-  `AutomationEngine(..., setup_preparer=...)`/`compose_engine` 优先使用该端口，
-  旧假端口路径仍走 `EyePort.read_setup` + 手选组/补全；角色/资产/场地/目标组
-  最后由中枢再校验。`GameEye.read_setup` 仍是旧全图读取，不用于真实会话。
+  `AutomationEngine`/`compose_engine` 必须注入 `setup_preparer`（真实会话工厂注入
+  `LiveSetupController`），它是唯一准备入口；角色/资产/场地/目标组最后由中枢再校验。
 - 仪器图鉴：`common/instrument_catalog.py` 加载
   `resources/database/instruments.json`；`domain.enums` 由它生成 6 组/20 仪器
   与顺序/费用属性，UI 下拉与策略校验自动使用。当前主页若是在清单外的旧组，
   实时准备只按其原始组名确认补全并切回官方目标组，绝不装备旧组。
-- `live_vision.py`：仪器面板顶部/底部多帧合并；`live_platform.py` /
-  `live_environment.py`：管理员/窗口/前景/1920×1080/OCR 预热预检；
+- `live_platform.py` / `live_environment.py`：管理员/窗口/前景/1920×1080/OCR 预热预检；
   `selfcheck.py`：启动自检（数据目录、环境、图鉴/模型/资源、vendor 模板 227、
   OCR、历史库、离屏三标签 UI）；`entry.py --self-test [--self-test-output]`。
 - `paths.py`：`ApplicationPaths.for_application()` 冻结态=exe 所在目录，开发态=CWD；

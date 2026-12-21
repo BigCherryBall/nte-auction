@@ -13,7 +13,6 @@ from nte_auction.automation.ports import SetupPreparation
 from nte_auction.domain.actions import ActionKind, DispatchStatus, InputReceipt
 from nte_auction.domain.enums import (
     InstrumentGroup,
-    InstrumentId,
     RunEndReason,
     RunStatus,
     Venue,
@@ -29,7 +28,6 @@ from nte_auction.perception.quick_probe import (
     GROUP_TARGET_LABEL_QUICK_REGIONS,
     preview_rows_match_group,
     quick_panel_preview_rows,
-    quick_panel_texts,
 )
 from nte_auction.perception.textutil import compact_text
 
@@ -296,7 +294,6 @@ class LiveSetupControllerTests(unittest.TestCase):
                 result.setup.available_instrument_ids,
                 InstrumentGroup.SUPER_VALUATION.instruments,
             )
-            self.assertFalse(result.setup.needs_refill)
             self.assertEqual(result.setup.assets, 221_761_143)  # 初始主页 OCR 读数
         # 一次补全当前旧组 → 一次重开面板 → 滚到底 → 点目标行 → 购买并使用+确认。
         self.assertEqual(

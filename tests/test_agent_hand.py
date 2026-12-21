@@ -85,87 +85,6 @@ class NavigationAndSetupTest(unittest.TestCase):
                     [rig.clicked(select_point), rig.clicked(venue_point)],
                 )
 
-    def test_select_instrument_group_all_groups(self) -> None:
-        for group in InstrumentGroup:
-            with self.subTest(group=group):
-                rig: HandRig = make_hand()
-                receipt = rig.hand.select_instrument_group(
-                    _attempt(0, 1, ActionKind.SELECT_INSTRUMENT_GROUP), group
-                )
-                self.assertIs(receipt.dispatch_status, DispatchStatus.SENT)
-                self.assertEqual(receipt.action, ActionKind.SELECT_INSTRUMENT_GROUP)
-                self.assertEqual(receipt.target, group.value)
-                self.assertIs(rig.hand.instrument_group, group)
-
-                expected: list[tuple[str, int, int, int]] = [
-                    rig.clicked(
-                        DEFAULT_CALIBRATION.target(UiTarget.HOME_INSTRUMENT_CARD)
-                    ),
-                ]
-                navigation = instrument_group_navigation(group)
-                for point, notches in navigation.scrolls:
-                    expected.extend(_scroll_events(rig, point, notches))
-                expected.extend(
-                    [
-                        rig.clicked(DEFAULT_CALIBRATION.group_row_point(group)),
-                        rig.clicked(
-                            DEFAULT_CALIBRATION.target(
-                                UiTarget.INSTRUMENT_GROUP_ACTION
-                            )
-                        ),
-                        rig.clicked(
-                            DEFAULT_CALIBRATION.target(UiTarget.DIALOG_CONFIRM)
-                        ),
-                    ]
-                )
-                self.assertEqual(rig.driver.events, expected)
-                self.assertEqual(
-                    navigation.row_point,
-                    DEFAULT_CALIBRATION.group_row_point(group),
-                )
-
-    def test_refill_instruments_sequence(self) -> None:
-        rig: HandRig = make_hand(group=InstrumentGroup.GENERAL_ADVANCED)
-        missing: tuple[InstrumentId, ...] = (
-            InstrumentId.GOLD_CELLS,
-            InstrumentId.TWO_CELL_AVERAGE,
-        )
-        receipt = rig.hand.refill_instruments(
-            _attempt(0, 1, ActionKind.REFILL_INSTRUMENTS), missing
-        )
-        self.assertIs(receipt.dispatch_status, DispatchStatus.SENT)
-        self.assertEqual(receipt.action, ActionKind.REFILL_INSTRUMENTS)
-        self.assertEqual(receipt.target, "金品占格仪器,二格均价仪器")
-        self.assertEqual(receipt.round_no, 0)
-        self.assertEqual(
-            rig.driver.events,
-            [
-                rig.clicked(
-                    DEFAULT_CALIBRATION.target(UiTarget.HOME_INSTRUMENT_CARD)
-                ),
-                rig.clicked(
-                    DEFAULT_CALIBRATION.target(UiTarget.INSTRUMENT_GROUP_ACTION)
-                ),
-                rig.clicked(DEFAULT_CALIBRATION.target(UiTarget.DIALOG_CONFIRM)),
-            ],
-        )
-
-    def test_refill_rejects_invalid_or_unconfigured_inputs_without_click(self) -> None:
-        cases: list[tuple[InstrumentGroup | None, tuple[InstrumentId, ...]]] = [
-            (InstrumentGroup.GENERAL_ADVANCED, ()),
-            (InstrumentGroup.GENERAL_ADVANCED, ("金品占格仪器",)),
-            (None, (InstrumentId.GOLD_CELLS,)),
-        ]
-        for group, missing in cases:
-            with self.subTest(group=group, missing=missing):
-                rig: HandRig = make_hand(group=group)
-                receipt = rig.hand.refill_instruments(
-                    _attempt(0, 1, ActionKind.REFILL_INSTRUMENTS), missing
-                )
-                self.assertIs(receipt.dispatch_status, DispatchStatus.NOT_SENT)
-                self.assertIsNotNone(receipt.error)
-                self.assertEqual(rig.driver.events, [])
-
     def test_start_game_sequence_and_stateless_round(self) -> None:
         rig: HandRig = make_hand()
         receipt = rig.hand.start_game(_attempt(0, 1, ActionKind.START_GAME))
@@ -181,18 +100,6 @@ class NavigationAndSetupTest(unittest.TestCase):
         # 手不维护隐式回合上下文：不符合 attempt_id 约定时回执 round_no 为 0。
         followup = rig.hand.open_report("standalone-report")
         self.assertEqual(followup.round_no, 0)
-
-    def test_select_group_failure_does_not_update_instrument_group(self) -> None:
-        rig: HandRig = make_hand(group=InstrumentGroup.SUPREME)
-        rig.driver.after_call = lambda kind, index: (
-            rig.backend.set_foreground(False) if index == 1 else None
-        )
-        receipt = rig.hand.select_instrument_group(
-            _attempt(0, 1, ActionKind.SELECT_INSTRUMENT_GROUP),
-            InstrumentGroup.GENERAL_ADVANCED,
-        )
-        self.assertIs(receipt.dispatch_status, DispatchStatus.UNCERTAIN)
-        self.assertIs(rig.hand.instrument_group, InstrumentGroup.SUPREME)
 
     def test_instrument_group_navigation_plans_for_all_six_groups(self) -> None:
         scroll_point: DesignPoint = DEFAULT_CALIBRATION.target(

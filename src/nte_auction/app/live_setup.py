@@ -430,7 +430,6 @@ class LiveSetupController:
             instrument_group=target,
             available_instrument_ids=target.instruments,
             assets=initial_home.assets,
-            needs_refill=False,
         )
         _LOGGER.info(
             "实时准备完成：目标=%s；动作=%s；资产读数(初始)=%s",

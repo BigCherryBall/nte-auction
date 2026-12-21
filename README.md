@@ -59,13 +59,13 @@
   - RapidOCR 全图 + 固定区域 rec-only；页面分类（首页/回合/结算/举报/退出确认/大世界）与 HUD 解析（buff、箱子、四玩家、历史/名次、余额、估价、倒计时、情报、结算值、举报等级）；
   - 顶/中/底三页**固定切片直拼**（R1–R8 / R9–R18 / R19–R25 → 566×1410，无自动对齐/覆盖/重复页/旧 fallback）、25×10 识别、`GridItem` 转换、与当前估价对账；当前回合三页 `EXACT` 165,996（17 件）、固定切片结算三页 `EXACT` 12,984,511（57 件，勾选徽章遮罩匹配，`verified=True`）、小仓 12 件 `EXACT` 30,936；
   - `adapter.perception` 严格校验同回合/完整/对账后组装领域观测与模型输入；`python -m nte_auction.perception.observe` 提供只读观察/回放 CLI（不输入）；
-  - P4 补强：无仪器组主页不再误判为弹层、资产同行关联、`read_instrument_panel_hud`（可用仪器/已使用，失败 fail-closed）、`read_bid_amount_hud`（严格精确金额回读）、`RoundOverlay.INSTRUMENT_LIST`；`setup_observation_from_read` 支持“确认未装备仪器组”（group=None, available=()）并新增 `bid_amount_observation_from_read`；
+  - P4 补强：无仪器组主页不再误判为弹层、资产同行关联、`read_instrument_panel_hud`（可用仪器/已使用，失败 fail-closed）、`read_bid_amount_hud`（严格精确金额回读）、`RoundOverlay.INSTRUMENT_LIST`、`bid_amount_observation_from_read`；旧 `setup_observation_from_read` 已随旧准备路径于 2026-12-21 删除；
   - 当前固定切片三页经真实 `single_cell_average` / `simple_linear` 成功重放（R1 天黑了，17 件，出价 716,374）；旧三页重放随旧对齐删除（历史）；
   - 详细口径、实机边界与已知限制见 [src/nte_auction/perception/README.md](src/nte_auction/perception/README.md)；
   - 第三方识别资源保留在 `src/nte_auction/perception/vendor/`（来源/许可元数据随原文件保留，说明见 [perception/README.md](src/nte_auction/perception/README.md)）
 - **手** `src/nte_auction/agent/`（P4）
-  - `GameHand` 实现 `automation.ports.HandPort` 全部 14 个固定动作：进入拍卖主页、选场地、选/补仪器组、开始匹配、使用指定仪器、举报开关、退出确认、出价清空/输入/提交、离开结算；另提供 `scroll_grid`（顶/中/底三页）与 `flush_grid_scrollbar`（采样前中→底→顶快速预滚，约 0.93s）；
-  - 每次原语前 `WindowGuard` 复核前台、窗口/进程身份、客户区 1920×1080 与 DPI 感知；失焦/尺寸/版本/身份不符一律 `NOT_SENT`；多步动作中途失败整体 `UNCERTAIN`，没有任何自动重试；长滚轮按 ≤5 格一批、每批重守卫；`submit_bid`/`confirm_exit` 同回合一次性锁只点一次；
+  - `GameHand` 实现 `automation.ports.HandPort` 的 12 个固定动作：进入拍卖主页、选场地、开始匹配、使用指定仪器、举报开关、退出确认、出价清空/输入/提交、离开结算；另提供 `scroll_grid`（顶/中/底三页）、`flush_grid_scrollbar`（采样前中→底→顶快速预滚，约 0.93s）及实时准备/仪器组弹层分步动作（打开/滚动/预览/使用或购买/补全/关闭）；旧 `select_instrument_group`/`refill_instruments`/`preview_instrument_group`/`scroll_instrument_panel` 已于 2026-12-21 删除；
+  - 每次原语前 `WindowGuard` 复核前台、窗口/进程身份、客户区 1920×1080 与 DPI 感知；失焦/尺寸/版本/身份不符一律 `NOT_SENT`；多步动作中途失败整体 `UNCERTAIN`，没有任何自动重试；长滚轮按 ≤5 格一批、每批重守卫；手不维护面板/回合状态，`submit_bid`/`confirm_exit` 的一次性保护由中枢流程与持久化账本负责；
   - 网格采样按用户要求**不用滚轮**，直接点滚动条：预滚中→底→顶消首见动画 → 顶/中/底采样 → 顶收尾；顶/中/底滑块实测 0 / 8 / 15 行，稳定比较只看纯网格 ROI（`GRID_VIEW_BOX` 566×564）；合并按固定切片 R1–8/R9–18/R19–25 → 566×1410（无自动对齐/fallback）；局内第 6 行仪器先点列表底部箭头；调试模式/手动采样脚本与 23:xx 简化记录见 [P7实现报告](docs/P7实现报告.md) §5.8–§5.9；
   - 2026-12-20 人工监督实机验证：场地/仪器组切换、补全、使用仪器（含第 6 行“二格均价仪器”/“特殊品鉴仪器”）、出价 123456→提交、退出、结算离开、无仪器组读取；完整闭环与真实 `EyePort` 接线仍属 P7；
   - 详细标定表、回执/动作语义、实机证据与验收边界见 [src/nte_auction/agent/README.md](src/nte_auction/agent/README.md)；

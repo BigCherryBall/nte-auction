@@ -61,12 +61,7 @@ class SetupObservation:
 
     ``instrument_group=None`` 表示已确认当前**未装备**仪器组（主页显示
     「请选择仪器组合」占位；真实状态，不是读取失败）。此时
-    ``available_instrument_ids`` 必为空；中枢据此进入选择仪器组分支。
-
-    ``needs_refill=True``：P7 bug1 情况2（主页有组、仪器栏出现“一键补全”）。
-    用户口径是“不需要判断哪件已使用、不需要滑动读取”，因此此时
-    ``available_instrument_ids`` 为空且不做逐件可用性声明；中枢直接对当前组
-    执行一次“一键补全 → 确认”，随后重新读取，只有确认完整后才允许开局。
+    ``available_instrument_ids`` 必为空。
     """
 
     venue: Venue
@@ -74,7 +69,6 @@ class SetupObservation:
     instrument_group: InstrumentGroup | None
     available_instrument_ids: tuple[InstrumentId, ...]
     assets: int = 0
-    needs_refill: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.venue, Venue):
@@ -98,12 +92,6 @@ class SetupObservation:
             raise ValueError(
                 "未装备仪器组时 available_instrument_ids 必须为空"
             )
-        if not isinstance(self.needs_refill, bool):
-            raise ValueError(f"非法 setup needs_refill：{self.needs_refill!r}")
-        if self.needs_refill and self.instrument_group is None:
-            raise ValueError("needs_refill=True 时必须已装备仪器组")
-        if self.needs_refill and self.available_instrument_ids:
-            raise ValueError("needs_refill=True 时不得声明逐件可用仪器")
         if (
             not isinstance(self.assets, int)
             or isinstance(self.assets, bool)

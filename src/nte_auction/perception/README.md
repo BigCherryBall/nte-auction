@@ -41,9 +41,9 @@ src/nte_auction/perception/
 ├─ README.md               # 本文
 ```
 
-`vendor/grid_recognizer.py` 与 `vendor/ocr.py` 只作为被内部桥接的第三方算法/
-资源，不是本仓契约；新代码不通过 vendor 的类型/字典外泄，来源/许可元数据随原
-文件保留。P4 新增内容见 §10。
+`vendor/grid_recognizer.py` 只作为被内部桥接的第三方算法/资源，不是本仓契约；
+新代码不通过 vendor 的类型/字典外泄，来源/许可元数据随原文件保留。未被引用的
+旧 `vendor/ocr.py` 已于 2026-12-21 删除。P4 新增内容见 §10。
 
 ## 2. 一帧与抓屏（`frame.py` / `window.py` / `capture.py`）
 
@@ -222,8 +222,9 @@ START_CONFIRM`。`RoundOverlay`：`NONE / BID_ENTRY`（“确认出价”+“请
   `初级数据/中级泛用/中级价值/中级数量` 仍为 `group=None`。两个确认弹层
   （一键补全/开始匹配）背景被模糊，只
   判 overlay。**可用仪器清单**需要仪器栏“已使用”语义；P3 没有从弹层可靠读取
-  `available_instrument_ids`，`adapter.setup_observation_from_read` 要求调用方
-  显式传入，不从 group 猜（P4 处理）。
+  `available_instrument_ids`；P4 曾用 `adapter.setup_observation_from_read` 接收，
+  该适配器已随旧准备路径于 2026-12-21 删除，现行真实准备由 `LiveSetupController`
+  通过 `quick_probe` + `GameHand` 分步动作完成。
 - **结算页**（`SettlementHudObservation`）：`winner_name`、`deal_price`、
   `actual_value`、`profit_loss`（可负）、`bonus`、`system_estimate`、`assets`、
   `assistant`、`issues`。会校核 `actual-deal == profit` 以及
@@ -400,8 +401,8 @@ R9–R18 中间页；**仅网格区有效，网格外为黑**，只用于三页�
   默认要求网格 complete+verified+EXACT+delta=0（`require_verified_grid=False`
   仍要求 complete，仅用于人工复核）；空胜者（无法区分流拍/漏读）拒绝、不猜
   NO_SALE。`self_name` 来自上一回合/运行上下文。
-- `setup_observation_from_read(read, *, available_instrument_ids)`：P3 只备接口，
-  可用仪器必须显式传入（见 §3.5）。
+- 旧 `setup_observation_from_read(read, *, ...)`：已随旧准备路径于 2026-12-21 删除；
+  真实准备由 `app.live_setup.LiveSetupController` 直接构造 `SetupObservation`。
 - `page_observation_from_read(read, quality)` → 中枢 `PageObservation`（把
   FrameQuality 的 stable/foreground/window_ok 传过去）。
 - 所有拒绝用 `PerceptionAssemblyError`，带具体原因，不静默修值。
@@ -679,6 +680,8 @@ P4 只补“手里需要、眼睛原来没有”的读出；本包仍不导入�
 
 ### 10.3 未装备仪器组的领域适配
 
+> 2026-12-21：`setup_observation_from_read` 已随旧准备路径删除；以下保留 P4 历史说明。
+
 - 领域 `SetupObservation.instrument_group` 允许 `None`（引用类型；**未装备**
   不是值类型缺失）；此时 `available_instrument_ids` 必须为空。
 - `setup_observation_from_read`：要求 `overlay=NONE`；group=None 时必须
@@ -714,14 +717,15 @@ P4 只补“手里需要、眼睛原来没有”的读出；本包仍不导入�
 
 ### 10.5 测试与 P4 边界
 
-- 新增 `tests/test_perception_p4.py`；2026-12-21 清理后保留 **11 项**真实截图回归
-  （无仪器组主页/仪器面板/组分辨/金额/Setup 可空组适配）；清理前 59 项及全量 485 项
+- 新增 `tests/test_perception_p4.py`；2026-12-21 清理后保留 **10 项**真实截图回归
+  （无仪器组主页/仪器面板/组分辨/金额）；清理前 59 项及全量 485 项
   为历史计数（见 [待删除测试清单](../../../docs/待删除测试清单.md)）。
 - 仍未解决/不属于感知：滚动后顶部可见项不再被当作选中组（现在 fail-closed），
   但单帧不能看到被遮住的仪器行；真实读取可用仪器仍需 P7 打开/滚动/回顶/关闭
-  的编排。`used_instrument_this_round` 不从局内日志猜；
-  `read_setup` 自动打开/关闭仪器面板与 P2 引擎接线仍属 P7。DARK R2+ 金额、
-  真实匹配/加载超时预算见 `agent/README.md` §8。
+  的编排。`used_instrument_this_round` 不从局内日志猜；`read_setup` 自动打开/关闭
+  仪器面板与旧 `setup_observation_from_read` 已于 2026-12-21 删除，真实准备由
+  `LiveSetupController` 完成。DARK R2+ 金额、真实匹配/加载超时预算见
+  `agent/README.md` §8。
 
 ## 11. P7 实机感知补强（2026-12-20，实机验收进行中）
 

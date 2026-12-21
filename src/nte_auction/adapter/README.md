@@ -83,16 +83,8 @@
     人工复核/调试，不应放行入历史库；
   - **本仓新截图“结算-网格”三页**对账 `MISMATCH`（见 perception README §4.4），
     默认会被拒绝作为真值。
-- `setup_observation_from_read(read, *, available_instrument_ids=None,
-  instrument_panel=None)`：不猜可用仪器；主页/弹层字段来自 `SetupHudObservation`。
-  P4 起要求 `overlay=NONE`；HUD `instrument_group_absent_confirmed=True` 且
-  group=None 时 `available_instrument_ids` 必须为空，可构造
-  “已确认未装备仪器组”的 `SetupObservation(group=None, available=())`。
-  group 已装备且需报可用时，可显式传非空 `available_instrument_ids`（P3 接口兼容）；
-  **完整面板确认全部已使用**时必须传 `instrument_panel=完整 InstrumentPanelObservation`
-  （`complete=True`、`panel.group` 与 HUD 一致、无 issue），此时 `available=()`
-  合法；只传空 tuple 没有完整面板证据仍拒绝。面板 `issues` 已并入 setup/read 顶层
-  issues（例如滚动失配、5/6 行、像素/OCR 矛盾）。
+- 旧 `setup_observation_from_read` 已随旧准备路径于 2026-12-21 删除；真实准备由
+  `app.live_setup.LiveSetupController` 直接构造 `SetupObservation`。
 - `bid_amount_observation_from_read(read, quality) -> BidAmountObservation | None`
   （P4）：仅回合页 `BID_ENTRY` 且 `read.bid_amount_hud.read_ok=True` 才返回；
   精确金额/合法空输入（amount=0）与 frame stable/foreground/window_ok 原样交给

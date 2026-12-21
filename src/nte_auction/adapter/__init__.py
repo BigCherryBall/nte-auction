@@ -14,7 +14,6 @@ from .perception import (
     report_observation_from_read,
     round_observation_from_read,
     settlement_observation_from_read,
-    setup_observation_from_read,
 )
 
 __all__: list[str] = [
@@ -29,5 +28,4 @@ __all__: list[str] = [
     "resolve_total_cells",
     "round_observation_from_read",
     "settlement_observation_from_read",
-    "setup_observation_from_read",
 ]

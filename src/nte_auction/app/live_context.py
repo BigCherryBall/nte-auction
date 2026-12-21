@@ -148,20 +148,6 @@ class ContextHand:
     def select_venue(self, attempt_id: str, venue: object) -> InputReceipt:
         return self._hand.select_venue(attempt_id, venue)  # type: ignore[attr-defined]
 
-    def select_instrument_group(
-        self, attempt_id: str, group: object
-    ) -> InputReceipt:
-        return self._hand.select_instrument_group(  # type: ignore[attr-defined]
-            attempt_id, group
-        )
-
-    def refill_instruments(
-        self, attempt_id: str, instrument_ids: tuple[InstrumentId, ...]
-    ) -> InputReceipt:
-        return self._hand.refill_instruments(  # type: ignore[attr-defined]
-            attempt_id, instrument_ids
-        )
-
     def start_game(self, attempt_id: str) -> InputReceipt:
         return self._hand.start_game(attempt_id)  # type: ignore[attr-defined]
 

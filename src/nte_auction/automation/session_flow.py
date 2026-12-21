@@ -17,7 +17,6 @@ from nte_auction.domain.enums import (
     GameEndKind,
     GameResult,
     InstrumentGroup,
-    InstrumentId,
     PageKind,
     RunEndReason,
     SessionState,
@@ -211,191 +210,9 @@ class SessionFlowMixin:
         )
 
     def _prepare_setup(self) -> None:
-        if self._setup_preparer is not None:
-            self._prepare_setup_live()
-            return
-        timing: TimingConfig = self._config.timing
-        config: RunConfig = self._config
-        attempt_id: str
-        receipt: InputReceipt
-        remaining_failures: int = timing.setup_max_attempts
-        while remaining_failures > 0:
-            self._checkpoint()
-            setup: SetupObservation | None = self._poll_setup(
-                lambda _obs: True,
-                self._clock.monotonic() + timing.observation_timeout_seconds,
-                check_stop=True,
-            )
-            if setup is None:
-                raise _AutomationAbort(
-                    RunEndReason.SETUP_FAILED,
-                    "无法读取拍卖主页的场地/角色/仪器组信息",
-                )
-            if setup.assistant is not config.assistant:
-                raise _AutomationAbort(
-                    RunEndReason.ROLE_MISMATCH,
-                    f"实际角色 {setup.assistant.value} 与配置 {config.assistant.value} "
-                    "不一致；程序不自动切换角色，请先在游戏内选好",
-                )
-            if (
-                config.required_min_assets > 0
-                and setup.assets < config.required_min_assets
-            ):
-                raise _AutomationAbort(
-                    RunEndReason.PREFLIGHT_FAILED,
-                    f"当前资产 {setup.assets} 低于要求 {config.required_min_assets}",
-                )
-
-            if setup.venue is not config.venue:
-                self._checkpoint()
-                attempt_id = self._new_attempt_id(ActionKind.SELECT_VENUE, 0)
-                try:
-                    receipt = self._hand.select_venue(attempt_id, config.venue)
-                except Exception as exc:
-                    raise _AutomationAbort(
-                        RunEndReason.SETUP_FAILED,
-                        f"选择场地异常：{type(exc).__name__}: {exc}",
-                    ) from exc
-                self._validate_receipt(
-                    receipt,
-                    kind=ActionKind.SELECT_VENUE,
-                    attempt_id=attempt_id,
-                    round_no=0,
-                )
-                self._emit_action(receipt)
-                if receipt.dispatch_status is not DispatchStatus.NOT_SENT:
-                    venue_changed: SetupObservation | None = self._poll_setup(
-                        lambda obs: obs.venue is config.venue,
-                        self._clock.monotonic() + timing.action_timeout_seconds,
-                        check_stop=False,
-                    )
-                    if venue_changed is not None:
-                        continue
-                remaining_failures -= 1
-                continue
-
-            # 用户 bug1 口径：
-            # 1) 眼睛每次都已点开仪器栏；主页有仪器组且出现“一键补全”=情况2。
-            #    情况2 先补全“当前组”（即使它不是本次需要的组），再按第 4 步
-            #    决定是换组还是直接开局。
-            # 2) 主页未装备组（情况1）→ 选需要的组；有组且完整（情况3）→
-            #    若组不对再换，否则直接开局。
-            current_group: InstrumentGroup | None = setup.instrument_group
-            current_instruments: tuple[InstrumentId, ...] = (
-                current_group.instruments if current_group is not None else ()
-            )
-            if setup.needs_refill:
-                # 情况2：眼睛只确认“一键补全”存在（不逐件判断已用/可用）；
-                # 直接对当前组执行补全，补全后重读确认完整。
-                missing_current = current_instruments
-            else:
-                missing_current = tuple(
-                    instrument
-                    for instrument in current_instruments
-                    if instrument not in setup.available_instrument_ids
-                )
-            if missing_current:
-                self._checkpoint()
-                attempt_id = self._new_attempt_id(
-                    ActionKind.REFILL_INSTRUMENTS, 0
-                )
-                try:
-                    receipt = self._hand.refill_instruments(
-                        attempt_id, missing_current
-                    )
-                except Exception as exc:
-                    raise _AutomationAbort(
-                        RunEndReason.SETUP_FAILED,
-                        f"补充仪器异常：{type(exc).__name__}: {exc}",
-                    ) from exc
-                self._validate_receipt(
-                    receipt,
-                    kind=ActionKind.REFILL_INSTRUMENTS,
-                    attempt_id=attempt_id,
-                    round_no=0,
-                )
-                self._emit_action(receipt)
-                if receipt.dispatch_status is DispatchStatus.NOT_SENT:
-                    remaining_failures -= 1
-                    continue
-                else:
-                    confirmed: SetupObservation | None = self._poll_setup(
-                        lambda obs: (
-                            obs.instrument_group is current_group
-                            and all(
-                                instrument in obs.available_instrument_ids
-                                for instrument in current_instruments
-                            )
-                        ),
-                        self._clock.monotonic() + timing.action_timeout_seconds,
-                        check_stop=False,
-                    )
-                    if confirmed is None:
-                        raise _AutomationAbort(
-                            RunEndReason.SETUP_FAILED,
-                            "补充仪器回执为 "
-                            f"{receipt.dispatch_status.value}（SENT/UNCERTAIN 均视为"
-                            "可能已购买或消耗次数），但未在超时内确认仪器组已补满；"
-                        "不重复购买，请人工核对仪器与剩余次数后再开始",
-                    )
-                continue
-
-            if setup.instrument_group is not config.instrument_group:
-                self._checkpoint()
-                attempt_id = self._new_attempt_id(
-                    ActionKind.SELECT_INSTRUMENT_GROUP, 0
-                )
-                try:
-                    receipt = self._hand.select_instrument_group(
-                        attempt_id, config.instrument_group
-                    )
-                except Exception as exc:
-                    raise _AutomationAbort(
-                        RunEndReason.SETUP_FAILED,
-                        f"选择仪器组异常：{type(exc).__name__}: {exc}",
-                    ) from exc
-                self._validate_receipt(
-                    receipt,
-                    kind=ActionKind.SELECT_INSTRUMENT_GROUP,
-                    attempt_id=attempt_id,
-                    round_no=0,
-                )
-                self._emit_action(receipt)
-                if receipt.dispatch_status is DispatchStatus.NOT_SENT:
-                    # 只有明确未发送才允许重试；选组可能购买/消耗次数，不能当
-                    # 幂等导航反复调用。
-                    remaining_failures -= 1
-                    continue
-                group_changed: SetupObservation | None = self._poll_setup(
-                    lambda obs: obs.instrument_group
-                    is config.instrument_group,
-                    self._clock.monotonic() + timing.action_timeout_seconds,
-                    check_stop=False,
-                )
-                if group_changed is None:
-                    raise _AutomationAbort(
-                        RunEndReason.SETUP_FAILED,
-                        "选择仪器组回执为 "
-                        f"{receipt.dispatch_status.value}（SENT/UNCERTAIN 均视为"
-                        "可能已选中、购买或消耗次数），但未在超时内确认已切换到 "
-                        f"{config.instrument_group.value}；不重复调用选组以免重复"
-                        "购买，请人工核对当前仪器组与剩余次数后再开始",
-                    )
-                continue
-
-            self._enter_session(
-                SessionState.START_GAME, "场地/角色/仪器组核对通过，准备开局"
-            )
-            return
-        raise _AutomationAbort(
-            RunEndReason.SETUP_FAILED,
-            "场地/仪器组/补充仪器的失败重试次数已耗尽，仍未达到配置要求",
-        )
-
-    def _prepare_setup_live(self) -> None:
-        """P7 实时准备：由 LiveSetupController 完成单面板/先补全再换组后校验。"""
+        """实时准备：由 LiveSetupController 完成单面板/先补全再换组后校验。"""
         self._checkpoint()
-        preparation: SetupPreparation = self._setup_preparer.prepare(  # type: ignore[union-attr]
+        preparation: SetupPreparation = self._setup_preparer.prepare(
             self._config, checkpoint=self._checkpoint
         )
         if not isinstance(preparation, SetupPreparation):
@@ -462,12 +279,11 @@ class SessionFlowMixin:
                 f"实时准备结束后主页仪器组不是目标 {target.value}："
                 f"{setup.instrument_group.value if setup.instrument_group is not None else '未确认'}",
             )
-        if setup.needs_refill or tuple(setup.available_instrument_ids) != target.instruments:
+        if tuple(setup.available_instrument_ids) != target.instruments:
             raise _AutomationAbort(
                 RunEndReason.SETUP_FAILED,
-                f"实时准备未确认 {target.value} 全部仪器可用（needs_refill="
-                f"{setup.needs_refill}，可用数={len(setup.available_instrument_ids)}/"
-                f"{len(target.instruments)}）",
+                f"实时准备未确认 {target.value} 全部仪器可用（可用数="
+                f"{len(setup.available_instrument_ids)}/{len(target.instruments)}）",
             )
         self._enter_session(
             SessionState.START_GAME,

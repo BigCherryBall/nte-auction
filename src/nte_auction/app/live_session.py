@@ -29,7 +29,6 @@ from nte_auction.automation.ports import (
 from nte_auction.automation.time_budget import SystemClock
 from nte_auction.common.log import get_logger
 from nte_auction.domain.config import RunConfig, RunRequest
-from nte_auction.domain.enums import RunStatus
 from nte_auction.domain.records import RunEvent, RunOutcome, RunSnapshot
 from nte_auction.models.bidding import BiddingModelInput, BiddingModelOutput
 from nte_auction.models.bidding.simple_linear import SimpleLinearBiddingModel
@@ -173,7 +172,7 @@ def compose_engine(
     store: GameStorePort,
     ledger: ActionLedgerPort,
     clock: ClockPort,
-    setup_preparer: SetupPreparationPort | None = None,
+    setup_preparer: SetupPreparationPort,
 ) -> AutomationEngine:
     """按给定端口组装 ``AutomationEngine``；模型来自同一 ``assembly``。
 
@@ -331,19 +330,23 @@ class RealRunSessionFactory:
             failure_capture_dir=self._paths.data_dir / "logs" / "failures",
             grid_debug_dir=grid_debug_dir,
         )
-        setup_preparer: SetupPreparationPort | None = None
-        if (
-            isinstance(hand_obj, GameHand)
-            and callable(getattr(observer, "observe", None))
+        if not isinstance(hand_obj, GameHand):
+            raise RuntimeError("真实会话准备阶段需要 GameHand 以构造 LiveSetupController")
+        if not (
+            callable(getattr(observer, "observe", None))
             and callable(getattr(observer, "capture_stable", None))
         ):
-            setup_preparer = LiveSetupController(
-                hand=hand_obj,
-                observer=observer,
-                interpreter=self._shared_interpreter(),
-                clock=clock,
-                run_id=request.run_id,
+            raise RuntimeError(
+                "真实会话的屏幕观察器必须提供 observe/capture_stable 以构造 "
+                "LiveSetupController"
             )
+        setup_preparer: SetupPreparationPort = LiveSetupController(
+            hand=hand_obj,
+            observer=observer,
+            interpreter=self._shared_interpreter(),
+            clock=clock,
+            run_id=request.run_id,
+        )
         # 真实手与检查手是同一个 GameHand；ContextHand 只实现 HandPort 转发，
         # 不暴露检查动作，眼睛持有原始 GameHand/InspectionHand。
         context_hand: ContextHand = ContextHand(hand_obj, context)

@@ -27,7 +27,7 @@
 | `instrument_flow.py` | 道具使用子流程：意图落盘 → 发送一次 → 确认/不确定 → 记入本局已用 |
 | `exit_flow.py` | 退出执行子流程：打开确认框 → 确认退出 → 等回安全页面；任何失败都不回落到出价 |
 | `bid_flow.py` | 出价安全门 → 出价意图落盘 → 清空/输入/回读（可纠正重输）→ 提交一次 → 等待下一回合/结算确认 |
-| `flow_support.py` | 有界等待、页面/回合观测、setup 轮询、回执校验、尝试 ID、动作事件、账本异常转换、活跃回合标记 |
+| `flow_support.py` | 有界等待、页面/回合观测、回执校验、尝试 ID、动作事件、账本异常转换、活跃回合标记 |
 | `flow_types.py` | 流程内部控制信号、回合证据收集器 `_RoundAccumulator`、安全页面集合 |
 | `policies/` | 无 IO 纯函数：条件、道具分支、退出、出价安全门、玩家退出状态合并 |
 | `action_ledger.py` | `JsonActionLedger`：独立于历史库的运行期安全动作账本 |
@@ -49,13 +49,15 @@ engine = AutomationEngine(
     valuation=valuation, bidding=bidding, store=store,
     ledger=JsonActionLedger(Path("data/agent/action_ledger.json")),
     clock=SystemClock(), stop_token=StopToken(),
+    setup_preparer=setup_preparer,  # 必需：SetupPreparationPort
 )
 outcome = engine.run()
 ```
 
-- `eye` 提供 `PageObservation`、完整 `SetupObservation`、完整 `RoundObservation`、
-  `SettlementObservation`、`ReportObservation`、`BidAmountObservation`；
-  缺失数据返回 `None` 或 `UNKNOWN` 页面，中枢不会自行猜值。
+- `eye` 提供 `PageObservation`、完整 `RoundObservation`、`SettlementObservation`、
+  `ReportObservation`、`BidAmountObservation`；缺失数据返回 `None` 或 `UNKNOWN`
+  页面，中枢不会自行猜值。准备阶段由必需的 `setup_preparer` 返回
+  `SetupPreparation(setup=SetupObservation, receipts=...)`，不通过眼睛读准备页。
 - `hand` 只执行固定动作并返回 `InputReceipt`；`SENT` 只表示已发送，不是生效。
 - `AutomationEngine` 是同步状态机核心，P2 不创建线程；P6 已在
   [`app/run_worker.py`](../app/run_worker.py) 的 `AutoRunWorker` 中把它放入单个
@@ -289,22 +291,22 @@ $env:PYTHONPATH='src'
 ## 10. P7 实机接线后的流程修正（2026-12-20，实机验收进行中）
 
 - **真实会话的 `SetupPreparationPort`（2026-12-20 18:xx 合入）**：
-  `AutomationEngine` 可选注入 `setup_preparer`（真实工厂注入
-  `app.live_setup.LiveSetupController`）；`_prepare_setup` 对真实会话调用
-  `_prepare_setup_live`：编排器负责单面板“读主页→补全当前组→切官方目标组→
-  回主页确认”，返回最终 `SetupObservation` 与语义动作回执（选场地/补全/预览/
-  选组）。中枢统一记录回执，再校验角色、最小资产、会场、目标组和全部仪器可用；
-  错误立即 `SETUP_FAILED`，不重试已 SENT/UNCERTAIN 的动作。`SetupObservation`
-  仍是同一领域类型；无该端口的 P2 假端口测试走原通用循环，不受影响。
-- **bug1 开局仪器确认顺序**（`_prepare_setup`）：眼睛每次先开仪器栏并分类；
-  有组且出现“一键补全”（情况2）时，**先补全页面当前组**（即使它不是配置
-  目标组），确认后若当前组≠目标组再 `select_instrument_group`；情况1 直接
-  选目标组；情况3 完整且同组直接进入 `START_GAME`，不同组才换。补全回执
-  SENT/UNCERTAIN 未确认仍中止、不重复购买；选组亦不重复购买。
+  `AutomationEngine` **必须**注入 `setup_preparer`（真实工厂注入
+  `app.live_setup.LiveSetupController`）；`_prepare_setup` 直接调用
+  `prepare(config, checkpoint=...)`：编排器负责单面板“读主页→补全当前组→切官方
+  目标组→回主页确认”，返回最终 `SetupObservation` 与语义动作回执（选场地/补全/
+  预览/选组）。中枢统一记录回执，再校验角色、最小资产、会场、目标组和全部仪器
+  可用；错误立即 `SETUP_FAILED`，不重试已 SENT/UNCERTAIN 的动作。
+- **bug1 开局仪器确认顺序**（`LiveSetupController`）：真实准备打开仪器栏一次按
+  “一键补全”分类；有组且出现“一键补全”（情况2）时，**先补全页面当前组**（即使
+  它不是配置目标组），确认后若当前组≠目标组再走分步导航/预览/使用或购买；情况1
+  直接选目标组；情况3 完整且同组直接进入 `START_GAME`，不同组才换。补全/购买/
+  选组回执 SENT/UNCERTAIN/NOT_SENT 未确认即中止、不重复购买。
 - **DARK R2+ 本人历史**（`round_flow`）：从已完成回合的最终出价计划与动作
   证据生成 `own_bidding_history`；缺证据/未确认/记录乱序 fail-closed。
-- **选组不重试**：`SENT/UNCERTAIN` 未确认不重复调用；仅 `NOT_SENT` 可按
-  `setup_max_attempts` 重试。
+- **实时准备不重试**：补全/购买/选组动作只发一次，任何未确认失败即中止；旧通用
+  准备循环的 `NOT_SENT` 重试语义已随旧路径删除。`setup_max_attempts` 现仅用于
+  `_navigate_to_home` 的主页导航等待重试。
 - **防重复三页采样**：`_await_round_observation` 连续 2 次完整读失败即
   `OBSERVATION_TIMEOUT` 中止；`_read_settlement` 连续 2 次失败同中止；不再
   为一个结构性对账问题循环滚动 5 次。真实眼睛另有“回合就绪门”（HUD 未齐/

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from nte_auction.automation.action_ledger import JsonActionLedger
 from nte_auction.automation.engine import AutomationEngine
+from nte_auction.automation.ports import SetupPreparation, SetupPreparationPort
 from nte_auction.automation.stop import StopToken
 from nte_auction.domain.actions import (
     ActionLedgerEntry,
@@ -333,6 +334,18 @@ def make_setup_observation(
     )
 
 
+class StaticSetupPreparer:
+    """最小准备端口替身：仅给与准备逻辑无关的自动化流程测试使用。"""
+
+    def prepare(
+        self,
+        config: RunConfig,
+        checkpoint: object | None = None,
+    ) -> SetupPreparation:
+        del checkpoint
+        return SetupPreparation(setup=make_setup_observation(config))
+
+
 class FakeAuctionWorld:
     """脚本化假眼睛/手/环境/模型/存储；所有状态推进都在本对象中。"""
 
@@ -493,9 +506,6 @@ class FakeAuctionWorld:
             return replace(self.page, foreground=False)
         return self.page
 
-    def read_setup(self) -> SetupObservation | None:
-        return self.setup
-
     def read_round(self) -> RoundObservation | None:
         if (
             self.page.page is PageKind.AUCTION_ROUND
@@ -619,43 +629,6 @@ class FakeAuctionWorld:
         if receipt.dispatch_status is not DispatchStatus.NOT_SENT:
             self.setup = replace(self.setup, venue=venue)
         self._after_side_effect("select_venue")
-        return receipt
-
-    def select_instrument_group(
-        self, attempt_id: str, group: InstrumentGroup
-    ) -> InputReceipt:
-        self._hand_guard("select_instrument_group")
-        receipt: InputReceipt = self._receipt(
-            attempt_id, ActionKind.SELECT_INSTRUMENT_GROUP, group.value, 0
-        )
-        if receipt.dispatch_status is not DispatchStatus.NOT_SENT:
-            self.setup = replace(
-                self.setup,
-                instrument_group=group,
-                available_instrument_ids=group.instruments,
-            )
-        self._after_side_effect("select_instrument_group")
-        return receipt
-
-    def refill_instruments(
-        self, attempt_id: str, instrument_ids: tuple[InstrumentId, ...]
-    ) -> InputReceipt:
-        self._hand_guard("refill_instruments")
-        receipt: InputReceipt = self._receipt(
-            attempt_id,
-            ActionKind.REFILL_INSTRUMENTS,
-            ",".join(item.value for item in instrument_ids),
-            0,
-        )
-        if receipt.dispatch_status is not DispatchStatus.NOT_SENT:
-            current: list[InstrumentId] = list(self.setup.available_instrument_ids)
-            for item in instrument_ids:
-                if item not in current:
-                    current.append(item)
-            self.setup = replace(
-                self.setup, available_instrument_ids=tuple(current)
-            )
-        self._after_side_effect("refill_instruments")
         return receipt
 
     def start_game(self, attempt_id: str) -> InputReceipt:
@@ -906,7 +879,7 @@ def make_engine(
     config: RunConfig | None = None,
     confirm_pending_clear: bool = False,
     stop_token: StopToken | None = None,
-    setup_preparer: object | None = None,
+    setup_preparer: SetupPreparationPort | None = None,
 ) -> AutomationEngine:
     resolved_config: RunConfig = config if config is not None else world.config
     request: RunRequest = RunRequest(
@@ -916,6 +889,9 @@ def make_engine(
     )
     token: StopToken = stop_token if stop_token is not None else StopToken()
     world.stop_token = token
+    preparer: SetupPreparationPort = (
+        setup_preparer if setup_preparer is not None else StaticSetupPreparer()
+    )
     return AutomationEngine(
         request,
         eye=world,
@@ -927,7 +903,7 @@ def make_engine(
         ledger=ledger,
         clock=world.clock,
         stop_token=token,
-        setup_preparer=setup_preparer,  # type: ignore[arg-type]
+        setup_preparer=preparer,
     )
 
 

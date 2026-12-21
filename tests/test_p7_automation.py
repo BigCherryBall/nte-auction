@@ -1,4 +1,4 @@
-"""P7 自动化补齐测试：DARK 本人实际出价历史与选组防重复购买。"""
+"""P7 自动化补齐测试：DARK 本人实际出价历史与出价证据 fail-closed。"""
 
 from __future__ import annotations
 
@@ -19,41 +19,34 @@ from nte_auction.automation.ports import (
     EyePort,
     GameStorePort,
     HandPort,
+    SetupPreparationPort,
     ValuationPort,
 )
 from nte_auction.automation.round_flow import (
     _own_bidding_history_from_completed_rounds,
 )
 from nte_auction.automation.stop import StopToken
-from nte_auction.domain.actions import (
-    ActionKind,
-    ActionRecord,
-    DispatchStatus,
-    InputReceipt,
-)
-from nte_auction.domain.config import RunConfig, RunRequest
+from nte_auction.domain.actions import ActionKind, ActionRecord
+from nte_auction.domain.config import RunRequest
 from nte_auction.domain.enums import (
     ExitStrategy,
     GameEndKind,
-    InstrumentGroup,
-    InstrumentId,
     RunEndReason,
     RunStatus,
 )
-from nte_auction.domain.observations import RoundObservation, SetupObservation
+from nte_auction.domain.observations import RoundObservation
 from nte_auction.domain.records import RoundRecord
 from nte_auction.models.contracts import FieldBuff
 
 from tests.automation_test_helpers import (
-    DEFAULT_TEST_TIMING,
     FakeAuctionWorld,
+    StaticSetupPreparer,
     make_bidding_output,
     make_config,
     make_engine,
     make_ledger,
     make_players,
     make_round_observation,
-    make_setup_observation,
     make_settlement,
 )
 
@@ -77,6 +70,7 @@ class _HistoryTamperEngine(AutomationEngine):
         ledger: ActionLedgerPort,
         clock: ClockPort,
         stop_token: StopToken,
+        setup_preparer: SetupPreparationPort,
         tamper_round: int,
         tamper_records: Callable[[list[RoundRecord]], None],
     ) -> None:
@@ -91,6 +85,7 @@ class _HistoryTamperEngine(AutomationEngine):
             ledger=ledger,
             clock=clock,
             stop_token=stop_token,
+            setup_preparer=setup_preparer,
         )
         self._tamper_round = tamper_round
         self._tamper_records = tamper_records
@@ -122,6 +117,7 @@ def _make_tampering_engine(
         ledger=ledger,
         clock=world.clock,
         stop_token=token,
+        setup_preparer=StaticSetupPreparer(),
         tamper_round=tamper_round,
         tamper_records=tamper_records,
     )
@@ -155,143 +151,6 @@ def _clear_submit_confirmation(records: list[RoundRecord], round_index: int) -> 
         else:
             actions.append(action)
     records[round_index] = replace(record, bid_actions=tuple(actions))
-
-
-def _wrong_group_setup(config: RunConfig) -> SetupObservation:
-    wrong_group: InstrumentGroup = (
-        InstrumentGroup.APPRAISAL_ADVANCED
-        if config.instrument_group is not InstrumentGroup.APPRAISAL_ADVANCED
-        else InstrumentGroup.GENERAL_ADVANCED
-    )
-    return replace(
-        make_setup_observation(config),
-        instrument_group=wrong_group,
-        available_instrument_ids=wrong_group.instruments,
-    )
-
-
-def _incomplete_setup(config: RunConfig) -> SetupObservation:
-    instruments: tuple[InstrumentId, ...] = config.instrument_group.instruments
-    return replace(
-        make_setup_observation(config),
-        available_instrument_ids=instruments[:-2],
-    )
-
-
-class _ScriptedGroupWorld(FakeAuctionWorld):
-    """选组回执按脚本返回；``confirm_switch=False`` 时眼睛不确认已切组。"""
-
-    _dispatch_sequence: tuple[DispatchStatus, ...]
-    _confirm_switch: bool
-    group_attempts: int
-
-    def __init__(
-        self,
-        config: RunConfig,
-        *,
-        setup: SetupObservation,
-        dispatch_sequence: tuple[DispatchStatus, ...],
-        confirm_switch: bool,
-    ) -> None:
-        super().__init__(config, setup=setup)
-        self._dispatch_sequence = dispatch_sequence
-        self._confirm_switch = confirm_switch
-        self.group_attempts = 0
-
-    def select_instrument_group(
-        self, attempt_id: str, group: InstrumentGroup
-    ) -> InputReceipt:
-        self.group_attempts += 1
-        self._hand_guard("select_instrument_group")
-        dispatch: DispatchStatus = self._dispatch_sequence[
-            min(self.group_attempts - 1, len(self._dispatch_sequence) - 1)
-        ]
-        receipt: InputReceipt = InputReceipt(
-            attempt_id=attempt_id,
-            action=ActionKind.SELECT_INSTRUMENT_GROUP,
-            target=group.value,
-            round_no=0,
-            dispatch_status=dispatch,
-            sent_at=(
-                float(self.clock.monotonic())
-                if dispatch is DispatchStatus.SENT
-                else 0.0
-            ),
-            error=(
-                "模拟选组回执不确定"
-                if dispatch is DispatchStatus.UNCERTAIN
-                else ("模拟选组明确未发送" if dispatch is DispatchStatus.NOT_SENT else None)
-            ),
-        )
-        self.receipts.append(receipt)
-        if self._confirm_switch and dispatch is not DispatchStatus.NOT_SENT:
-            self.setup = replace(
-                self.setup,
-                instrument_group=group,
-                available_instrument_ids=group.instruments,
-            )
-        self._after_side_effect("select_instrument_group")
-        return receipt
-
-
-class _ScriptedRefillWorld(FakeAuctionWorld):
-    """补全回执按脚本返回；``confirm_refill=False`` 时眼睛不确认已补满。"""
-
-    _dispatch_sequence: tuple[DispatchStatus, ...]
-    _confirm_refill: bool
-    refill_attempts: int
-
-    def __init__(
-        self,
-        config: RunConfig,
-        *,
-        setup: SetupObservation,
-        dispatch_sequence: tuple[DispatchStatus, ...],
-        confirm_refill: bool,
-    ) -> None:
-        super().__init__(config, setup=setup)
-        self._dispatch_sequence = dispatch_sequence
-        self._confirm_refill = confirm_refill
-        self.refill_attempts = 0
-
-    def refill_instruments(
-        self, attempt_id: str, instrument_ids: tuple[InstrumentId, ...]
-    ) -> InputReceipt:
-        self.refill_attempts += 1
-        self._hand_guard("refill_instruments")
-        dispatch: DispatchStatus = self._dispatch_sequence[
-            min(self.refill_attempts - 1, len(self._dispatch_sequence) - 1)
-        ]
-        receipt: InputReceipt = InputReceipt(
-            attempt_id=attempt_id,
-            action=ActionKind.REFILL_INSTRUMENTS,
-            target=",".join(item.value for item in instrument_ids),
-            round_no=0,
-            dispatch_status=dispatch,
-            sent_at=(
-                float(self.clock.monotonic())
-                if dispatch is DispatchStatus.SENT
-                else 0.0
-            ),
-            error=(
-                "模拟补全回执不确定"
-                if dispatch is DispatchStatus.UNCERTAIN
-                else ("模拟补全明确未发送" if dispatch is DispatchStatus.NOT_SENT else None)
-            ),
-        )
-        self.receipts.append(receipt)
-        if self._confirm_refill and dispatch is not DispatchStatus.NOT_SENT:
-            current: list[InstrumentId] = list(self.setup.available_instrument_ids)
-            for item in instrument_ids:
-                if item not in current:
-                    current.append(item)
-            self.setup = replace(
-                self.setup,
-                available_instrument_ids=tuple(current),
-                needs_refill=False,
-            )
-        self._after_side_effect("refill_instruments")
-        return receipt
 
 
 class DarkOwnBiddingHistoryTest(unittest.TestCase):
@@ -702,132 +561,6 @@ class OwnHistoryFailClosedTest(unittest.TestCase):
         self.assertIsNone(saved.rounds[0].final_bid_plan)
         with self.assertRaisesRegex(ValueError, "不是已确认出价回合"):
             _own_bidding_history_from_completed_rounds(saved.rounds, 2)
-
-
-class PrepareSetupRetrySafetyTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-
-    def _ledger(self, name: str) -> JsonActionLedger:
-        directory: Path = Path(self._tmp.name) / name
-        directory.mkdir(parents=True, exist_ok=True)
-        return make_ledger(str(directory))
-
-    def _assert_group_unconfirmed_aborts(
-        self, dispatch: DispatchStatus
-    ) -> None:
-        ledger: JsonActionLedger = self._ledger(f"group-{dispatch.name}")
-        config = make_config()
-        wrong_setup: SetupObservation = _wrong_group_setup(config)
-        world = _ScriptedGroupWorld(
-            config,
-            setup=wrong_setup,
-            dispatch_sequence=(dispatch,),
-            confirm_switch=False,
-        )
-        outcome = make_engine(world, ledger).run()
-        self.assertIs(outcome.status, RunStatus.FAILED)
-        self.assertIs(outcome.reason, RunEndReason.SETUP_FAILED)
-        self.assertEqual(world.group_attempts, 1)
-        self.assertEqual(world.hand_calls.count("select_instrument_group"), 1)
-        self.assertNotIn("start_game", world.hand_calls)
-        self.assertEqual(len(world.saved_records), 0)
-        self.assertEqual(world.setup.instrument_group, wrong_setup.instrument_group)
-        self.assertIn(dispatch.value, outcome.message)
-        self.assertIn("不重复调用选组", outcome.message)
-        self.assertIn("人工核对", outcome.message)
-        self.assertIn("可能已选中、购买或消耗次数", outcome.message)
-
-    def test_select_group_sent_unconfirmed_aborts_without_retry(self) -> None:
-        self._assert_group_unconfirmed_aborts(DispatchStatus.SENT)
-
-    def test_select_group_uncertain_unconfirmed_aborts_without_retry(self) -> None:
-        self._assert_group_unconfirmed_aborts(DispatchStatus.UNCERTAIN)
-
-    def test_select_group_not_sent_is_retried_until_confirmed(self) -> None:
-        ledger: JsonActionLedger = self._ledger("group-not-sent")
-        config = make_config()
-        world = _ScriptedGroupWorld(
-            config,
-            setup=_wrong_group_setup(config),
-            dispatch_sequence=(
-                DispatchStatus.NOT_SENT,
-                DispatchStatus.NOT_SENT,
-                DispatchStatus.SENT,
-            ),
-            confirm_switch=True,
-        )
-        outcome = make_engine(world, ledger).run()
-        self.assertIs(outcome.status, RunStatus.COMPLETED)
-        self.assertEqual(world.group_attempts, 3)
-        self.assertEqual(world.hand_calls.count("select_instrument_group"), 3)
-        self.assertEqual(world.setup.instrument_group, config.instrument_group)
-        self.assertEqual(world.hand_calls.count("start_game"), 1)
-        self.assertEqual(len(world.saved_records), 1)
-
-    def test_select_group_not_sent_retry_is_bounded(self) -> None:
-        ledger: JsonActionLedger = self._ledger("group-not-sent-bounded")
-        timing = replace(DEFAULT_TEST_TIMING, setup_max_attempts=2)
-        config = make_config(timing=timing)
-        world = _ScriptedGroupWorld(
-            config,
-            setup=_wrong_group_setup(config),
-            dispatch_sequence=(DispatchStatus.NOT_SENT,),
-            confirm_switch=True,
-        )
-        outcome = make_engine(world, ledger).run()
-        self.assertIs(outcome.status, RunStatus.FAILED)
-        self.assertIs(outcome.reason, RunEndReason.SETUP_FAILED)
-        self.assertEqual(world.group_attempts, 2)
-        self.assertEqual(world.hand_calls.count("select_instrument_group"), 2)
-        self.assertNotIn("start_game", world.hand_calls)
-        self.assertIn("失败重试次数已耗尽", outcome.message)
-
-    def test_refill_sent_or_uncertain_unconfirmed_does_not_repurchase(self) -> None:
-        for dispatch in (DispatchStatus.SENT, DispatchStatus.UNCERTAIN):
-            with self.subTest(dispatch=dispatch):
-                ledger: JsonActionLedger = self._ledger(
-                    f"refill-{dispatch.name}"
-                )
-                config = make_config()
-                world = _ScriptedRefillWorld(
-                    config,
-                    setup=_incomplete_setup(config),
-                    dispatch_sequence=(dispatch,),
-                    confirm_refill=False,
-                )
-                outcome = make_engine(world, ledger).run()
-                self.assertIs(outcome.status, RunStatus.FAILED)
-                self.assertIs(outcome.reason, RunEndReason.SETUP_FAILED)
-                self.assertEqual(world.refill_attempts, 1)
-                self.assertEqual(world.hand_calls.count("refill_instruments"), 1)
-                self.assertNotIn("start_game", world.hand_calls)
-                self.assertEqual(len(world.saved_records), 0)
-                self.assertIn(dispatch.value, outcome.message)
-                self.assertIn("不重复购买", outcome.message)
-                self.assertIn("人工核对", outcome.message)
-
-    def test_refill_not_sent_is_retried_then_game_runs(self) -> None:
-        ledger: JsonActionLedger = self._ledger("refill-not-sent")
-        config = make_config()
-        setup: SetupObservation = _incomplete_setup(config)
-        world = _ScriptedRefillWorld(
-            config,
-            setup=setup,
-            dispatch_sequence=(DispatchStatus.NOT_SENT, DispatchStatus.SENT),
-            confirm_refill=True,
-        )
-        outcome = make_engine(world, ledger).run()
-        self.assertIs(outcome.status, RunStatus.COMPLETED)
-        self.assertEqual(world.refill_attempts, 2)
-        self.assertEqual(world.hand_calls.count("refill_instruments"), 2)
-        self.assertEqual(
-            set(world.setup.available_instrument_ids),
-            set(config.instrument_group.instruments),
-        )
-        self.assertEqual(world.hand_calls.count("start_game"), 1)
-        self.assertEqual(len(world.saved_records), 1)
 
 
 if __name__ == "__main__":

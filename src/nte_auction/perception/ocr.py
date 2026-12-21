@@ -156,7 +156,7 @@ class OcrEngine(Protocol):
 
 
 # RapidOCR(params=...) 的键名带点，只能用函数式 TypedDict 声明。
-# 值与 vendor/ocr.py 相同：压低日志、关闭内置竖向内边距、单线程推理。
+# RapidOCR 参数：压低日志、关闭内置竖向内边距、单线程推理。
 _RapidOcrParams = TypedDict(
     "_RapidOcrParams",
     {

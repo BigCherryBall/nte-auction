@@ -69,7 +69,7 @@ class AutomationEngine(
     _config: RunConfig
     _eye: EyePort
     _hand: HandPort
-    _setup_preparer: SetupPreparationPort | None
+    _setup_preparer: SetupPreparationPort
     _environment: EnvironmentPort
     _valuation: ValuationPort
     _bidding: BiddingPort
@@ -120,13 +120,11 @@ class AutomationEngine(
         ledger: ActionLedgerPort,
         clock: ClockPort,
         stop_token: StopToken | None = None,
-        setup_preparer: SetupPreparationPort | None = None,
+        setup_preparer: SetupPreparationPort,
     ) -> None:
         if not isinstance(request, RunRequest):
             raise ValueError("request 必须是 RunRequest")
-        if setup_preparer is not None and not callable(
-            getattr(setup_preparer, "prepare", None)
-        ):
+        if not callable(getattr(setup_preparer, "prepare", None)):
             raise TypeError("setup_preparer 必须提供 prepare(config, checkpoint)")
         self._request = request
         self._config = request.config
