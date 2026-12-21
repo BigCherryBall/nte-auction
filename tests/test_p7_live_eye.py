@@ -313,13 +313,13 @@ class LiveEyeTests(unittest.TestCase):
                 },
             )
             with Image.open(target / "stitched.png") as stitched:
-                self.assertEqual(stitched.size, (566, 1410))
+                self.assertEqual(stitched.size, (566, 1409))
             for name in ("01_top_grid.png", "02_middle_grid.png", "03_bottom_grid.png"):
                 with Image.open(target / name) as sample:
                     self.assertEqual(sample.size, (566, 564))
             meta = json.loads((target / "meta.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["sample_box"], [1313, 212, 1879, 776])
-            self.assertEqual(meta["stitched_box"], [1313, 212, 1879, 1622])
+            self.assertEqual(meta["stitched_box"], [1313, 212, 1879, 1621])
             self.assertEqual(meta["round_no"], 1)
             self.assertTrue(meta["complete"])
             self.assertTrue(meta["verified"])

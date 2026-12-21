@@ -6,7 +6,7 @@
 >
 > **2026-12-20 23:xx 简化（现行口径）**：live 程序只支持游戏客户区**恰好 1920×1080**，
 > 不再做 cover 归一化/缩放/裁剪/坐标变换；网格只保留**固定切片直拼**（顶 R1–R8、
-> 中 R9–R18、底 R19–R25 → 566×1410），不再自动对齐中页、不做 coverage/重复页/空页
+> 中 R9–R18、底 R19–R25 → 566×1409），不再自动对齐中页、不做 coverage/重复页/空页
 > 拦截、无旧 fallback。旧实现说明见 §4.4 与各节“历史”标注；现行入口见 §4、§8。
 >
 > 相关文档：[领域对象](../domain/README.md)、[适配器](../adapter/README.md)、
@@ -263,24 +263,28 @@ merge_grid_pages(pages, *, system_estimate, buff, frame_ids=(), round_no=0,
 
   | 页 | 切片框（左闭右开） | 行（1 基） | 尺寸 |
   |---|---|---|---|
-  | 顶（TOP） | `(1313, 212, 1879, 663)` | R1–R8 | 566×451 |
-  | 中（MIDDLE） | `(1313, 212, 1879, 776)` | R9–R18 | 566×564 |
-  | 底（BOTTOM） | `(1313, 381, 1879, 776)` | R19–R25 | 566×395 |
+  | 顶（TOP） | `(1313, 212, 1879, 665)` | R1–R8 | 566×453 |
+  | 中（MIDDLE） | `(1313, 212, 1879, 774)` | R9–R18 | 566×562 |
+  | 底（BOTTOM） | `(1313, 381, 1879, 775)` | R19–R25 | 566×394 |
 
-  三片**无重叠**依次直拼为 **566×1410**，再贴到 `1920×1622` 黑色画布 `(1313,212)` 处，
+  三片**无重叠**依次直拼为 **566×1409**，再贴到 `1920×1622` 黑色画布 `(1313,212)` 处，
   以 `GRID_ORIGIN_X=1313.86`、`GRID_ORIGIN_Y=212.25`、`GRID_CELL_SIZE=56.29`、
   `rows=25`（`row_offset=0, check_phase=False, refine=False`）调
   `vendor.grid_recognizer.recognize_frame` 做识别（内部细节，新代码不直接调 vendor）。
   常量：`GRID_SLICE_BOXES`、`GRID_SLICE_ROW_RANGES`（`(0,8)/(8,18)/(18,25)`）、
-  `GRID_STITCHED_BOX=(1313,212,1879,1622)`、`GRID_CANVAS_SIZE=(1920,1622)`、
+  `GRID_STITCHED_BOX=(1313,212,1879,1621)`、`GRID_CANVAS_SIZE=(1920,1622)`、
   `GRID_VIEW_BOX=(1313,212,1879,776)`。
+  2026-12-21 R1 实测按用户 PS 逐像素比对修正：顶页下边界 +2px（663→665，补齐上缝
+  行界框）；中页下边界 -2px（776→774，避开 y=775 视窗底边暗行及下方边线）；
+  底页下边界 -1px（776→775）。原 564px 中页会把一条 1px 暗边粘在 row17/18 接缝，
+  将跨缝的 4×4、2×3 切成 2×4、1×3；修正后原失败帧回放 14 件、EXACT 179,142。
 - **不做**中页偏移搜索/自动对齐、coverage/缺行检查、重复页/空页拦截；也不再有“固定优先 +
   旧自动对齐 fallback”。三页由固定滚动点击产生，**小仓（中/底页几乎相同）或空仓（全黑）
   也信任抓图、照常直拼识别**；空仓结果为 0 件、`complete=True`，无估价时 `NO_ESTIMATE`。
   `complete` 仅由识别转换结构（`conversion.complete`）决定；`verified` 仍严格要求
   `complete=True`、`reconciliation.status is EXACT` 且 `conversion.issues` 为空。
 - 纯网格裁切：`GRID_VIEW_BOX` 是 10 行可视窗 **566×564**（右边框 +2），
-  `GRID_STITCHED_BOX` 是 25 行整仓 **566×1410**（右/下边框各 +2）；`live_eye` 只用前者
+  `GRID_STITCHED_BOX` 是 25 行整仓 **566×1409**；`live_eye` 只用前者
   比较帧稳定性与保存 debug 单页图，debug 拼接图取后者，不含 HUD/倒计时/滚动条。
 - 历史（**旧实现，已在 2026-12-20 23:xx 简化中删除**）：`merge_fixed_grid_pages`、
   `grid_fixed_slice_boxes`、`grid_view_crop_box`、`grid_canvas_crop_box`、
@@ -492,9 +496,9 @@ python -m unittest tests.test_perception_replay.FullFixtureGalleryTest -v
 [待删除测试清单](../../../docs/待删除测试清单.md)）：
 
 - `test_perception_hud`（22 项）：代表图真实截图 + 真实 RapidOCR 回归。
-- `test_perception_grid`（8 项）：固定切片、真实回合/结算三页 EXACT 对账与输入校验；
+- `test_perception_grid`（9 项）：固定切片、真实回合/结算三页 EXACT 对账与输入校验；
   含 2026-12-21 标准局与「加倍！」局 R2 真实失败帧回放（后者验证纯品质紫彩格
-  不叠倍率，见 §4.3）。
+  不叠倍率，见 §4.3），以及 2026-12-21 21:24 R1 跨 row17/18 拼接缝真实失败帧回放。
 - `test_perception_p4`（11 项）：真实 P4 截图（无仪器组主页/仪器面板/出价金额/仪器列表）
   与真实主页→领域观测适配。
 - `test_perception_replay`（9 项）：固定切片三页→真实模型输入/输出、举报映射、结算值；

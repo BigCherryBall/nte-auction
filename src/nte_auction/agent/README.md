@@ -175,7 +175,7 @@ clock=None, instrument_group=None)`。P7 按 `RunConfig` 在构造时设置
 采样落点仍是达芙计算器已验证的 0 / 8 / 15 行偏移：三页完整 10 行视口约显示
 顶页 R1–10、中页 R9–18、底页 R16–25（相邻分别重叠 2 / 3 行）；**自 2026-12-20
 23:xx 简化起，合并不再利用这些重叠做自动对齐**，而是固定只取顶 R1–R8、中 R9–R18、
-底 R19–R25 无重叠直拼 566×1410：
+底 R19–R25 无重叠直拼 566×1409：
 
 | `GridScrollTarget` | 操作 | 实机滑块顶 | 对应行偏移 |
 |---|---|---:|---:|
@@ -202,9 +202,11 @@ P3 夹具的“网格-中”是 10 行偏移，本实现中页取 8 行（参考
    区域），倒计时/情报/仪器卡等区域动画不再影响 `stable`；每页仍保存完整
    1920×1080 帧（`frame_from_image` 严格 1920×1080，非该尺寸抓屏前失败）。
 5. **2026-12-20 23:xx 起的现行合并**：只有固定切片 `grid.merge_grid_pages`：顶
-   R1–8 / 中 R9–18 / 底 R19–25 → 566×1410；信任抓图，不因重复/空页中止；**无
+   R1–8 / 中 R9–18 / 底 R19–25 → 566×1409；信任抓图，不因重复/空页中止；**无
    `merge_fixed_grid_pages`、无 `fixed_slices` 参数、无旧自动对齐 fallback**；纯网格
-   裁切常量 `GRID_VIEW_BOX`=566×564、`GRID_STITCHED_BOX`=566×1410（右边框与下边框 +2）。
+   裁切常量 `GRID_VIEW_BOX`=566×564、`GRID_STITCHED_BOX`=566×1409。2026-12-21 R1
+   按用户逐像素比对修正了固定切片边界（顶页下边界 +2px、中页 -2px、底页 -1px），
+   去掉 row17/18 拼接缝上的 1px 视窗暗边；详见 perception README §4.1 与 P7 报告 §5.14。
 
 `flush_grid_scrollbar` 与收尾点击都是 `ActionKind.SCROLL_GRID`（target=`grid_flush`
 / `grid_top`），同一 `attempt_id` 的失败语义沿用 `ActionRun`：任何一步未确认发送/

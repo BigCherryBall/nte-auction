@@ -3,7 +3,7 @@
 输入约定（本模块只处理图像，不负责截图/滚动/点击/OCR）：
 - 恰好 3 张 1920×1080 RGB 页面，顺序固定为「滚到顶 / 中 / 底」；
 - 顶页取 R1–R8、中页取 R9–R18、底页取 R19–R25，三片无重叠直拼成
-  566×1410，再贴回 1920×1622 画布调用 ``vendor.grid_recognizer``；
+  566×1409，再贴回 1920×1622 画布调用 ``vendor.grid_recognizer``；
 - 不搜索中页偏移、不做重复页/空页/覆盖率推断：三页由固定滚动点击产生，
   小仓/空仓的中页与底页可以几乎相同甚至全空，仍按固定切片信任它们。
 
@@ -79,12 +79,16 @@ PAGE_HEIGHT: int = 1080
 PAGE_MODE: str = "RGB"
 
 # 固定滚动点击后三页的取图框（1920×1080 原图坐标，左闭右开）。
-# 顶 R1–R8（566×451）、中 R9–R18（566×564）、底 R19–R25（566×395），
-# 无重叠直拼 566×1410；右边框 +2px，下边框 +2px。
+# 顶 R1–R8（566×453，含 R8 上方 2px 行边界）、中 R9–R18（566×562）、
+# 底 R19–R25（566×394），无重叠直拼 566×1409（右边框 +2px）。
+# 2026-12-21 R1 实测按用户逐像素比对修正：顶页下边界 663→665（+2px）；
+# 中页下边界 776→774（收缩 2px，避开视窗底边暗行 y=775 及下方边线）；
+# 底页下边界 776→775（收缩 1px）。中页若带 y=775 的暗边，会把跨 row17/18
+# 的 4×4、2×3 藏品分别切成两件 2×4、1×3。
 GRID_SLICE_BOXES: tuple[tuple[int, int, int, int], ...] = (
-    (1313, 212, 1879, 663),
-    (1313, 212, 1879, 776),
-    (1313, 381, 1879, 776),
+    (1313, 212, 1879, 665),
+    (1313, 212, 1879, 774),
+    (1313, 381, 1879, 775),
 )
 GRID_SLICE_ROW_RANGES: tuple[tuple[int, int], ...] = (
     (0, 8),
@@ -93,7 +97,7 @@ GRID_SLICE_ROW_RANGES: tuple[tuple[int, int], ...] = (
 )
 # 10 行可视网格（抓图稳定比较 / debug 单页）；25 行整仓裁切框与画布尺寸。
 GRID_VIEW_BOX: tuple[int, int, int, int] = (1313, 212, 1879, 776)
-GRID_STITCHED_BOX: tuple[int, int, int, int] = (1313, 212, 1879, 1622)
+GRID_STITCHED_BOX: tuple[int, int, int, int] = (1313, 212, 1879, 1621)
 GRID_CANVAS_SIZE: tuple[int, int] = (1920, 1622)
 
 LOW_CONFIDENCE_IDENTITY_SCORE: float = 0.65  # 低于此分的已匹配身份只记 issue，不静默丢弃
@@ -890,7 +894,7 @@ def grid_item_debug_dict(item: GridItem) -> dict[str, object]:
 
 
 def _build_fixed_canvas(pages: tuple[Image.Image, ...]) -> Image.Image:
-    """顶 R1–R8 + 中 R9–R18 + 底 R19–R25 → 566×1410 → 贴近 1920×1622 画布。"""
+    """顶 R1–R8 + 中 R9–R18 + 底 R19–R25 → 566×1409 → 贴近 1920×1622 画布。"""
     slices: tuple[Image.Image, ...] = tuple(
         page.crop(box) for page, box in zip(pages, GRID_SLICE_BOXES, strict=True)
     )
@@ -1026,7 +1030,7 @@ def merge_grid_pages(
 ) -> GridCaptureResult:
     """三张 1920×1080 顶/中/底页面 → 固定切片直拼 → 识别/转换 → 对账。
 
-    固定取顶页 R1–R8、中页 R9–R18、底页 R19–R25，无重叠直拼 566×1410。
+    固定取顶页 R1–R8、中页 R9–R18、底页 R19–R25，无重叠直拼 566×1409。
     不搜索偏移、不因重复/全空页面中止：小仓和空仓同样按这三片拼接识别。
     ``complete`` 只表示识别转换结构完整（无截断/越界/重叠），``verified``
     仍严格要求 ``EXACT`` 且无任何 conversion issue。

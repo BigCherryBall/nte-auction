@@ -1,7 +1,7 @@
 """P7 固定切片网格合并回归（2026-12-20 实机口径）。
 
 用 23:01 的“小仓”真实采样帧（藏品全在第一页，中/底页几乎相同，MAD≈1.46）
-锁定：信任已抓到的三页、固定切片直拼 566×1410、不再误报重复页；并锁定空仓
+锁定：信任已抓到的三页、固定切片直拼 566×1409、不再误报重复页；并锁定空仓
 （三页全黑）不会抛异常/被防御判断拒绝。
 """
 
@@ -42,35 +42,37 @@ class FixedGridMergeTests(unittest.TestCase):
         left = math.floor(GRID_ORIGIN_X)
         right = math.ceil(GRID_ORIGIN_X + 10 * GRID_CELL_SIZE) + 2
         top = round(GRID_ORIGIN_Y)
-        middle_bottom = math.ceil(GRID_ORIGIN_Y + 10 * GRID_CELL_SIZE)
-        top_bottom = round(GRID_ORIGIN_Y + 8 * GRID_CELL_SIZE)
+        ten_row_bottom = math.ceil(GRID_ORIGIN_Y + 10 * GRID_CELL_SIZE)
+        top_bottom = round(GRID_ORIGIN_Y + 8 * GRID_CELL_SIZE) + 2
+        middle_bottom = ten_row_bottom - 2
         bottom_top = round(GRID_ORIGIN_Y + 3 * GRID_CELL_SIZE)
+        bottom_bottom = ten_row_bottom - 1
         self.assertEqual(
             GRID_SLICE_BOXES,
             (
                 (left, top, right, top_bottom),
                 (left, top, right, middle_bottom),
-                (left, bottom_top, right, middle_bottom),
+                (left, bottom_top, right, bottom_bottom),
             ),
         )
 
-    def test_slice_boxes_are_the_user_confirmed_566x1410_layout(self) -> None:
+    def test_slice_boxes_are_the_566x1409_cross_seam_layout(self) -> None:
         self.assertEqual(
             GRID_SLICE_BOXES,
             (
-                (1313, 212, 1879, 663),   # R1-R8, 566×451
-                (1313, 212, 1879, 776),   # R9-R18, 566×564
-                (1313, 381, 1879, 776),   # R19-R25, 566×395
+                (1313, 212, 1879, 665),   # R1-R8, 566×453（含上缝 2px 行边界）
+                (1313, 212, 1879, 774),   # R9-R18, 566×562（下边界收缩 2px）
+                (1313, 381, 1879, 775),   # R19-R25, 566×394（下边界收缩 1px）
             ),
         )
         view = GRID_VIEW_BOX
         self.assertEqual(view, (1313, 212, 1879, 776))
         self.assertEqual((view[2] - view[0], view[3] - view[1]), (566, 564))
         stitched = GRID_STITCHED_BOX
-        self.assertEqual(stitched, (1313, 212, 1879, 1622))
+        self.assertEqual(stitched, (1313, 212, 1879, 1621))
         self.assertEqual(
             (stitched[2] - stitched[0], stitched[3] - stitched[1]),
-            (566, 1410),
+            (566, 1409),
         )
 
     def test_small_warehouse_with_identical_middle_bottom_is_accepted(self) -> None:

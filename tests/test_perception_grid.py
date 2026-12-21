@@ -10,6 +10,9 @@
 - 2026-12-21 第二局 R2 实机失败三页（同样仅 566×564 网格裁切）：加倍！24 件，
   10 个新增品质彩格中含 1 个紫色彩格；紫彩格按原值 1,988 计且不叠倍率，修复后
   EXACT 671,527（旧算法误 ×2 成 3,976，lower_bound=673,515、delta=-1,988）。
+- 2026-12-21 21:24 R1 实机失败三页（仅 566×564 网格裁切）：中页底边暗行夹在
+  row17/18 拼接缝，把跨缝的 4×4、2×3 切成 2×4、1×3；修正固定切片后恢复
+  14 件、EXACT 179,142 / verified=True。
 """
 
 from __future__ import annotations
@@ -65,6 +68,11 @@ _R2_PURPLE_DOUBLE_GRID_NAMES: tuple[str, ...] = (
     "实测R2-加倍-网格-中.png",
     "实测R2-加倍-网格-底.png",
 )
+_R1_CROSS_SEAM_GRID_NAMES: tuple[str, ...] = (
+    "实测R1-跨缝-网格-顶.png",
+    "实测R1-跨缝-网格-中.png",
+    "实测R1-跨缝-网格-底.png",
+)
 
 
 def _load_new_page(name: str) -> Image.Image:
@@ -109,6 +117,10 @@ def _load_r2_real_grid_pages() -> list[Image.Image]:
 
 def _load_r2_purple_double_grid_pages() -> list[Image.Image]:
     return _load_real_grid_pages(_R2_PURPLE_DOUBLE_GRID_NAMES)
+
+
+def _load_r1_cross_seam_grid_pages() -> list[Image.Image]:
+    return _load_real_grid_pages(_R1_CROSS_SEAM_GRID_NAMES)
 
 
 def _find_item(result: GridCaptureResult, *, row: int, col: int) -> GridItem:
@@ -627,6 +639,60 @@ class RealRound2PurpleDoubleDisplayCellTest(unittest.TestCase):
         self.assertIsNone(purple_display["shape"])
         self.assertEqual(purple_display["item_id"], 0)
         self.assertEqual(purple_display["value"], 0)
+
+
+class RealRound1CrossSeamGridTest(unittest.TestCase):
+    """2026-12-21 21:24 R1 实机失败回归：row17/18 拼接缝不得切断跨缝藏品。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.result = merge_grid_pages(
+            _load_r1_cross_seam_grid_pages(),
+            system_estimate=179142,
+            buff=FieldBuff.STANDARD,
+            round_no=1,
+            frame_ids=(21, 22, 23),
+        )
+
+    def test_cross_seam_items_survive_at_four_by_four_and_two_by_three(self) -> None:
+        """修复前：16 件、2 个 2×4 无图鉴候选、2 个 1×3 多算；
+        修复后：14 件、4×4 at (16,6) + 2×3 at (17,0)，EXACT 179,142。
+
+        数值闭环：173,865 − 2×1,822（两个 1×3）+ 4,840（2×3 最低价）
+        + 4,081（4×4 最低价）= 179,142 = system_estimate。
+        """
+        result: GridCaptureResult = self.result
+        self.assertTrue(result.complete)
+        self.assertTrue(result.verified)
+        self.assertIs(result.reconciliation.status, GridReconciliationStatus.EXACT)
+        self.assertEqual(result.reconciliation.system_estimate, 179142)
+        self.assertEqual(result.reconciliation.lower_bound, 179142)
+        self.assertEqual(result.reconciliation.known_value, 156438)
+        self.assertEqual(result.reconciliation.unknown_value, 22704)
+        self.assertEqual(result.reconciliation.delta, 0)
+        self.assertEqual(result.reconciliation.counted_items, 14)
+        self.assertEqual(result.reconciliation.uncounted_items, 0)
+        self.assertEqual(len(result.items), 14)
+        self.assertEqual(result.issues, ())
+
+        large: GridItem = _find_item(result, row=16, col=6)
+        self.assertEqual(large.shape, GridShape(rows=4, cols=4))
+        self.assertEqual(large.item_id, 0)
+        self.assertIs(large.quality, Quality.UNKNOWN)
+        tall: GridItem = _find_item(result, row=17, col=0)
+        self.assertEqual(tall.shape, GridShape(rows=2, cols=3))
+        self.assertEqual(tall.item_id, 0)
+        self.assertIs(tall.quality, Quality.UNKNOWN)
+
+        # 拼接缝不再制造 (18,6)/(18,0) 的假下半件，也不再有 2×4 轮廓。
+        bottoms: set[tuple[int, int]] = {
+            (item.pos.row, item.pos.col)
+            for item in result.items
+            if item.pos is not None and item.pos.row >= 18
+        }
+        self.assertEqual(bottoms, set())
+        self.assertFalse(any(item.shape == GridShape(rows=2, cols=4) for item in result.items))
+        self.assertEqual(result.canvas.crop(GRID_STITCHED_BOX).size, (566, 1409))
 
 
 if __name__ == "__main__":

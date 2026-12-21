@@ -109,6 +109,11 @@ def _cell_rect(row: int, col: int) -> tuple[int, int, int, int]:
     px1 = int(round(GRID_ORIGIN_X + (col + 1) * GRID_CELL_SIZE))
     py0 = int(round(row * GRID_CELL_SIZE))
     py1 = int(round((row + 1) * GRID_CELL_SIZE))
+    # 2026-12-21 固定切片修正后，画布顶部多保留 2px 行边界；中页（row 8–17）
+    # 整体下移 2px，底页 row18+ 的起点位置不变。手动取格需与拼接后的画布一致。
+    if 8 <= row < 18:
+        py0 += 2
+        py1 += 2
     return px0, py0, px1, py1
 
 
