@@ -13,7 +13,11 @@ from PIL import Image
 
 from nte_auction.agent.layout import GridScrollTarget
 from nte_auction.app.live_context import LiveRoundContext
-from nte_auction.app.live_eye import GameEye
+from nte_auction.app.live_eye import (
+    GameEye,
+    _assess_grid_stability,
+    _mean_abs_image_difference,
+)
 from nte_auction.automation.time_budget import SystemClock
 from nte_auction.domain.actions import InputReceipt
 from nte_auction.domain.enums import (
@@ -569,6 +573,77 @@ class LiveEyeTests(unittest.TestCase):
         self.assertEqual(hand.calls, [])
         self.assertIn("仪器卡", eye.last_error or "")
         self.assertIn("大型鉴定仪器", eye.last_error or "")
+
+
+class GridOutlineShimmerStabilityTests(unittest.TestCase):
+    """真实轮廓微光帧不应被误判为“页面还在滚动”。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        extra: Path = FIXTURES / "p7_extra"
+        cls.top_before = Image.open(extra / "实测-轮廓微光-网格-顶-前.png").convert("RGB")
+        cls.top_after = Image.open(extra / "实测-轮廓微光-网格-顶-后.png").convert("RGB")
+        cls.middle_before = Image.open(
+            extra / "实测-轮廓微光-网格-中-前.png"
+        ).convert("RGB")
+        cls.middle_after = Image.open(
+            extra / "实测-轮廓微光-网格-中-后.png"
+        ).convert("RGB")
+        cls.cross_round_before = Image.open(
+            extra / "实测-异回合相近-网格-中-前.png"
+        ).convert("RGB")
+        cls.cross_round_after = Image.open(
+            extra / "实测-异回合相近-网格-中-后.png"
+        ).convert("RGB")
+
+    def test_real_outline_shimmer_is_accepted_without_displacement(self) -> None:
+        for before, after in (
+            (self.top_before, self.top_after),
+            (self.middle_before, self.middle_after),
+        ):
+            with self.subTest(size=before.size):
+                raw: float = _mean_abs_image_difference(before, after)
+                result = _assess_grid_stability(before, after)
+                self.assertGreater(raw, 0.75)
+                self.assertTrue(result.stable)
+                self.assertTrue(result.tolerated_shimmer)
+                self.assertIsNotNone(result.best_shift)
+                self.assertIsNotNone(result.best_shift_mean_abs_diff)
+                assert result.best_shift_mean_abs_diff is not None
+                self.assertGreater(result.best_shift_mean_abs_diff, raw / 0.75)
+                self.assertIsNotNone(result.edge_energy_fraction)
+                self.assertIsNotNone(result.outside_edge_mad)
+                assert result.edge_energy_fraction is not None
+                assert result.outside_edge_mad is not None
+                self.assertGreaterEqual(result.edge_energy_fraction, 0.90)
+                self.assertLessEqual(result.outside_edge_mad, 0.20)
+                # A/B 对调后“原位最优”的判据必须一致。
+                reversed_result = _assess_grid_stability(after, before)
+                self.assertEqual(reversed_result.stable, result.stable)
+
+    def test_cross_round_pair_is_not_accepted_as_outline_shimmer(self) -> None:
+        # 这组异回合帧原差仅约 1.5：仅凭“原差≤6 + 零位移最优”会误收；
+        # 结构局域性必须把它拒绝（差异扩散到图案内部，不只是边界亮度）。
+        result = _assess_grid_stability(
+            self.cross_round_before, self.cross_round_after
+        )
+        assert result.best_shift_mean_abs_diff is not None
+        assert result.edge_energy_fraction is not None
+        assert result.outside_edge_mad is not None
+        self.assertLessEqual(result.mean_abs_diff, 4.0)
+        self.assertLessEqual(
+            result.mean_abs_diff, result.best_shift_mean_abs_diff * 0.75
+        )
+        self.assertLess(result.edge_energy_fraction, 0.90)
+        self.assertGreater(result.outside_edge_mad, 0.20)
+        self.assertFalse(result.stable)
+        self.assertFalse(result.tolerated_shimmer)
+
+    def test_different_pages_are_not_accepted(self) -> None:
+        result = _assess_grid_stability(self.top_before, self.middle_before)
+        self.assertFalse(result.stable)
+        self.assertFalse(result.tolerated_shimmer)
+        self.assertGreater(result.mean_abs_diff, 8.0)
 
 
 if __name__ == "__main__":

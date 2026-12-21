@@ -181,9 +181,29 @@ START_CONFIRM`。`RoundOverlay`：`NONE / BID_ENTRY`（“确认出价”+“请
   存在但数字读不清时 fail-closed，不退回单次 rec-only 猜。真实 DARK 已退出
   的 0 尚无夹具，当前会按未读全拒绝，不伪造成名次。公示动画仍是居中大号
   “第N名”/金额，走 `revealed_bids`；正常槽位中 0=已退出。
-- 槽位完整读取失败、或全图/局部历史读数冲突时 `history_complete=False` 并记
-  issue；不伪造历史。全图与局部数值不一致时全图优先仅用于诊断，**adapter 不
-  放行带此类 issue 的 HUD**（见 §5）。
+- 槽位完整读取失败，或全图/局部历史读数冲突、且黑底白字药丸字形复核也不能
+  确认任何一方时，`history_complete=False` 并记 issue；不伪造历史，**adapter
+  不放行带此类 issue 的 HUD**（见 §5）。冲突仲裁：
+  - K/M 缩写：全图优先（局部 rec-only 常丢前导数字，如 `888.89K`→`88.89K`），
+    不因局部不一致否掉历史完整；
+  - 非缩写（如 `0`、小整数）：调用 `_read_history_glyph_value` 重建黑底白字
+    药丸字形再读，只有与全图或局部一方一致才采用并放行；复核不一致仍拒绝。
+    2026-12-21 22:44 实机：R2 第 2 位玩家 R1 已退出槽显示「0」，全图 0、局部
+    rec-only 四次都读成「1」，旧逻辑因 `0` 非缩写直接 `history_complete=False`
+    卡住 R2；字形重建读回 0，采用全图后历史为
+    `[580690, 0, 790000, 444440]`，退出状态 `[False, True, False, False]`。
+    原始置信度：全图 token「0」为 0.99958，旧局部 rec-only 的「1」只有 0.23185
+    （同帧另外三行 rec 置信度 0.889/0.916/0.743）；`read_region` 只返回文本、
+    不返回 score，故该低置信误读此前被当成正常局部读数。旧 `rec` 传入的是
+    85×50 的整条历史带（含上方藏品格下缘与下方分隔），`use_det=False` 没有文字
+    行检测框，也是 rec-only 失真更重的原因；黑底白字药丸字形重建可稳定读回 0。
+  - **局部 rec-only 裁切收紧**：`_history_value_region` 只取纯黑底数值条，
+    实测五个连通框为 x=`146+78×col`..`214+78×col`（68px 宽）、y=行带顶
+    +16..+36（20px 高）；正好切在圆角/抗锯齿边缘会读成「0)」，四边各内缩
+    1px 后为 66×18。失败帧 row2 从旧 `[140,225)×[440,490)` 85×50 收紧为
+    `[147,213)×[457,475)`，`read_region` 直接读回 `0`（同帧另外三行及历史
+    缩写/含1出价/R3 夹具也仍全对）；`_read_history_glyph_value` 与全图/局部
+    冲突仲裁继续保留作安全网。
 - **天黑了第 2 回合起**：`Player.bidding_history` 是名次，不能用来填
   `BiddingModelInput.own_bidding_history`（契约要求它始终是本人实际出价金额）。
   感知可构造 `RoundObservation` 供估价，但 `bidding_input_from_read` 必须收到

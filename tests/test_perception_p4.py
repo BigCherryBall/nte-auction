@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from nte_auction.domain.enums import InstrumentGroup, InstrumentId, PageKind
+from nte_auction.domain.enums import InstrumentGroup, InstrumentId, PageKind, Venue
 from nte_auction.models.bidding import AssistantRole
 from nte_auction.perception import (
     BidAmountHudObservation,

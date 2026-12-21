@@ -191,6 +191,18 @@ HISTORY_COL_BANDS: tuple[tuple[int, int], ...] = (
     (385, 465),
     (465, 545),
 )
+# 历史槽局部 rec-only 只截纯黑底数值条本身，不带上方的藏品格下缘、槽号列及下方
+# 暗边。整行 85×50 直接 rec-only 时，无文字检测框的识别模型会把「0」读成「1」
+# （2026-12-21 22:44 实机，score 仅 0.23185；全图 token 0 为 0.99958）。
+# 五个黑色数值条连通框实测为 x=146+78*col..214+78*col（68px 宽）、
+# y=行带顶+16..+36（20px 高）。正好切在圆角/抗锯齿边缘会读成「0)」，四边各
+# 内缩 1px 后为 66×18（[147,213)×[457,475) 对应第 2 行第 1 列），读回干净的 0。
+_HISTORY_VALUE_COL_LEFT: int = 146
+_HISTORY_VALUE_COL_STEP: int = 78
+_HISTORY_VALUE_COL_WIDTH: int = 68
+_HISTORY_VALUE_TOP_OFFSET: int = 16
+_HISTORY_VALUE_HEIGHT: int = 20
+_HISTORY_VALUE_TRIM_PX: int = 1
 
 # 结算页区域。
 SETTLEMENT_WINNER_REGION: OcrRegion = OcrRegion(150, 255, 420, 340)
@@ -697,6 +709,19 @@ def _history_region(row_index: int, col_index: int) -> OcrRegion:
     return OcrRegion(col_band[0], row_band[0], col_band[1], row_band[1])
 
 
+def _history_value_region(row_index: int, col_index: int) -> OcrRegion:
+    """历史槽黑色数值条内缩 1px 的紧裁切：只供局部 rec-only / 小字形兜底使用。"""
+    row_top: int = HISTORY_ROW_BANDS[row_index][0]
+    left: int = _HISTORY_VALUE_COL_LEFT + _HISTORY_VALUE_COL_STEP * col_index
+    trim: int = _HISTORY_VALUE_TRIM_PX
+    return OcrRegion(
+        left + trim,
+        row_top + _HISTORY_VALUE_TOP_OFFSET + trim,
+        left + _HISTORY_VALUE_COL_WIDTH - trim,
+        row_top + _HISTORY_VALUE_TOP_OFFSET + _HISTORY_VALUE_HEIGHT - trim,
+    )
+
+
 def _read_dark_rank_pill(
     image: Image.Image, region: OcrRegion, ocr: OcrReader
 ) -> _DarkRankPillRead:
@@ -1005,8 +1030,11 @@ def read_round_hud(
         for row_index in range(4):
             for col_index in range(round_no - 1):
                 region: OcrRegion = _history_region(row_index, col_index)
+                value_region: OcrRegion = _history_value_region(
+                    row_index, col_index
+                )
                 full_text: str = ctx.full_text(region)
-                rec_text: str = ctx.rec(region)
+                rec_text: str = ctx.rec(value_region)
                 full_value: HistoryValue = parse_history_value(
                     full_text, allow_small_int=True
                 )
@@ -1048,7 +1076,7 @@ def read_round_hud(
                     if not full_value.ok:
                         # 全图漏掉的极小数字：先尝试像素隔离字形；失败才退回局部读出。
                         glyph_value: HistoryValue = _read_history_glyph_value(
-                            ctx.image, region, ctx.ocr
+                            ctx.image, value_region, ctx.ocr
                         )
                         if glyph_value.ok:
                             chosen = glyph_value
@@ -1068,11 +1096,34 @@ def read_round_hud(
                             if _is_abbreviated_history_text(full_text):
                                 pass
                             else:
-                                history_complete = False
-                                issues.append(
-                                    f"history[{row_index + 1}][{col_index + 1}]: "
-                                    f"全图({full_value.value})与局部({rec_value.value})不一致，采用全图"
+                                # 非缩写槽全图/局部不一致时用黑底白字药丸的像素字形
+                                # 当仲裁：实机「0」全图正确、局部 rec-only 每次都读成
+                                # 「1」，字形重建读回 0；全图漏掉的极小「1」也走同一
+                                # 判据。只有复核结果支持其中一方才放行，否则仍拒绝。
+                                glyph_value: HistoryValue = _read_history_glyph_value(
+                                    ctx.image, value_region, ctx.ocr
                                 )
+                                full_matches_glyph: bool = (
+                                    glyph_value.ok
+                                    and glyph_value.value == full_value.value
+                                    and glyph_value.is_rank == full_value.is_rank
+                                )
+                                rec_matches_glyph: bool = (
+                                    glyph_value.ok
+                                    and glyph_value.value == rec_value.value
+                                    and glyph_value.is_rank == rec_value.is_rank
+                                )
+                                if full_matches_glyph:
+                                    chosen = full_value
+                                elif rec_matches_glyph:
+                                    chosen = rec_value
+                                else:
+                                    history_complete = False
+                                    issues.append(
+                                        f"history[{row_index + 1}][{col_index + 1}]: "
+                                        f"全图({full_value.value})与局部({rec_value.value})不一致，"
+                                        "像素字形复核未能确认"
+                                    )
                 if chosen.ok:
                     histories[row_index][col_index] = chosen.value
                 elif not handled_by_rank_pill:

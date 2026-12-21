@@ -291,10 +291,14 @@ $env:PYTHONPATH='src'
   `LiveSetupController` 负责，眼睛不承担准备读取。完整回合采用“单次全图 HUD +
   预滚/顶中底/回顶采样 + 固定切片合并”，
   三页稳定抓屏只比较纯网格 ROI（`GRID_VIEW_BOX`，10×10/566×564），带快速页面/
-  金额区域探针与 1.5s 回合观察缓存。抓屏/帧只接受恰好 1920×1080 客户区（不缩放/
-  不裁剪；非该尺寸抓屏前失败）。用仪器确认前先等效果动画落地（`instrument_flow.py`
-  的 3.5s settle，防止初始 HUD 仍是旧估价）。`天黑了` R2+ 的彩色名次药丸读取见
-  perception §11.2。
+  金额区域探针与 1.5s 回合观察缓存。网格 ROI 平均差 >0.75 时做 ±3px 无位移匹配，
+  且仅在差异集中于强边缘 2px 带内（≥90% 能量、带外 MAD ≤0.20）时容忍已揭示
+  轮廓的微光动画；1px 滚动/转场/白斑/换回合仍拒绝。不稳定时警告带
+  `mean_abs_diff`/最小位移匹配/边缘带内差异能量/带外 MAD，并把最新一对 ROI
+  裁切与指标 JSON 存到 `data/logs/failures`（P7 报告 §5.15）。
+  抓屏/帧只接受恰好 1920×1080 客户区（不缩放/不裁剪；非该尺寸抓屏前失败）。
+  用仪器确认前先等效果动画落地（`instrument_flow.py` 的 3.5s settle，防止初始
+  HUD 仍是旧估价）。`天黑了` R2+ 的彩色名次药丸读取见 perception §11.2。
 - **调试模式（仅 `--debug` 开启）**：桌面入口带 `--debug`（`python -m nte_auction --debug`
   或 exe 加 `--debug`）时，`ui.entry` 置进程级全局变量 `paths.DEBUG_MODE=True`，
   `RealRunSessionFactory` 据此把 `data/debug_grid` 传给 `GameEye`；**不带 `--debug`

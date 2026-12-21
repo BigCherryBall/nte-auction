@@ -12,7 +12,7 @@ from nte_auction.domain.enums import InstrumentId
 from nte_auction.models.bidding import AssistantRole
 from nte_auction.models.contracts import FieldBuff
 from nte_auction.models.valuation.contracts import CellsAvg
-from nte_auction.perception.hud import ReadOnlyInterpreter
+from nte_auction.perception.hud import ReadOnlyInterpreter, _history_value_region
 from nte_auction.perception.observations import round_instrument_cards
 
 FIXTURES: Path = Path(__file__).resolve().parent / "fixtures" / "p7_extra"
@@ -79,6 +79,39 @@ class P7RealFixtureTests(unittest.TestCase):
         self.assertTrue(
             all(issue.startswith("assistant:") for issue in read.issues)
         )
+
+    def test_round_two_zero_history_survives_local_ocr_misread(self) -> None:
+        # 2026-12-21 22:44 实机：第 2 位玩家 R1 已退出，历史槽是黑底白字「0」；
+        # 全图读到 0，局部 rec-only 四次都读成 1。旧逻辑因非 K/M 缩写直接判冲突，
+        # history_complete=False，把 R2 卡到超时。黑底白字字形重建能读回 0，应作为
+        # 全图/局部冲突的仲裁，而不是否掉合法历史。
+        image = _load("局内-第2回合-历史零值.png")
+        read = self.interpreter.interpret(image)
+        self.assertIs(read.page.page, PageKind.AUCTION_ROUND)
+        self.assertEqual(read.page.round_no, 2)
+        self.assertIsNotNone(read.round_hud)
+        hud = read.round_hud
+        assert hud is not None
+        self.assertTrue(hud.history_complete)
+        self.assertEqual(
+            [player.bidding_history[0] for player in hud.players],
+            [580690, 0, 790000, 444440],
+        )
+        self.assertEqual(
+            [player.has_exited for player in hud.players],
+            [False, True, False, False],
+        )
+        self.assertTrue(
+            all(issue.startswith("assistant:") for issue in read.issues)
+        )
+        # 局部 rec-only 已收紧到黑色数值条内缩 1px（不再带整条历史带的图标/暗边；
+        # 正好切在圆角/抗锯齿边缘会读成「0)」，内缩 1px 后读回「0」）。
+        value_region = _history_value_region(1, 0)
+        self.assertEqual(
+            (value_region.x0, value_region.y0, value_region.x1, value_region.y1),
+            (147, 457, 213, 475),
+        )
+        self.assertEqual(self.interpreter.read_region(image, value_region), "0")
 
     def test_round_two_dark_rank_pills_are_complete(self) -> None:
         # P7 实机 2026-12-20 21:51：天黑了 R2 正常槽位显示的是上一回合仪器图标 +

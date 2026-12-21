@@ -21,7 +21,7 @@ import logging
 import json
 import re
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -89,6 +89,22 @@ _SCROLL_ATTEMPTS: int = 2
 _CACHE_TTL_SECONDS: float = 1.5
 _CAPTURE_STABILITY_INTERVAL_SECONDS: float = 0.15
 _CAPTURE_STABILITY_MEAN_ABS_DIFF: float = 0.75
+# 网格 ROI 里已揭示藏品的轮廓本身带有持续微光/呼吸动画：两帧只差轮廓亮度时，
+# 平均绝对差会超过 0.75，但画面没有任何位移。此时若直接判 unstable，会把
+# “轮廓在闪”误当成“页面还在滚”，导致每次采样都在 grid_top 失败并反复预滚。
+# 超阈值帧只有在同时满足以下三项时才按“轮廓微光”接受：
+#   1) 原差值有上限（≤6.0，实测动画最高 2.288），不是大范围换页/遮挡；
+#   2) ±3px 平移匹配不能更好（原位差 ≤ 最佳非零位移匹配×0.75），排除真实
+#      滚动（1px 以及 0.5/0.75px 可辨亚像素位移）；
+#   3) ≥90% 差异能量集中在强梯度边缘的 2px 带内，带外平均差 ≤0.20，排除
+#      整块白斑、全局亮度变化、换回合等非轮廓变化。
+_CAPTURE_STABILITY_MAX_SHIFT_PX: int = 3
+_CAPTURE_STABILITY_SHIMMER_MAX_MEAN_ABS_DIFF: float = 6.0
+_CAPTURE_STABILITY_ZERO_SHIFT_MAX_RATIO: float = 0.75
+_CAPTURE_STABILITY_EDGE_GRADIENT: float = 32.0
+_CAPTURE_STABILITY_EDGE_BAND_RADIUS: int = 2
+_CAPTURE_STABILITY_EDGE_ENERGY_MIN: float = 0.90
+_CAPTURE_STABILITY_OUTSIDE_EDGE_MAD_MAX: float = 0.20
 _SAFE_TOKEN_RE: re.Pattern[str] = re.compile(r"[^A-Za-z0-9._-]+")
 # 结算观测 P3 适配器只需要这些 HUD 字段；胜者帮手（他人角色，可能只显示图标）
 # 与资产等展示字段缺失不应否掉已完整的成交价/真值信息（P7 实机：胜者帮手为
@@ -112,6 +128,176 @@ def _mean_abs_image_difference(first: Image.Image, second: Image.Image) -> float
     if not means:
         return 255.0
     return sum(means) / len(means)
+
+
+def _shifted_mean_abs_image_difference(
+    first: Image.Image,
+    second: Image.Image,
+    dx: int,
+    dy: int,
+) -> float:
+    """``first`` 平移 (dx,dy) 后与 ``second`` 在重叠区逐通道平均绝对差。
+
+    只比较两图重叠部分，保证“滚动一像素后对齐”的差异确实接近 0；
+    调用方对所有小位移取最小值，用来判断两个无位移假设哪个更可信。
+    """
+    if first.size != second.size or first.mode != second.mode:
+        return 255.0
+    width, height = first.size
+    left = max(0, dx)
+    top = max(0, dy)
+    right = min(width, width + dx)
+    bottom = min(height, height + dy)
+    if right <= left or bottom <= top:
+        return 255.0
+    aligned_first: Image.Image = first.crop(
+        (left - dx, top - dy, right - dx, bottom - dy)
+    )
+    aligned_second: Image.Image = second.crop((left, top, right, bottom))
+    return _mean_abs_image_difference(aligned_first, aligned_second)
+
+
+@dataclass(frozen=True, slots=True)
+class _GridStabilityAssessment:
+    """网格 ROI 两帧的稳定性判定结果（保留指标供诊断与回归）。"""
+
+    stable: bool
+    mean_abs_diff: float
+    best_shift: tuple[int, int] | None
+    best_shift_mean_abs_diff: float | None
+    tolerated_shimmer: bool = False
+    edge_energy_fraction: float | None = None
+    outside_edge_mad: float | None = None
+
+
+def _outline_localized_change(
+    first_image: Image.Image, second_image: Image.Image
+) -> tuple[float, float]:
+    """返回（强梯度边缘带内差异能量占比，边缘带外逐通道平均绝对差）。
+
+    “轮廓微光”只会改变已有藏品边界的亮度：差异能量集中在强梯度边缘附近，
+    图案内部、空格与网格线几乎不变。换回合、白斑或全局亮度变化都不满足
+    这一局域性。这里的“边缘带”取两帧 Sobel 梯度最大值的强边缘并外扩 2px。
+    """
+    import cv2
+    import numpy as np
+
+    first: np.ndarray = np.asarray(first_image, dtype=np.uint8)
+    second: np.ndarray = np.asarray(second_image, dtype=np.uint8)
+    absolute: np.ndarray = np.abs(
+        first.astype(np.int16) - second.astype(np.int16)
+    ).astype(np.float32)
+    total: float = float(absolute.sum())
+    if total <= 0.0:
+        return 1.0, 0.0
+    first_gray: np.ndarray = cv2.cvtColor(first, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    second_gray: np.ndarray = cv2.cvtColor(second, cv2.COLOR_RGB2GRAY).astype(
+        np.float32
+    )
+    first_gradient: np.ndarray = cv2.magnitude(
+        cv2.Sobel(first_gray, cv2.CV_32F, 1, 0, ksize=3),
+        cv2.Sobel(first_gray, cv2.CV_32F, 0, 1, ksize=3),
+    )
+    second_gradient: np.ndarray = cv2.magnitude(
+        cv2.Sobel(second_gray, cv2.CV_32F, 1, 0, ksize=3),
+        cv2.Sobel(second_gray, cv2.CV_32F, 0, 1, ksize=3),
+    )
+    strong_edges: np.ndarray = (
+        np.maximum(first_gradient, second_gradient)
+        > _CAPTURE_STABILITY_EDGE_GRADIENT
+    )
+    radius: int = _CAPTURE_STABILITY_EDGE_BAND_RADIUS
+    kernel: np.ndarray = np.ones((radius * 2 + 1, radius * 2 + 1), dtype=np.uint8)
+    edge_band: np.ndarray = (
+        cv2.dilate(strong_edges.astype(np.uint8), kernel) > 0
+    )
+    inside_energy: float = float(absolute[edge_band].sum())
+    outside: np.ndarray = ~edge_band
+    outside_mean: float = (
+        float(absolute[outside].mean()) if bool(outside.any()) else 0.0
+    )
+    return inside_energy / total, outside_mean
+
+
+def _assess_grid_stability(
+    first_image: Image.Image, second_image: Image.Image
+) -> _GridStabilityAssessment:
+    """判断两帧网格 ROI 是否无位移；允许已揭示轮廓的亮度微光。"""
+    raw_diff: float = _mean_abs_image_difference(first_image, second_image)
+    if raw_diff <= _CAPTURE_STABILITY_MEAN_ABS_DIFF:
+        return _GridStabilityAssessment(True, raw_diff, None, None)
+    best_shift: tuple[int, int] | None = None
+    best_diff: float = 255.0
+    for dy in range(-_CAPTURE_STABILITY_MAX_SHIFT_PX, _CAPTURE_STABILITY_MAX_SHIFT_PX + 1):
+        for dx in range(-_CAPTURE_STABILITY_MAX_SHIFT_PX, _CAPTURE_STABILITY_MAX_SHIFT_PX + 1):
+            if dx == 0 and dy == 0:
+                continue
+            shifted_diff: float = _shifted_mean_abs_image_difference(
+                first_image, second_image, dx, dy
+            )
+            if shifted_diff < best_diff:
+                best_diff = shifted_diff
+                best_shift = (dx, dy)
+    edge_energy_fraction, outside_edge_mad = _outline_localized_change(
+        first_image, second_image
+    )
+    tolerated: bool = (
+        raw_diff <= _CAPTURE_STABILITY_SHIMMER_MAX_MEAN_ABS_DIFF
+        and best_shift is not None
+        and best_diff > 0.0
+        and raw_diff
+        <= best_diff * _CAPTURE_STABILITY_ZERO_SHIFT_MAX_RATIO
+        and edge_energy_fraction >= _CAPTURE_STABILITY_EDGE_ENERGY_MIN
+        and outside_edge_mad <= _CAPTURE_STABILITY_OUTSIDE_EDGE_MAD_MAX
+    )
+    return _GridStabilityAssessment(
+        tolerated,
+        raw_diff,
+        best_shift,
+        best_diff,
+        tolerated_shimmer=tolerated,
+        edge_energy_fraction=edge_energy_fraction,
+        outside_edge_mad=outside_edge_mad,
+    )
+
+
+def _grid_stability_failure_note(result: _GridStabilityAssessment) -> str:
+    """把不稳定的量化原因写进 last_error，避免只剩泛化“无稳定截图”。"""
+    if result.best_shift is None or result.best_shift_mean_abs_diff is None:
+        return (
+            "两次抓屏网格区域不稳定"
+            f"（mean_abs_diff={result.mean_abs_diff:.3f}；未找到可比较的位移）"
+    )
+    dx, dy = result.best_shift
+    reasons: list[str] = []
+    if result.mean_abs_diff > _CAPTURE_STABILITY_SHIMMER_MAX_MEAN_ABS_DIFF:
+        reasons.append(
+            f"原差超过轮廓微光上限 {_CAPTURE_STABILITY_SHIMMER_MAX_MEAN_ABS_DIFF:.1f}"
+        )
+    if (
+        result.best_shift_mean_abs_diff <= 0.0
+        or result.mean_abs_diff
+        > result.best_shift_mean_abs_diff
+        * _CAPTURE_STABILITY_ZERO_SHIFT_MAX_RATIO
+    ):
+        reasons.append("无位移并未明显占优")
+    boundary: str = ""
+    if result.edge_energy_fraction is not None and result.outside_edge_mad is not None:
+        if result.edge_energy_fraction < _CAPTURE_STABILITY_EDGE_ENERGY_MIN:
+            reasons.append("差异未集中在强梯度边缘带")
+        if result.outside_edge_mad > _CAPTURE_STABILITY_OUTSIDE_EDGE_MAD_MAX:
+            reasons.append("边缘带外仍有明显变化")
+        boundary = (
+            f"；边缘带内差异能量={result.edge_energy_fraction:.1%}，"
+            f"带外MAD={result.outside_edge_mad:.3f}"
+        )
+    reason: str = "；".join(reasons) or "未满足轮廓微光条件"
+    return (
+        "两次抓屏网格区域不稳定"
+        f"（mean_abs_diff={result.mean_abs_diff:.3f}；"
+        f"最小位移匹配={result.best_shift_mean_abs_diff:.3f}@({dx:+d},{dy:+d})，"
+        f"{reason}{boundary}）"
+    )
 
 
 @runtime_checkable
@@ -141,16 +327,30 @@ class LiveScreenObserver:
 
     _interpreter: ReadOnlyInterpreter
     _last_error: str | None
+    _last_grid_pair: tuple[Image.Image, Image.Image] | None
+    _last_grid_assessment: _GridStabilityAssessment | None
 
     def __init__(self, interpreter: ReadOnlyInterpreter | None = None) -> None:
         self._interpreter = (
             interpreter if interpreter is not None else ReadOnlyInterpreter()
         )
         self._last_error = None
+        self._last_grid_pair = None
+        self._last_grid_assessment = None
 
     @property
     def last_error(self) -> str | None:
         return self._last_error
+
+    @property
+    def last_grid_pair(self) -> tuple[Image.Image, Image.Image] | None:
+        """最近一次网格 ROI 不稳定对的 (first, second) 裁切（供失败诊断落盘）。"""
+        return self._last_grid_pair
+
+    @property
+    def last_grid_assessment(self) -> _GridStabilityAssessment | None:
+        """最近一次网格 ROI 不稳定对的量化判据。"""
+        return self._last_grid_assessment
 
     def warmup(self) -> str | None:
         """在预检中加载 OCR 引擎并跑一帧空白图；失败返回中文错误，不抓屏。"""
@@ -195,9 +395,12 @@ class LiveScreenObserver:
         """连续抓两帧确认稳定，返回 1920×1080 ``Frame``；**不做 OCR**（网格页快速采样）。
 
         质量闸门与 ``observe_live`` 相同（两次抓屏平均绝对差 ≤0.75）；网格采样
-        传入 ``roi`` 时只比较网格 10×10 可视区域，倒计时/情报/仪器卡等其他区域
-        的动画不再影响稳定性。窗口不在前台/已最小化时 ``capture_client`` 在抓屏前
-        拒绝。任何异常转成 ``None`` + ``last_error``，不向中枢抛出。
+        传入 ``roi`` 时只比较网格 10×10 可视区域。网格 ROI 超阈值时还要求
+        “无小位移 + 差异只集中在强边缘带”才按已揭示轮廓的微光动画接受；换页、
+        真实滚动（1px 及可辨的 0.5/0.75px 亚像素）或白斑/全局亮度变化仍判不稳定
+        （P7 报告 §5.15）。
+        窗口不在前台/已最小化时 ``capture_client`` 在抓屏前拒绝。任何异常转成
+        ``None`` + ``last_error``，不向中枢抛出。
         """
         try:
             window = find_game_window()
@@ -230,24 +433,51 @@ class LiveScreenObserver:
             if roi is not None:
                 first_image = first_image.crop(roi)
                 second_image = second_image.crop(roi)
-            stable: bool = (
-                _mean_abs_image_difference(first_image, second_image)
-                <= _CAPTURE_STABILITY_MEAN_ABS_DIFF
-            )
-            unstable_note: str = (
-                "两次抓屏网格区域差异超过阈值，stable=False"
-                if roi is not None
-                else "两次抓屏画面差异超过阈值，stable=False"
-            )
+                assessment: _GridStabilityAssessment = _assess_grid_stability(
+                    first_image, second_image
+                )
+                stable = assessment.stable
+                unstable_note: str = (
+                    "" if stable else _grid_stability_failure_note(assessment)
+                )
+                if stable:
+                    self._last_grid_pair = None
+                    self._last_grid_assessment = None
+                else:
+                    self._last_grid_pair = (
+                        first_image.copy(),
+                        second_image.copy(),
+                    )
+                    self._last_grid_assessment = assessment
+                if assessment.tolerated_shimmer:
+                    best_shift: tuple[int, int] | None = assessment.best_shift
+                    best_diff: float | None = assessment.best_shift_mean_abs_diff
+                    _LOGGER.info(
+                        "网格抓屏按“轮廓微光”接受（frame=%s）："
+                        "mean_abs_diff=%.3f，最小位移匹配=%s@%s，"
+                        "边缘带内差异能量=%.1f%%，带外MAD=%.3f",
+                        frame_id,
+                        assessment.mean_abs_diff,
+                        "n/a" if best_diff is None else f"{best_diff:.3f}",
+                        best_shift,
+                        (assessment.edge_energy_fraction or 0.0) * 100.0,
+                        assessment.outside_edge_mad or 0.0,
+                    )
+            else:
+                self._last_grid_pair = None
+                self._last_grid_assessment = None
+                stable = (
+                    _mean_abs_image_difference(first_image, second_image)
+                    <= _CAPTURE_STABILITY_MEAN_ABS_DIFF
+                )
+                unstable_note = "" if stable else "两次抓屏画面差异超过阈值"
             quality: FrameQuality = replace(
                 second.frame.quality,
                 stable=stable,
-                notes=() if stable else (unstable_note,),
+                notes=() if stable else (f"{unstable_note}，stable=False",),
             )
             frame: Frame = replace(second.frame, quality=quality)
-            self._last_error = None if stable else unstable_note.removesuffix(
-                "，stable=False"
-            )
+            self._last_error = None if stable else unstable_note
             return frame
         except Exception as exc:
             self._last_error = f"抓屏异常 {type(exc).__name__}: {exc}"
@@ -799,8 +1029,59 @@ class GameEye:
             return None
         frame: Frame | None = self._capture_after_scroll()
         if frame is None:
-            self._note_error(f"网格滚动 {target.value} 后未取得可信稳定截图")
+            self._save_grid_stability_failure(target)
+            detail: str | None = self._observer.last_error
+            self._note_error(
+                f"网格滚动 {target.value} 后未取得可信稳定截图"
+                + (f"：{detail}" if detail else "")
+            )
         return frame
+
+    def _save_grid_stability_failure(self, target: GridScrollTarget) -> None:
+        """保存最近一次网格 ROI 不稳定对帧与指标（仅 data/logs/failures，供复盘）。"""
+        directory = self._failure_capture_dir
+        if directory is None:
+            return
+        pair = getattr(self._observer, "last_grid_pair", None)
+        if not isinstance(pair, tuple) or len(pair) != 2:
+            return
+        first_image, second_image = pair
+        if not isinstance(first_image, Image.Image) or not isinstance(
+            second_image, Image.Image
+        ):
+            return
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            token: str = (
+                _SAFE_TOKEN_RE.sub("_", self._attempt_prefix).strip("._") or "run"
+            )
+            stamp: str = (
+                f"{token[:80]}-grid-{target.value.removeprefix('grid_')}-unstable"
+            )
+            first_image.save(directory / f"{stamp}-a.png")
+            second_image.save(directory / f"{stamp}-b.png")
+            assessment = getattr(self._observer, "last_grid_assessment", None)
+            if isinstance(assessment, _GridStabilityAssessment):
+                payload: dict[str, object] = {
+                    "target": target.value,
+                    "mean_abs_diff": assessment.mean_abs_diff,
+                    "best_shift": (
+                        list(assessment.best_shift)
+                        if assessment.best_shift is not None
+                        else None
+                    ),
+                    "best_shift_mean_abs_diff": assessment.best_shift_mean_abs_diff,
+                    "edge_energy_fraction": assessment.edge_energy_fraction,
+                    "outside_edge_mad": assessment.outside_edge_mad,
+                    "tolerated_shimmer": assessment.tolerated_shimmer,
+                }
+                (directory / f"{stamp}.json").write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            _LOGGER.warning("已保存网格不稳定诊断：%s", directory / stamp)
+        except Exception:
+            _LOGGER.exception("保存网格不稳定诊断失败（不影响运行）")
 
     def _capture_after_scroll(self) -> Frame | None:
         batch_id: int = self._active_batch
