@@ -211,6 +211,8 @@ START_CONFIRM`。`RoundOverlay`：`NONE / BID_ENTRY`（“确认出价”+“请
 “本局内…”拍卖师公开情报 `is_public=True`，角色/仪器私有 `False`；只输出当前
 可见条目，可重复/可合并（`merge_info_observations` 供跨回合累积）。OCR 漏标点
 的容错在 `parse_info_statement`；不认识的“本局内…”句不冒充某类情报，记 issue。
+`CellsAvg` 的格数匹配同时接受阿拉伯数字与中文数字（如“九格藏品”“二格藏品”，
+以及“9格/2格”）；2026-12-21 R3 实机原文为“本局内九格藏品的平均价值为51,372。”。
 
 ### 3.5 准备页、结算页、举报页
 

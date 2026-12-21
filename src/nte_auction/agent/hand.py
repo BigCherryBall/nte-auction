@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Protocol
 
 from nte_auction.domain.actions import InputReceipt
@@ -370,10 +371,17 @@ class GameHand:
 
     # ── 回合内：道具/举报/退出 ──────────────────────────────────────────────
     def use_instrument(
-        self, attempt_id: str, instrument_id: InstrumentId
+        self,
+        attempt_id: str,
+        instrument_id: InstrumentId,
+        *,
+        used_instruments: Iterable[InstrumentId] = (),
     ) -> InputReceipt:
         """回合页 → 「仪器」→ 选择当前配置组的指定仪器行 → 「使用」。
 
+        局内列表会隐藏本局已用过的仪器，后面的行整体上移；``used_instruments``
+        是此前回合已经发送使用的仪器，用于把目标仪器换算成当前剩余列表的行号。
+        默认空集合，直接调用时按未使用任何仪器的初始列表定位。
         只有 6 件组的局内仪器列表带滚动条：第 6 行先滚到底，前 5 行先滚到顶
         （游戏会记住上次滚动位置）。3 件/5 件组直接可见、没有滚动条，不能点
         滚动条列——点在列表空白会被游戏当作点弹层外面而直接关闭仪器窗口。
@@ -399,16 +407,19 @@ class GameHand:
                 instrument_id.value,
                 f"{instrument_id.value} 不属于当前配置的 {self._instrument_group.value}，拒绝盲点",
             )
+        used: frozenset[InstrumentId] = frozenset(used_instruments)
         try:
             row_point: DesignPoint = self._calibration.round_instrument_point(
-                self._instrument_group, instrument_id
+                self._instrument_group,
+                instrument_id,
+                used_instruments=used,
             )
         except ValueError as exc:
             return self._refused(
                 attempt_id,
                 ActionKind.USE_INSTRUMENT,
                 instrument_id.value,
-                f"没有已完成实机标定的仪器行：{exc}",
+                f"无法按当前剩余仪器列表定位可点击行：{exc}",
             )
         run: ActionRun = self._begin(
             attempt_id, ActionKind.USE_INSTRUMENT, instrument_id.value
@@ -416,13 +427,13 @@ class GameHand:
         self._click_target(run, UiTarget.ROUND_INSTRUMENT_BUTTON)
         run.pause(0.8)
         if self._calibration.round_instrument_requires_scroll(
-            self._instrument_group, instrument_id
+            self._instrument_group, instrument_id, used_instruments=used
         ):
             # 第 6 行位于列表底部以下；先点滚动条底部箭头把列表滚到底再点该行。
             self._click_target(run, UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_BOTTOM)
             run.pause(0.7)
         elif self._calibration.round_instrument_uses_scrollbar(
-            self._instrument_group
+            self._instrument_group, used_instruments=used
         ):
             # 游戏会记住仪器列表上次的滚动位置（P4 实机曾滚到底用第 6 行）；若
             # 不归零，第 2 行坐标会命中滚动后上移的列表行。先点顶部箭头到顶，

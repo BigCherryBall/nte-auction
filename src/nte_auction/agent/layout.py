@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType
@@ -226,6 +226,19 @@ _ROUND_INSTRUMENT_ROWS: tuple[DesignPoint, ...] = (
 )
 _ROUND_INSTRUMENT_TOP_ROWS: int = 5
 
+
+def _remaining_round_instruments(
+    group: InstrumentGroup,
+    used_instruments: Iterable[InstrumentId] = (),
+) -> tuple[InstrumentId, ...]:
+    """按游戏局内列表删除已用仪器的规则，返回剩余可见仪器（保持原顺序）。"""
+    used: frozenset[InstrumentId] = frozenset(used_instruments)
+    for instrument in used:
+        if not isinstance(instrument, InstrumentId):
+            raise ValueError(f"used_instruments 含非法仪器：{instrument!r}")
+    return tuple(item for item in group.instruments if item not in used)
+
+
 # 出价面板数字键中心（实测 1920×1080）。
 _DIGIT_POINTS: Mapping[str, DesignPoint] = MappingProxyType(
     {
@@ -307,12 +320,17 @@ class CalibrationProfile:
         return point
 
     def round_instrument_point(
-        self, group: InstrumentGroup, instrument: InstrumentId
+        self,
+        group: InstrumentGroup,
+        instrument: InstrumentId,
+        *,
+        used_instruments: Iterable[InstrumentId] = (),
     ) -> DesignPoint:
         """返回局内仪器列表中该仪器所在行的点击点。
 
-        第 1~5 行用于未滚动的列表；第 6 行（高级泛用/高级品鉴的第 6 件）的点击点
-        只在先点击列表滚动条底部箭头、把列表滚到底后使用。
+        已用仪器会从局内列表消失，剩余项按原顺序上移；因此行号必须按
+        ``used_instruments`` 扣减后的剩余列表计算。第 1~5 行用于未滚动的列表；
+        第 6 行（仅在仍有 6 行时存在）的点击点只在先滚到底后使用。
         """
         if not isinstance(group, InstrumentGroup):
             raise ValueError(f"group 必须是 InstrumentGroup：{group!r}")
@@ -322,7 +340,12 @@ class CalibrationProfile:
             raise ValueError(
                 f"{instrument.value} 不属于 {group.value}"
             )
-        index: int = group.instruments.index(instrument)
+        remaining: tuple[InstrumentId, ...] = _remaining_round_instruments(
+            group, used_instruments
+        )
+        if instrument not in remaining:
+            raise ValueError(f"{instrument.value} 已使用，当前剩余列表无该行")
+        index: int = remaining.index(instrument)
         if index >= len(_ROUND_INSTRUMENT_ROWS):
             raise ValueError(f"{group.value} 没有第 {index + 1} 行的布局")
         point: DesignPoint = _ROUND_INSTRUMENT_ROWS[index]
@@ -330,7 +353,11 @@ class CalibrationProfile:
         return point
 
     def round_instrument_requires_scroll(
-        self, group: InstrumentGroup, instrument: InstrumentId
+        self,
+        group: InstrumentGroup,
+        instrument: InstrumentId,
+        *,
+        used_instruments: Iterable[InstrumentId] = (),
     ) -> bool:
         """使用该仪器前是否必须先点击局内仪器列表的滚动条底部箭头。"""
         if not isinstance(group, InstrumentGroup):
@@ -339,17 +366,31 @@ class CalibrationProfile:
             raise ValueError(f"instrument 必须是 InstrumentId：{instrument!r}")
         if instrument not in group.instruments:
             raise ValueError(f"{instrument.value} 不属于 {group.value}")
-        return group.instruments.index(instrument) >= _ROUND_INSTRUMENT_TOP_ROWS
+        remaining: tuple[InstrumentId, ...] = _remaining_round_instruments(
+            group, used_instruments
+        )
+        if instrument not in remaining:
+            raise ValueError(f"{instrument.value} 已使用，当前剩余列表无该行")
+        return remaining.index(instrument) >= _ROUND_INSTRUMENT_TOP_ROWS
 
-    def round_instrument_uses_scrollbar(self, group: InstrumentGroup) -> bool:
-        """该组的局内仪器列表是否带滚动条（只有 6 件组需要/可以滚动）。
+    def round_instrument_uses_scrollbar(
+        self,
+        group: InstrumentGroup,
+        *,
+        used_instruments: Iterable[InstrumentId] = (),
+    ) -> bool:
+        """当前剩余仪器是否超过 5 行，需要/可以操作滚动条。
 
-        3 件组与 5 件组的 5 行以内内容直接铺满可见区、没有滚动条；此时不能点
-        滚动条列：点在列表空白处会被游戏当成点弹层外面而直接关闭仪器窗口。
+        初始 3/5 件组没有滚动条；6 件组初始有滚动条，用过仪器后剩余 5 行即按
+        无滚动条处理。此时不能点滚动条列：点在列表空白处会被游戏当成点弹层外面
+        而直接关闭仪器窗口。
         """
         if not isinstance(group, InstrumentGroup):
             raise ValueError(f"group 必须是 InstrumentGroup：{group!r}")
-        return len(group.instruments) > _ROUND_INSTRUMENT_TOP_ROWS
+        return (
+            len(_remaining_round_instruments(group, used_instruments))
+            > _ROUND_INSTRUMENT_TOP_ROWS
+        )
 
     def _validate_point(self, point: DesignPoint) -> None:
         if not isinstance(point, DesignPoint):

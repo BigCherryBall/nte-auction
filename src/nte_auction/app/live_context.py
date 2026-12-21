@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from nte_auction.domain.actions import InputReceipt
@@ -125,10 +126,16 @@ class ContextHand:
         return self._context
 
     def use_instrument(
-        self, attempt_id: str, instrument_id: InstrumentId
+        self,
+        attempt_id: str,
+        instrument_id: InstrumentId,
+        *,
+        used_instruments: Iterable[InstrumentId] = (),
     ) -> InputReceipt:
         receipt: InputReceipt = self._hand.use_instrument(  # type: ignore[attr-defined]
-            attempt_id, instrument_id
+            attempt_id,
+            instrument_id,
+            used_instruments=used_instruments,
         )
         if (
             isinstance(receipt, InputReceipt)

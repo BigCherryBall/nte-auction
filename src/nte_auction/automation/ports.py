@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -111,7 +111,11 @@ class HandPort(Protocol):
     def start_game(self, attempt_id: str) -> InputReceipt: ...
 
     def use_instrument(
-        self, attempt_id: str, instrument_id: InstrumentId
+        self,
+        attempt_id: str,
+        instrument_id: InstrumentId,
+        *,
+        used_instruments: Iterable[InstrumentId] = (),
     ) -> InputReceipt: ...
 
     def open_report(self, attempt_id: str) -> InputReceipt: ...

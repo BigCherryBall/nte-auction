@@ -11,6 +11,7 @@ from nte_auction.domain.enums import PageKind
 from nte_auction.domain.enums import InstrumentId
 from nte_auction.models.bidding import AssistantRole
 from nte_auction.models.contracts import FieldBuff
+from nte_auction.models.valuation.contracts import CellsAvg
 from nte_auction.perception.hud import ReadOnlyInterpreter
 from nte_auction.perception.observations import round_instrument_cards
 
@@ -118,6 +119,26 @@ class P7RealFixtureTests(unittest.TestCase):
         self.assertEqual(
             round_instrument_cards(read.tokens),
             (InstrumentId.LARGE_IDENTIFY,),
+        )
+
+    def test_round_three_nine_cell_average_info_is_parsed(self) -> None:
+        # 2026-12-21 R3 实机失败帧：UI 原文用中文数字“九格藏品”，旧解析只认
+        # 阿拉伯数字，导致 HUD 永远缺 info、在网格采样前反复重试；同时该帧
+        # 也证明 R3 实际被用的是“九格均价仪器”而不是目标“超级尺寸仪器”。
+        read = self.interpreter.interpret(_load("局内-第3回合-九格均价情报.png"))
+        self.assertIs(read.page.page, PageKind.AUCTION_ROUND)
+        self.assertEqual(read.page.round_no, 3)
+        self.assertIsNotNone(read.round_hud)
+        hud = read.round_hud
+        assert hud is not None
+        self.assertIn(
+            CellsAvg(cells=9, value=51372, is_public=False),
+            hud.infos,
+        )
+        self.assertFalse(any("平均价值情报缺少" in issue for issue in read.issues))
+        self.assertIn(
+            InstrumentId.NINE_CELL_AVERAGE,
+            round_instrument_cards(read.tokens),
         )
 
 

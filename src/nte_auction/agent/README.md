@@ -132,7 +132,7 @@ clock=None, instrument_group=None)`。P7 按 `RunConfig` 在构造时设置
 | `refill_instruments_in_open_panel` | 面板已开且底部是「一键补全」时→补全→确认 | 不再点卡片；调用方先确认按钮存在 |
 | `close_instrument_panel` | 点弹层右上角关闭 | 只读核对/失败清理用 |
 | `start_game` | 「开始匹配」→扣入场费「确认」 | 不等待匹配/加载；实际匹配实机约 15–30s |
-| `use_instrument` | 「仪器」→ 当前组对应行→「使用」；6 件组第 6 行先点底部箭头、前 5 行先点顶部箭头；3/5 件组直接点行 | 行的顺序=组枚举顺序；无滚动条的组（3/5 件）绝不点滚动条列，否则会关闭弹窗；无自动重试 |
+| `use_instrument` | 「仪器」→ 当前组**剩余未用列表**对应行→「使用」；已用仪器会从列表消失，按 `used_instruments` 扣减后重算行号；剩余 6 行且点第 6 行先点底部箭头、剩余 6 行点前 5 行先点顶部箭头；剩余≤5 行时直接点行 | 剩余行顺序=组枚举顺序去掉已用仪器；无滚动条的组/剩余≤5 行绝不点滚动条列，否则会关闭弹窗；无自动重试 |
 | `scroll_grid` | 顶/中/底三页定点（见 §6） | **不在 P2 `HandPort` 里**，P4 新增；P7 需接入采样编排 |
 | `flush_grid_scrollbar` | 快速点条轨中部 `(1888,505)` → 下箭头 `(1888,768)` → 上箭头 `(1888,218)` | 网格三连采样前的预滚，约 0.93s 内完成；只消掉首见藏品过场动画，不抓图、不判定 |
 | `clear_bid_amount` | `open_panel=True`：后面「出价」→「清空」；`open_panel=False`：只「清空」 | 是否先打开输入层由中枢通过显式参数传入；手不记忆面板状态，效果由眼睛确认 |
@@ -298,10 +298,10 @@ P3 夹具的“网格-中”是 10 行偏移，本实现中页取 8 行（参考
    实机点击。旧 `select_instrument_group`（2026-12-21 已删除）实机
    验证过高级泛用↔高级品鉴；SUPER_APPRAISAL/SUPREME 的生产选组未实机跑。购买路径
    仅做布局/流程实现与用户说明核对，**未实际付款购买**。
-   **同局后续回合**的局内仪器列表（已用行是否仍占原行、是否置灰/置顶/隐藏）未实机
-   核对；P4 的 `use_instrument` 仍按当前组固定顺序定位未使用仪器，自动化不应选择
-   已用仪器。若后续版本把已用行隐藏/重排，P7 必须在真实多回合中复核并在不能确认
-   时拒绝点击（当前标定版本仅覆盖已验证的单回合使用场景）。
+   **同局后续回合**的局内仪器列表已在 2026-12-21 R3 实机确认：已用仪器从列表
+   消失、剩余行按原顺序前移；`use_instrument` 已按 `used_instruments` 扣减后的
+   剩余列表定位（§11）。**6 件组用掉一件后剩 5 行时滚动条是否消失**尚无实机截图，
+   现按“剩余 >5 行才操作滚动条”推导，需在 6 件组多回合实机中复核。
    `open_report/close_report` 的坐标在早期实机单步验证；生产 `GameHand` 的完整
    报告往返未再单独跑一轮（同一 `GuardedInput` 点击路径和离线测试覆盖）。
 8. **全量实机回放不是自动整局**：P4 只完成人工监督下的单步/短序列验证；不声称
@@ -370,17 +370,42 @@ $env:PYTHONPATH='src'
   “一键补全”时先 `refill_instruments_in_open_panel` 补全主页当前组（即使不是配置
   目标组），确认后再通过 `scroll_instrument_group_list`→`select_instrument_group_row`
   →`activate_instrument_group(needs_purchase=...)` 切到目标组；只做一次确认。
-- `use_instrument` 仍不自动重试；P4 的“同局后续回合已用行是否重排”边界仍
-  由 P7 实机多回合核对。
+- `use_instrument` 仍不自动重试。P4 留下的“同局后续回合已用行是否重排”边界
+  已于 2026-12-21 R3 实机确认并修正（已用仪器隐藏、剩余行前移，见 §11）。
 - **最新 6 组/20 仪器导航（2026-12-20 18:xx 合入）**：`instrument_group_navigation`
   是唯一滚动+行点表：`GENERAL_BASIC` 滚到顶 +80 点 (200,300)；`GENERAL_ADVANCED`
   滚到底 -80 再上滚 +5 点 (200,300)；`APPRAISAL_ADVANCED`/`SUPER_APPRAISAL`/
   `SUPER_VALUATION`/`SUPREME` 滚到底 -80 后分别点 (200,300)/(200,440)/
   (200,636)/(200,790)。实时准备按该表分步滚动并核对目标行；旧
   `select_instrument_group`/`preview_instrument_group` 与 `group_scroll_plan` 已删除。
-  局内点选行继续严格按
+  （历史：当时）局内点选行按
    `InstrumentGroup.instruments` 的 JSON 顺序；高级泛用/高级品鉴（6 件）第 6 行先
    滚到底，前 5 行先点顶部箭头归零；至尊/超级品鉴/超级估值（5 件）与初级泛用
    （3 件）没有滚动条，**不点滚动条列**。`CALIBRATION_VERSION` 升为
    `2026-12-20.p7.3`。6 件组前 5 行顶部箭头新坐标尚未实机复测；5 件组修复路径
    已由逐步复现证据定位，并已于 21:45 实机验证成功（至尊 R1 超级鉴定仪器）。
+
+## 11. 2026-12-21 R3 实机修正：已用仪器隐藏导致选行前移
+
+- **实机现象**：至尊组配置 R1 超级鉴定、R2 超级品鉴、R3 超级尺寸；R1/R2 正常，
+  R3 点击后实际用了“九格均价仪器”（屏幕中央卡片与情报句均确认），并导致后续
+  HUD 解析失败（见 `perception/README.md`）。至尊组初始顺序为
+  `至尊鉴定 / 超级品鉴 / 超级尺寸 / 超级鉴定 / 九格均价`；R1 用掉第 4 行、R2 用掉
+  第 2 行后，列表里已用仪器消失，R3 实际剩余为 `至尊鉴定 / 超级尺寸 / 九格均价`。
+  旧实现按 `group.instruments.index(目标)` 固定取第 3 行 `(300,528)`，因此命中
+  九格均价；正确应为剩余列表第 2 行 `(300,395)`。
+- **修复**：
+  - `HandPort.use_instrument` / `ContextHand.use_instrument` 增加可选关键字
+    `used_instruments`（默认空，兼容旧调用）；`AutomationEngine` 在发送前传入
+    `frozenset(self._used_instruments)`，`ContextHand` 原样转发，`GameHand` 按
+    扣减已用仪器后的剩余列表定位行。
+  - `CalibrationProfile.round_instrument_point` / `round_instrument_requires_scroll`
+    / `round_instrument_uses_scrollbar` 接受 `used_instruments`；剩余≤5 行时不碰
+    滚动条列，剩余>5 行才按顶部/底部箭头流程。目标已使用时返回 `NOT_SENT`，不点击。
+  - 标定点/坐标未改；无滚动条的 5 件组仍只做“开列表→点行→使用”三击。
+- **验证**：临时 `HandRig` 用例确认 R3 场景点击 `(300,395)` 第 2 行；初始 R1 第 4 行
+  仍为 `(300,660)`；已用目标直接 `NOT_SENT`；6 件组初始第 6 行仍走底部箭头，剩 5 行
+  后目标第 5 行不再点滚动条。现有 `test_agent_hand` 等离线回归通过；上述映射临时
+  用例按《测试规范》未加入正式测试目录。
+- **待实机复核**：6 件组用掉一件后剩 5 行时滚动条是否随剩余行数消失，目前无截图
+  证据，按剩余行数判断；需在 6 件组多回合实机验证。本局 5 件组修复待用户重跑复测。

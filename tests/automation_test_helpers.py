@@ -649,7 +649,11 @@ class FakeAuctionWorld:
         return receipt
 
     def use_instrument(
-        self, attempt_id: str, instrument_id: InstrumentId
+        self,
+        attempt_id: str,
+        instrument_id: InstrumentId,
+        *,
+        used_instruments: object = (),
     ) -> InputReceipt:
         self._hand_guard("use_instrument")
         receipt: InputReceipt = self._receipt(

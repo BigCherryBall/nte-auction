@@ -62,7 +62,11 @@ class _RecordingHand:
         return _receipt(attempt_id, kind, DispatchStatus.SENT, target)
 
     def use_instrument(
-        self, attempt_id: str, instrument_id: InstrumentId
+        self,
+        attempt_id: str,
+        instrument_id: InstrumentId,
+        *,
+        used_instruments: object = (),
     ) -> InputReceipt:
         self.calls.append(("use_instrument", attempt_id, instrument_id))
         if self.raise_on_use:

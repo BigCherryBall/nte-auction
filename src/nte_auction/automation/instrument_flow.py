@@ -93,7 +93,11 @@ class InstrumentFlowMixin:
         hand_error: str | None = None
         receipt: InputReceipt | None = None
         try:
-            receipt = self._hand.use_instrument(attempt_id, instrument_id)
+            receipt = self._hand.use_instrument(
+                attempt_id,
+                instrument_id,
+                used_instruments=frozenset(self._used_instruments),
+            )
         except Exception as exc:
             hand_error = f"{type(exc).__name__}: {exc}"
         if receipt is None:

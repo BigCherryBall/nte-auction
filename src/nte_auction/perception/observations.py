@@ -64,6 +64,22 @@ _QUALITY_BY_CHAR: dict[str, Quality] = {
 _QUALITY_COLOR_RE: re.Pattern[str] = re.compile(r"[白绿蓝紫金红]色")
 _INFO_VALUE_KEYWORDS: tuple[str, ...] = ("总件数", "总数量", "平均价值", "总额", "所占格数")
 _AMOUNT_LITERAL_RE: re.Pattern[str] = re.compile(r"^(?:\d{1,3}(?:,\d{3})+|\d+)$")
+_CHINESE_CELL_COUNTS: dict[str, int] = {
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+}
+_CELL_COUNT_RE: re.Pattern[str] = re.compile(
+    r"(?:(\d{1,2})|([一二两三四五六七八九十]))格藏品"
+)
 _INFO_HEADER_MIN_HEIGHT: int = 30
 _KNOWN_HEADER_TEXTS: frozenset[str] = frozenset(
     {item.value for item in InstrumentId}
@@ -533,11 +549,17 @@ def parse_info_statement(text: str, *, is_public: bool) -> InfoObservation | Non
     body: str = compact[start:]
     value: int = _extract_statement_value(body)
     qualities: tuple[Quality, ...] = _extract_qualities(body)
-    cells_match: re.Match[str] | None = re.search(r"(\d{1,2})格藏品", body)
+    cells_match: re.Match[str] | None = _CELL_COUNT_RE.search(body)
 
     if "平均价值" in body:
         if cells_match is not None:
-            return CellsAvg(cells=int(cells_match.group(1)), value=value, is_public=is_public)
+            digits: str | None = cells_match.group(1)
+            cells: int = (
+                int(digits)
+                if digits is not None
+                else _CHINESE_CELL_COUNTS[cells_match.group(2)]
+            )
+            return CellsAvg(cells=cells, value=value, is_public=is_public)
         if len(qualities) == 1:
             return TierAvg(quality=qualities[0], value=value, is_public=is_public)
         raise ValueError(f"平均价值情报缺少唯一品质或格数：{body}")
