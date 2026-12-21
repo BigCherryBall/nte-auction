@@ -166,7 +166,7 @@ class NavigationAndSetupTest(unittest.TestCase):
                 self.assertIsNotNone(receipt.error)
                 self.assertEqual(rig.driver.events, [])
 
-    def test_start_game_sequence_and_round_context(self) -> None:
+    def test_start_game_sequence_and_stateless_round(self) -> None:
         rig: HandRig = make_hand()
         receipt = rig.hand.start_game(_attempt(0, 1, ActionKind.START_GAME))
         self.assertIs(receipt.dispatch_status, DispatchStatus.SENT)
@@ -178,9 +178,9 @@ class NavigationAndSetupTest(unittest.TestCase):
                 rig.clicked(DEFAULT_CALIBRATION.target(UiTarget.DIALOG_CONFIRM)),
             ],
         )
-        # start_game 成功后，未带 -rN-aXXXX- 的 attempt_id 也以第 1 回合为上下文。
+        # 手不维护隐式回合上下文：不符合 attempt_id 约定时回执 round_no 为 0。
         followup = rig.hand.open_report("standalone-report")
-        self.assertEqual(followup.round_no, 1)
+        self.assertEqual(followup.round_no, 0)
 
     def test_select_group_failure_does_not_update_instrument_group(self) -> None:
         rig: HandRig = make_hand(group=InstrumentGroup.SUPREME)

@@ -7,10 +7,10 @@
 重要安全语义：
 - 每个原语发送前都重新过 ``WindowGuard``；前台不是游戏、窗口/进程身份改变、
   客户区尺寸与标定不符、DPI 感知不可用时绝不发送输入；
-- 不可撤销的 ``submit_bid`` / ``confirm_exit`` 等只发送一次确认点击；中途失败
-  返回 ``UNCERTAIN`` 而不是重试；
-- 出价面板的“打开一次”状态只用于避免在已打开面板上重复点后面的「出价」按钮；
-  面板是否真的显示、金额是否一致仍由眼睛/中枢确认。
+- 手不维护页面/回合/出价面板状态，也不做重复提交锁；``submit_bid`` /
+  ``confirm_exit`` 等固定动作只发送本动作的点击，是否重试、是否满足前置条件
+  由中枢依据眼睛确认与动作账本决定；
+- 动作中途失败返回 ``UNCERTAIN`` 而不是重试。
 """
 
 from __future__ import annotations
@@ -76,7 +76,6 @@ class GameHand:
         driver: InputDriver | None = None,
         clock: _HandClock | None = None,
         instrument_group: InstrumentGroup | None = None,
-        initial_round: int = 0,
     ) -> None:
         if not isinstance(calibration, CalibrationProfile):
             raise ValueError("calibration 必须是 CalibrationProfile")
@@ -84,12 +83,6 @@ class GameHand:
             instrument_group, InstrumentGroup
         ):
             raise ValueError("instrument_group 必须是 InstrumentGroup 或 None")
-        if (
-            not isinstance(initial_round, int)
-            or isinstance(initial_round, bool)
-            or not 0 <= initial_round <= 6
-        ):
-            raise ValueError("initial_round 必须在 0..6")
         effective_clock: _HandClock = clock if clock is not None else SystemClock()
         effective_guard: WindowGuard
         if guard is None:
@@ -117,13 +110,6 @@ class GameHand:
             clock=effective_clock,
         )
         self._instrument_group: InstrumentGroup | None = instrument_group
-        self._round_context: int = initial_round
-        self._bid_panel_open: bool = False
-        self._bid_panel_round: int = -1
-        self._entered_amount: int = 0
-        self._entered_round: int = -1
-        self._submitted_rounds: set[int] = set()
-        self._confirmed_exit_rounds: set[int] = set()
 
     # ── 只读上下文/绑定 ──────────────────────────────────────────────────────
     @property
@@ -152,22 +138,13 @@ class GameHand:
             raise ValueError("group 必须是 InstrumentGroup")
         self._instrument_group = group
 
-    def set_round_context(self, round_no: int) -> None:
-        """没有 ``-rN-aXXXX-`` attempt_id 时使用的回合上下文。"""
-        if (
-            not isinstance(round_no, int)
-            or isinstance(round_no, bool)
-            or not 0 <= round_no <= 6
-        ):
-            raise ValueError("round_no 必须在 0..6")
-        self._round_context = round_no
-
     def _round_for(self, attempt_id: str) -> int:
-        # 自动化中枢生成的 attempt_id 形如 run-g1-r2-a0007-enter_bid_amount。
+        # 自动化中枢生成的 attempt_id 形如 run-g1-r2-a0007-enter_bid_amount；
+        # 不符合该格式时回执 round_no 记为 0（局外/未知），不维护隐式回合状态。
         matches: list[str] = _ATTEMPT_ROUND_RE.findall(attempt_id)
         if matches:
             return int(matches[-1])
-        return self._round_context
+        return 0
 
     def _begin(
         self, attempt_id: str, action: ActionKind, target: str
@@ -204,12 +181,6 @@ class GameHand:
 
     def _click_target(self, run: ActionRun, target: UiTarget) -> bool:
         return run.click(self._calibration.target(target))
-
-    def _reset_bid_state(self) -> None:
-        self._bid_panel_open = False
-        self._bid_panel_round = -1
-        self._entered_amount = 0
-        self._entered_round = -1
 
     # ── 导航/准备 ───────────────────────────────────────────────────────────
     def open_auction_home(self, attempt_id: str) -> InputReceipt:
@@ -464,15 +435,7 @@ class GameHand:
         run.pause(0.95)
         self._click_target(run, UiTarget.DIALOG_CONFIRM)
         run.pause(0.5)
-        receipt: InputReceipt = run.finish()
-        if receipt.dispatch_status is not DispatchStatus.NOT_SENT:
-            # 开始匹配已发出（含 UNCERTAIN）即进入新一局事务：清掉上一局的
-            # 同回合一次性锁，否则下一局会被旧回合锁安全但无谓地拒绝。
-            self._reset_bid_state()
-            self._submitted_rounds.clear()
-            self._confirmed_exit_rounds.clear()
-            self._round_context = 1
-        return receipt
+        return run.finish()
 
     # ── 只读核对辅助（P7）：打开/滚动/关闭仪器组弹层；不点组、不购买、不补全 ──
     def open_instrument_panel(self, attempt_id: str) -> InputReceipt:
@@ -630,14 +593,6 @@ class GameHand:
         return run.finish()
 
     def open_exit_confirm(self, attempt_id: str) -> InputReceipt:
-        round_no: int = self._round_for(attempt_id)
-        if round_no in self._confirmed_exit_rounds:
-            return self._refused(
-                attempt_id,
-                ActionKind.OPEN_EXIT_CONFIRM,
-                "round_exit",
-                "本回合的退出确认已经发出过，不重复打开/确认退出",
-            )
         run: ActionRun = self._begin(
             attempt_id, ActionKind.OPEN_EXIT_CONFIRM, "round_exit"
         )
@@ -646,63 +601,40 @@ class GameHand:
         return run.finish()
 
     def confirm_exit(self, attempt_id: str) -> InputReceipt:
-        round_no: int = self._round_for(attempt_id)
-        if round_no in self._confirmed_exit_rounds:
-            return self._refused(
-                attempt_id,
-                ActionKind.CONFIRM_EXIT,
-                "exit_confirm",
-                "本回合的退出确认已经发出过；手不重复点击确认退出",
-            )
         run: ActionRun = self._begin(
             attempt_id, ActionKind.CONFIRM_EXIT, "exit_confirm"
         )
         self._click_target(run, UiTarget.DIALOG_CONFIRM)
         run.pause(0.8)
-        receipt: InputReceipt = run.finish()
-        if receipt.dispatch_status is not DispatchStatus.NOT_SENT:
-            self._confirmed_exit_rounds.add(round_no)
-            self._reset_bid_state()
-            self._round_context = 0
-        return receipt
+        return run.finish()
 
     # ── 出价 ────────────────────────────────────────────────────────────────
-    def clear_bid_amount(self, attempt_id: str) -> InputReceipt:
-        """确保出价输入层已打开并点「清空」。
+    def clear_bid_amount(
+        self, attempt_id: str, *, open_panel: bool
+    ) -> InputReceipt:
+        """点「清空」；``open_panel=True`` 时先点「出价」打开输入层。
 
-        中枢首次调用时输入层尚未打开（正常回合页）；若金额回读不一致重试，输入层
-        仍开着，后续调用只点「清空」，不在遮罩下重复点「出价」。
+        是否已打开输入层由中枢决定并通过 ``open_panel`` 显式传入：首次尝试
+        ``open_panel=True``（出价→清空）；金额回读不一致重试时输入层仍开着，
+        ``open_panel=False`` 只点「清空」，避免在遮罩下重复点「出价」。
+        手不记忆面板状态，也不判断页面是否满足前置条件。
         """
-        round_no: int = self._round_for(attempt_id)
-        if round_no in self._submitted_rounds:
+        if not isinstance(open_panel, bool):
             return self._refused(
                 attempt_id,
                 ActionKind.CLEAR_BID_AMOUNT,
                 "bid_amount",
-                "本回合的出价提交已经发出过，不再打开/清空出价面板",
+                f"open_panel 必须是 bool：{open_panel!r}",
             )
         run: ActionRun = self._begin(
             attempt_id, ActionKind.CLEAR_BID_AMOUNT, "bid_amount"
         )
-        panel_known_open: bool = (
-            self._bid_panel_open and self._bid_panel_round == round_no
-        )
-        if not panel_known_open:
+        if open_panel:
             self._click_target(run, UiTarget.ROUND_BID_BUTTON)
             run.pause(0.8)
         self._click_target(run, UiTarget.BID_CLEAR_BUTTON)
         run.pause(0.5)
-        receipt: InputReceipt = run.finish()
-        if receipt.dispatch_status is DispatchStatus.SENT:
-            # 只有整条“打开+清空”SENT 才把面板记为可输入状态；首击 UNCERTAIN
-            # 或清空失败后都不允许 enter/submit，避免向尚未确认的面板盲点。
-            self._bid_panel_open = True
-            self._bid_panel_round = round_no
-            self._entered_amount = 0
-            self._entered_round = -1
-        else:
-            self._reset_bid_state()
-        return receipt
+        return run.finish()
 
     def enter_bid_amount(self, attempt_id: str, amount: int) -> InputReceipt:
         target: str = (
@@ -724,21 +656,6 @@ class GameHand:
                 f"金额位数 {len(digits)} 超过当前标定的输入位数上限 "
                 f"{self._calibration.max_bid_digits}",
             )
-        round_no: int = self._round_for(attempt_id)
-        if round_no in self._submitted_rounds:
-            return self._refused(
-                attempt_id,
-                ActionKind.ENTER_BID_AMOUNT,
-                target,
-                "本回合的出价提交已经发出过，不再输入金额",
-            )
-        if not (self._bid_panel_open and self._bid_panel_round == round_no):
-            return self._refused(
-                attempt_id,
-                ActionKind.ENTER_BID_AMOUNT,
-                target,
-                "出价输入层未处于已打开状态；必须先 clear_bid_amount 成功后再输入",
-            )
         run: ActionRun = self._begin(
             attempt_id, ActionKind.ENTER_BID_AMOUNT, target
         )
@@ -746,48 +663,26 @@ class GameHand:
             run.click(self._calibration.digit_point(digit))
             run.pause(0.13)
         run.pause(0.35)
-        receipt: InputReceipt = run.finish()
-        if receipt.dispatch_status is DispatchStatus.SENT:
-            self._entered_amount = amount
-            self._entered_round = round_no
-        return receipt
+        return run.finish()
 
-    def submit_bid(self, attempt_id: str) -> InputReceipt:
-        """金额已由中枢回读确认后，点击一次「确认出价」；绝不重试。"""
-        round_no: int = self._round_for(attempt_id)
-        if round_no in self._submitted_rounds:
+    def submit_bid(self, attempt_id: str, amount: int) -> InputReceipt:
+        """点一次「确认出价」；``amount`` 仅作为回执 target，不做面板/金额前置判断。"""
+        target: str = (
+            str(amount) if isinstance(amount, int) and not isinstance(amount, bool) else "invalid_amount"
+        )
+        if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
             return self._refused(
                 attempt_id,
                 ActionKind.SUBMIT_BID,
-                "bid_confirm",
-                "本回合的出价提交已经发出过；手绝不重复点击确认出价",
+                target,
+                f"出价金额必须是正整数：{amount!r}",
             )
-        if not (self._bid_panel_open and self._bid_panel_round == round_no):
-            return self._refused(
-                attempt_id,
-                ActionKind.SUBMIT_BID,
-                "bid_confirm",
-                "出价输入层未处于已打开状态，拒绝盲点「确认出价」",
-            )
-        if self._entered_round != round_no or self._entered_amount <= 0:
-            return self._refused(
-                attempt_id,
-                ActionKind.SUBMIT_BID,
-                "bid_confirm",
-                "本回合尚未成功输入正数出价金额，拒绝盲点「确认出价」",
-            )
-        target: str = str(self._entered_amount)
         run: ActionRun = self._begin(
-            attempt_id, ActionKind.SUBMIT_BID, target
+            attempt_id, ActionKind.SUBMIT_BID, str(amount)
         )
         self._click_target(run, UiTarget.BID_CONFIRM_BUTTON)
         run.pause(0.5)
-        receipt: InputReceipt = run.finish()
-        if receipt.dispatch_status is not DispatchStatus.NOT_SENT:
-            # 确认点击已发出：输入层会关闭/提交；不论效果是否被眼睛确认，手都不重试。
-            self._submitted_rounds.add(round_no)
-            self._reset_bid_state()
-        return receipt
+        return run.finish()
 
     # ── 结算/网格 ───────────────────────────────────────────────────────────
     def leave_settlement(self, attempt_id: str) -> InputReceipt:
@@ -803,11 +698,7 @@ class GameHand:
         run.pause(1.2)
         self._click_target(run, UiTarget.SETTLEMENT_EXIT_BUTTON)
         run.pause(0.7)
-        receipt: InputReceipt = run.finish()
-        if receipt.dispatch_status is not DispatchStatus.NOT_SENT:
-            self._reset_bid_state()
-            self._round_context = 0
-        return receipt
+        return run.finish()
 
     def skip_settlement_animation(self, attempt_id: str) -> InputReceipt:
         """结算页先“跳过动画”以尽快露出最终 HUD/网格；不点退出，不离开结算页。"""

@@ -233,7 +233,9 @@ class BidFlowMixin:
                 ActionKind.CLEAR_BID_AMOUNT, round_no
             )
             try:
-                clear_receipt: InputReceipt = self._hand.clear_bid_amount(clear_id)
+                clear_receipt: InputReceipt = self._hand.clear_bid_amount(
+                    clear_id, open_panel=(attempt_index == 0)
+                )
             except Exception as exc:
                 raise _AutomationAbort(
                     RunEndReason.AMOUNT_VERIFY_FAILED,
@@ -250,6 +252,11 @@ class BidFlowMixin:
                 raise _AutomationAbort(
                     RunEndReason.BID_NOT_SENT,
                     "清空金额未发送；不继续输入或提交",
+                )
+            if clear_receipt.dispatch_status is DispatchStatus.UNCERTAIN:
+                raise _AutomationAbort(
+                    RunEndReason.AMOUNT_VERIFY_FAILED,
+                    "清空金额发送状态不确定；不继续输入或提交",
                 )
             self._checkpoint()
             enter_id: str = self._new_attempt_id(
@@ -276,6 +283,8 @@ class BidFlowMixin:
                     RunEndReason.BID_NOT_SENT,
                     "输入金额未发送；不提交",
                 )
+            # 输入金额为 SENT/UNCERTAIN 都交给眼睛回读精确金额确认；只有回读与
+            # final_bid 完全一致才进入提交，金额不对则由上面的重试/中止处理。
             self._enter_round(
                 RoundState.VERIFY_AMOUNT,
                 f"第 {round_no} 回合：提交前回读金额",
@@ -360,7 +369,7 @@ class BidFlowMixin:
         hand_error: str | None = None
         receipt: InputReceipt | None = None
         try:
-            receipt = self._hand.submit_bid(attempt_id)
+            receipt = self._hand.submit_bid(attempt_id, final_bid)
         except Exception as exc:
             hand_error = f"{type(exc).__name__}: {exc}"
         if receipt is None:

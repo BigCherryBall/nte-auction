@@ -177,16 +177,22 @@ class ContextHand:
     def confirm_exit(self, attempt_id: str) -> InputReceipt:
         return self._hand.confirm_exit(attempt_id)  # type: ignore[attr-defined]
 
-    def clear_bid_amount(self, attempt_id: str) -> InputReceipt:
-        return self._hand.clear_bid_amount(attempt_id)  # type: ignore[attr-defined]
+    def clear_bid_amount(
+        self, attempt_id: str, *, open_panel: bool
+    ) -> InputReceipt:
+        return self._hand.clear_bid_amount(  # type: ignore[attr-defined]
+            attempt_id, open_panel=open_panel
+        )
 
     def enter_bid_amount(self, attempt_id: str, amount: int) -> InputReceipt:
         return self._hand.enter_bid_amount(  # type: ignore[attr-defined]
             attempt_id, amount
         )
 
-    def submit_bid(self, attempt_id: str) -> InputReceipt:
-        return self._hand.submit_bid(attempt_id)  # type: ignore[attr-defined]
+    def submit_bid(self, attempt_id: str, amount: int) -> InputReceipt:
+        return self._hand.submit_bid(  # type: ignore[attr-defined]
+            attempt_id, amount
+        )
 
     def leave_settlement(self, attempt_id: str) -> InputReceipt:
         return self._hand.leave_settlement(attempt_id)  # type: ignore[attr-defined]

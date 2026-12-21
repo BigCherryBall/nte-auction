@@ -115,14 +115,16 @@ class _RecordingHand:
     def confirm_exit(self, attempt_id: str) -> InputReceipt:
         return self._return("confirm_exit", attempt_id)
 
-    def clear_bid_amount(self, attempt_id: str) -> InputReceipt:
+    def clear_bid_amount(
+        self, attempt_id: str, *, open_panel: bool
+    ) -> InputReceipt:
         return self._return("clear_bid", attempt_id)
 
     def enter_bid_amount(self, attempt_id: str, amount: int) -> InputReceipt:
         return self._return("enter_bid", attempt_id, str(amount))
 
-    def submit_bid(self, attempt_id: str) -> InputReceipt:
-        return self._return("submit_bid", attempt_id)
+    def submit_bid(self, attempt_id: str, amount: int) -> InputReceipt:
+        return self._return("submit_bid", attempt_id, str(amount))
 
     def leave_settlement(self, attempt_id: str) -> InputReceipt:
         return self._return("leave", attempt_id)
@@ -226,8 +228,10 @@ class ContextHandTests(unittest.TestCase):
         self.assertIs(receipt.action, ActionKind.ENTER_BID_AMOUNT)
         self.assertEqual(receipt.target, "123456")
         self.assertEqual(context.evidence_for(1), None)
-        wrapper.clear_bid_amount("run-g1-r1-a0003-clear_bid_amount")
-        wrapper.submit_bid("run-g1-r1-a0004-submit_bid")
+        wrapper.clear_bid_amount(
+            "run-g1-r1-a0003-clear_bid_amount", open_panel=True
+        )
+        wrapper.submit_bid("run-g1-r1-a0004-submit_bid", 123456)
         wrapper.confirm_exit("run-g1-r1-a0005-confirm_exit")
         self.assertEqual(
             [name for name, _attempt, _target in hand.calls],

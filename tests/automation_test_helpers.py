@@ -742,7 +742,9 @@ class FakeAuctionWorld:
         self._after_side_effect("confirm_exit")
         return receipt
 
-    def clear_bid_amount(self, attempt_id: str) -> InputReceipt:
+    def clear_bid_amount(
+        self, attempt_id: str, *, open_panel: bool
+    ) -> InputReceipt:
         self._hand_guard("clear_bid_amount")
         receipt: InputReceipt = self._receipt(
             attempt_id,
@@ -768,12 +770,12 @@ class FakeAuctionWorld:
         self._after_side_effect("enter_bid_amount")
         return receipt
 
-    def submit_bid(self, attempt_id: str) -> InputReceipt:
+    def submit_bid(self, attempt_id: str, amount: int) -> InputReceipt:
         self._hand_guard("submit_bid")
         receipt: InputReceipt = self._receipt(
             attempt_id,
             ActionKind.SUBMIT_BID,
-            str(self.bid_amount),
+            str(amount),
             self.current_round,
         )
         if receipt.dispatch_status is not DispatchStatus.NOT_SENT:
