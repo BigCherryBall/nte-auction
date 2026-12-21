@@ -7,7 +7,6 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -67,21 +66,7 @@ class ApplicationPathsTests(unittest.TestCase):
             self.assertTrue(paths.data_dir.is_dir())
             self.assertTrue(paths.ledger_path.parent.is_dir())
             self.assertFalse(paths.database_path.exists())
-
-    def test_debug_mode_marker_and_env_override(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            paths = ApplicationPaths.for_runtime_dir(Path(tmp))
-            with patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("NTE_AUCTION_DEBUG", None)
-                self.assertFalse(paths.debug_mode_enabled())
-                paths.debug_mode_marker.parent.mkdir(parents=True, exist_ok=True)
-                paths.debug_mode_marker.write_text("on", encoding="utf-8")
-                self.assertTrue(paths.debug_mode_enabled())
-                self.assertEqual(paths.grid_debug_dir, paths.data_dir / "debug_grid")
-                os.environ["NTE_AUCTION_DEBUG"] = "0"
-                self.assertFalse(paths.debug_mode_enabled())
-                os.environ["NTE_AUCTION_DEBUG"] = "1"
-                self.assertTrue(paths.debug_mode_enabled())
+            self.assertEqual(paths.grid_debug_dir, paths.data_dir / "debug_grid")
 
 
 class SelfCheckTests(unittest.TestCase):
@@ -158,12 +143,13 @@ class SelfCheckTests(unittest.TestCase):
                 run_self_check(paths, output_path="bad")  # type: ignore[arg-type]
 
 
-class SelfTestArgumentTests(unittest.TestCase):
-    def test_parse_self_test(self) -> None:
-        from nte_auction.ui.entry import _parse_self_test
+class EntryArgumentTests(unittest.TestCase):
+    def test_parse_entry_flags(self) -> None:
+        from nte_auction.ui.entry import _parse_debug_flag, _parse_self_test
 
         self.assertIsNone(_parse_self_test(["nte-auction.exe"]))
         self.assertIsNone(_parse_self_test(["nte-auction.exe", "--other"]))
+        self.assertIsNone(_parse_self_test(["nte-auction.exe", "--debug"]))
         flag = _parse_self_test(["nte-auction.exe", "--self-test"])
         self.assertIsNotNone(flag)
         if flag is not None:
@@ -185,6 +171,17 @@ class SelfTestArgumentTests(unittest.TestCase):
             _parse_self_test(["nte-auction.exe", "--self-test", "--bogus"])
         with self.assertRaisesRegex(ValueError, "需要一个 JSON"):
             _parse_self_test(["nte-auction.exe", "--self-test", "--self-test-output"])
+
+        # debug 仅由显式 --debug 开启；该参数不传给 QApplication。
+        self.assertEqual(_parse_debug_flag(["nte-auction.exe"]), (False, ["nte-auction.exe"]))
+        self.assertEqual(
+            _parse_debug_flag(["nte-auction.exe", "--debug"]),
+            (True, ["nte-auction.exe"]),
+        )
+        self.assertEqual(
+            _parse_debug_flag(["nte-auction.exe", "--debug", "--other"]),
+            (True, ["nte-auction.exe", "--other"]),
+        )
 
 
 if __name__ == "__main__":

@@ -295,12 +295,20 @@ $env:PYTHONPATH='src'
   不裁剪；非该尺寸抓屏前失败）。用仪器确认前先等效果动画落地（`instrument_flow.py`
   的 3.5s settle，防止初始 HUD 仍是旧估价）。`天黑了` R2+ 的彩色名次药丸读取见
   perception §11.2。
-- **全局调试模式**：`data/debug_mode` 文件存在（或 `NTE_AUCTION_DEBUG=1`）时，
-  `RealRunSessionFactory` 把 `data/debug_grid` 传给 `GameEye`；每次回合/结算网格
+- **调试模式（仅 `--debug` 开启）**：桌面入口带 `--debug`（`python -m nte_auction --debug`
+  或 exe 加 `--debug`）时，`ui.entry` 置进程级全局变量 `paths.DEBUG_MODE=True`，
+  `RealRunSessionFactory` 据此把 `data/debug_grid` 传给 `GameEye`；**不带 `--debug`
+  即关闭**，不写调试图。不再读取 `data/debug_mode` 标记文件，也不读
+  `NTE_AUCTION_DEBUG` 环境变量。
+  开启后每次回合/结算网格
   完成（无论对账是否通过）都会保存纯网格三页采样（每页 `GRID_VIEW_BOX` 10 行裁切）、
   25 行 `stitched.png`（`GRID_STITCHED_BOX` 566×1410）与 `meta.json`（`pages` 只含
   `index/role/sampled_rows/frame_id`，另含识别/对账）；保存失败只记日志，不影响运行。
-  删除标记文件即关闭。手动采样可用独立脚本 `scripts/grid_sample_debug.py`（直接调用
+  `meta.json` 的 `items[]` 始终同时带 `pos` / `display` 两个键，但两者**互斥**：
+  只有一个非 `null`、另一个为 `null`。非空值为 `{"row": r, "col": c}`（0 基）：
+  有轮廓时 `pos` 是占位左上角、`display=null`、`shape=[rows, cols]`；1×1 品质彩格时
+  `pos=null`、`display` 是彩格所在格、`shape=null`（真实轮廓未知）。手动采样可用
+  独立脚本 `scripts/grid_sample_debug.py`（直接调用
   `merge_grid_pages` 做固定切片直拼 566×1410，无偏移自检/numpy/重复识别；见 P7 报告
   §5.9）。
 - 网格合并（2026-12-20 23:xx 简化）：`read_round`/`read_settlement` 调

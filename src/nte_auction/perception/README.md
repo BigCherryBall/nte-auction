@@ -295,6 +295,14 @@ merge_grid_pages(pages, *, system_estimate, buff, frame_ids=(), round_no=0,
   - 灰色轮廓（品质未知）：`pos + shape`；
   - 彩色但身份未知：`pos + shape + quality`；
   - 1×1 彩色无图标（`no_shape=True`）：`display + quality`（不冒充 1×1 藏品）；
+- debug JSON 的位置键为 `pos` / `display`，两者**语义互斥**：两个键始终都输出，
+  但只有一个非 `null`、另一个为 `null`。非空值均为 `{"row": r, "col": c}` 的
+  **0 基网格坐标**（`row+1`/`col+1` 即 1 基）：
+  - 轮廓已知：`pos` 是占位矩形左上角、`display=null`，`shape=[rows, cols]`；
+  - 仅 1×1 品质彩格：`pos=null`、`display` 是彩格所在格，`shape=None`
+    （真实轮廓/左上角未知）。
+  同一项的 `pos` 与 `display` 不会同时非空；统一由 `grid_item_debug_dict` 生成。
+  旧的 `row/col`/`anchor` 字段已移除。
 - 令 `complete=False` 的结构问题：`truncated=True`（不输出该块，记 issue 并跳过）、
   越界/尺寸超过 5×5、`no_shape=True` 但非 1×1、颜色文字不可识别、形状已知藏品的轮廓
   重叠（重叠区域按 `INCOMPLETE` 保守对账）。
@@ -316,7 +324,9 @@ merge_grid_pages(pages, *, system_estimate, buff, frame_ids=(), round_no=0,
 - 已确认身份 → 图鉴 `value`；
 - 有 shape+quality → 同品质同形状图鉴最低价；
 - 只有 shape（灰轮廓）→ 同形状任意品质最低价；
-- 只有 quality（display）→ 该品质全图鉴最低价；
+- 只有 quality（display，1×1 品质彩格）→ 同品质 **1×1** 图鉴最低价，不是该品质
+  全形状最低价（2026-12-21 R2 实测：2 个红色彩格各 50,000，不是 29,977；
+  差额 40,046 正来自旧口径）。`display` 仍不冒充已知形状的 1×1 藏品；
 - 无值可算 → 计入 `uncounted`，状态 `INCOMPLETE`。
 `PURPLE_DOUBLE` 紫色 ×2、`GOLD_DOUBLE` 金色 ×2，其它 buff 不加成。
 `lower_bound=known_value+unknown_value`；`delta=system_estimate-lower_bound`（有符号）。
@@ -524,7 +534,7 @@ P4 实机采集截图在 `tests/fixtures/p4_extra/`（21 张 1920×1080 客户�
 - `observations`: `INSTRUMENT_UI_LABELS`, `instrument_id_from_ui_text`（P4 仪器
   文案→枚举显式映射）；`RoundOverlay` 等页面枚举由 `page` 导出。
 - `grid`: `merge_grid_pages`（唯一合并入口）, `reconcile_grid`,
-  `grid_items_from_recognized`, `GridCaptureError`, `GridCaptureResult`,
+  `grid_items_from_recognized`, `grid_item_debug_dict`, `GridCaptureError`, `GridCaptureResult`,
   `GridItemConversion`, `GridPageObservation`, `GridPageRole`, `GridReconciliation`,
   `GridReconciliationStatus`, `RecognizedBlock`；常量 `GRID_ORIGIN_X`, `GRID_ORIGIN_Y`,
   `GRID_CELL_SIZE`, `GRID_VIEW_BOX`, `GRID_STITCHED_BOX`, `GRID_CANVAS_SIZE`,

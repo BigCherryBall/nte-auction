@@ -6,10 +6,13 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+# 进程级调试模式开关：仅桌面入口解析到命令行 `--debug` 时置 True，默认关闭。
+# 仅控制网格调试图/meta JSON 是否落盘，不改变识别、对账或出价判定。
+DEBUG_MODE: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,23 +80,6 @@ class ApplicationPaths:
 
     # ------------------------------------------------------------------ 调试模式
     @property
-    def debug_mode_marker(self) -> Path:
-        """运行目录级的全局调试开关文件（存在即开启，删除即关闭）。"""
-        return self.data_dir / "debug_mode"
-
-    @property
     def grid_debug_dir(self) -> Path:
-        """调试模式保存纯网格采样图/拼接图/对齐元数据的目录。"""
+        """调试模式保存纯网格采样图/拼接图/识别元数据的目录（仅 ``--debug`` 时写入）。"""
         return self.data_dir / "debug_grid"
-
-    def debug_mode_enabled(self) -> bool:
-        """是否处于全局调试模式。
-
-        优先读环境变量 ``NTE_AUCTION_DEBUG``（1/true/yes/on 开，0/false/no/off 关，
-        用于临时覆盖）；否则看 ``data/debug_mode`` 标记文件是否存在。调试模式目前
-        只控制网格采样图落盘，不改变任何识别/对账/出价判定。
-        """
-        env_text: str | None = os.environ.get("NTE_AUCTION_DEBUG")
-        if env_text is not None:
-            return env_text.strip().lower() in {"1", "true", "yes", "on"}
-        return self.debug_mode_marker.is_file()

@@ -17,7 +17,9 @@
 - 已知身份：图鉴 ``value``；``GOLD_DOUBLE`` 时金色 ×2，``PURPLE_DOUBLE`` 时紫色 ×2；
 - 只有形状+品质：同品质同形状最低价（再按品质应用倍率）；
 - 只有形状（灰轮廓）：同形状任意品质最低价（品质未知，不应用倍率）；
-- 只有品质（display 展示格）：该品质全图鉴最低价（再按品质应用倍率）；
+- 只有品质（display 展示格，画面占位 1×1）：同品质 **1×1** 藏品最低价
+  （再按品质应用倍率）；不是该品质所有形状的最低价。实测红色彩格按
+  50,000/格计，而红色全形状最低价是 29,977；
 - 无可算值：跳过并记录，令对账状态为 ``INCOMPLETE``（不精确对账）。
 """
 
@@ -94,6 +96,7 @@ GRID_STITCHED_BOX: tuple[int, int, int, int] = (1313, 212, 1879, 1622)
 GRID_CANVAS_SIZE: tuple[int, int] = (1920, 1622)
 
 LOW_CONFIDENCE_IDENTITY_SCORE: float = 0.65  # 低于此分的已匹配身份只记 issue，不静默丢弃
+_DISPLAY_CELL_SHAPE: GridShape = GridShape(rows=1, cols=1)
 
 
 # ── 错误、枚举与数据模型 ──────────────────────────────────────────────────────
@@ -683,7 +686,15 @@ def _value_single_item(
             reason=f"shape(rows={item.shape.rows},cols={item.shape.cols}) 无图鉴候选",
         )
     if item.quality is not Quality.UNKNOWN:
-        quality_only_result: MinValueResult = bridge.min_value_quality(item.quality)
+        # 1×1 品质彩格只揭示了“品质 + 一个 1×1 展示格”：游戏“当前估价”
+        # 按同品质 1×1 藏品的最低价计，而不是该品质所有形状的最低价。
+        # 2026-12-21 R2 实测：两个红色彩格各计 50,000（「泪滴」），旧算法按
+        # 红色全形状最低 29,977（1×2「酥酥酥天丼」/1×3「最爱的披萨」）
+        # 少算 2×20,023=40,046，恰好是那次对账 delta。display 仍不冒充
+        # 1×1 藏品（真实轮廓未知，shape 保持 None）。
+        quality_only_result: MinValueResult = bridge.min_value_quality_shape(
+            item.quality, _DISPLAY_CELL_SHAPE
+        )
         if quality_only_result.found:
             multiplier = _buff_multiplier(item.quality, buff)
             return _ItemValuation(
@@ -692,7 +703,10 @@ def _value_single_item(
                 known=False,
                 buffed=multiplier > 1,
             )
-        return _ItemValuation(countable=False, reason=f"品质 {item.quality.value} 无图鉴候选")
+        return _ItemValuation(
+            countable=False,
+            reason=f"品质 {item.quality.value} 无 1×1 图鉴候选",
+        )
     if item.item_type is not ItemType.UNKNOWN:
         return _ItemValuation(
             countable=False,
@@ -826,6 +840,41 @@ def reconcile_grid(
         buffed_items=buffed_items,
         buff=buff,
     )
+
+
+def grid_item_debug_dict(item: GridItem) -> dict[str, object]:
+    """把单件网格观测转成 debug JSON 条目。
+
+    ``pos`` 与 ``display`` **语义互斥**：两个键始终都输出，但只有一个非 ``None``，
+    另一个为 ``None``。
+
+    - 轮廓已知：``pos={"row": r, "col": c}`` 是占位矩形左上角，
+      ``display=None``，``shape=[rows, cols]``；
+    - 只有 1×1 品质彩格：``pos=None``，``display={"row": r, "col": c}`` 是彩格
+      所在格，``shape=None``；真实轮廓/左上角仍未知。
+
+    两者皆为 **0 基网格坐标**（``row+1``/``col+1`` 即 1 基行/列），不是像素坐标、
+    不是中心点、不是识别顺序。同一项的 ``pos`` 与 ``display`` 不会同时非空。
+    """
+    if not isinstance(item, GridItem):
+        raise GridCaptureError(f"grid_item_debug_dict 只接受 GridItem：{item!r}")
+    pos_payload: dict[str, int] | None = None
+    display_payload: dict[str, int] | None = None
+    if item.pos is not None:
+        pos_payload = {"row": item.pos.row, "col": item.pos.col}
+    elif item.display is not None:
+        display_payload = {"row": item.display.row, "col": item.display.col}
+    else:
+        raise GridCaptureError("GridItem 既无 pos 也无 display，无法序列化为 debug 条目")
+    return {
+        "pos": pos_payload,
+        "display": display_payload,
+        "shape": [item.shape.rows, item.shape.cols] if item.shape is not None else None,
+        "quality": item.quality.value,
+        "item_id": item.item_id,
+        "value": item.value,
+        "item_type": item.item_type.value,
+    }
 
 
 # ── 拼图 / 识别 ──────────────────────────────────────────────────────────────

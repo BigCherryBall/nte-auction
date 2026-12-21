@@ -5,6 +5,8 @@
   DARK，EXACT 165,996，17 件；
 - 结算三页（结算-网格-顶/中/底；中间页用 `固定切片-结算-中.png`）：DARK，57 件；
   粉色勾选徽章由遮罩感知模板匹配排除后 EXACT 12,984,511。
+- 2026-12-21 R2 实机失败三页（仅 566×564 网格裁切，原样嵌入 1080p 采样框）：
+  标准对局 19 件，含 8 个 1×1 品质彩格（其中 2 个红色），修复后 EXACT 160,693。
 """
 
 from __future__ import annotations
@@ -22,9 +24,11 @@ from nte_auction.perception.catalog_bridge import CatalogLookup, LegacyCatalogBr
 from nte_auction.perception.grid import (
     GRID_SLICE_BOXES,
     GRID_STITCHED_BOX,
+    GRID_VIEW_BOX,
     GridCaptureError,
     GridCaptureResult,
     GridReconciliationStatus,
+    grid_item_debug_dict,
     merge_grid_pages,
     reconcile_grid,
 )
@@ -48,6 +52,11 @@ _FIXED_MIDDLE_NAMES: dict[str, str] = {
     NEW_MIDDLE: "固定切片-回合-中.png",
     SETTLE_MIDDLE: "固定切片-结算-中.png",
 }
+_R2_REAL_GRID_NAMES: tuple[str, ...] = (
+    "实测R2-网格-顶.png",
+    "实测R2-网格-中.png",
+    "实测R2-网格-底.png",
+)
 
 
 def _load_new_page(name: str) -> Image.Image:
@@ -72,6 +81,20 @@ def _load_settle_pages() -> list[Image.Image]:
     ]
 
 
+def _load_r2_real_grid_pages() -> list[Image.Image]:
+    """把实测 R2 debug 纯网格裁切原样贴回 1920×1080 对应采样框。"""
+    pages: list[Image.Image] = []
+    for name in _R2_REAL_GRID_NAMES:
+        with Image.open(P7_EXTRA_DIR / name) as raw:
+            crop: Image.Image = raw.convert("RGB")
+        if crop.size != (566, 564):
+            raise AssertionError(f"实测 R2 网格裁切尺寸应为 566×564，实际 {crop.size}")
+        page: Image.Image = Image.new("RGB", (1920, 1080), (0, 0, 0))
+        page.paste(crop, (GRID_VIEW_BOX[0], GRID_VIEW_BOX[1]))
+        pages.append(page)
+    return pages
+
+
 def _find_item(result: GridCaptureResult, *, row: int, col: int) -> GridItem:
     for item in result.items:
         if item.pos is not None and item.pos.row == row and item.pos.col == col:
@@ -85,6 +108,13 @@ def _grid_item_key(item: GridItem) -> tuple[int, int]:
     if item.display is not None:
         return (item.display.row, item.display.col)
     raise AssertionError("GridItem 既无 pos 也无 display")
+
+
+def _debug_display_pos(payload: dict[str, object]) -> tuple[int, int]:
+    display: object = payload.get("display")
+    if not isinstance(display, dict):
+        raise AssertionError(f"debug 条目缺少 display：{payload!r}")
+    return int(display["row"]), int(display["col"])
 
 
 class RealGridFixturesTest(unittest.TestCase):
@@ -445,6 +475,80 @@ class RealGridFixturesTest(unittest.TestCase):
             merge_grid_pages(pages, system_estimate=0, buff=None, frame_ids=(1, 2, 3, 4))
         with self.assertRaises(GridCaptureError):
             reconcile_grid([], -1, FieldBuff.DARK)
+
+
+class RealRound2DisplayCellTest(unittest.TestCase):
+    """2026-12-21 R2 实机失败回归：1×1 品质彩格按同品质 1×1 最低价计。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.result = merge_grid_pages(
+            _load_r2_real_grid_pages(),
+            system_estimate=160693,
+            buff=FieldBuff.STANDARD,
+            round_no=2,
+            frame_ids=(40, 41, 42),
+        )
+
+    def test_round2_color_only_cells_use_same_quality_1x1_minimum(self) -> None:
+        """修复前：2 个红色彩格各按全形状最低 29,977 → lower_bound=120,647；
+        修复后：各按同品质 1×1 最低 50,000（「泪滴」）→ lower_bound=160,693。
+
+        差额 2×(50,000-29,977)=40,046，正是用户 R2 对账的 delta。
+        """
+        result: GridCaptureResult = self.result
+        self.assertTrue(result.complete)
+        self.assertTrue(result.verified)
+        self.assertIs(result.reconciliation.status, GridReconciliationStatus.EXACT)
+        self.assertEqual(result.reconciliation.system_estimate, 160693)
+        self.assertEqual(result.reconciliation.lower_bound, 160693)
+        self.assertEqual(result.reconciliation.known_value, 48969)
+        self.assertEqual(result.reconciliation.unknown_value, 111724)
+        self.assertEqual(result.reconciliation.delta, 0)
+        self.assertEqual(result.reconciliation.counted_items, 19)
+        self.assertEqual(len(result.items), 19)
+        self.assertEqual(result.issues, ())
+        self.assertEqual(
+            [page.sampled_rows for page in result.pages],
+            [tuple(range(0, 8)), tuple(range(8, 18)), tuple(range(18, 25))],
+        )
+        self.assertEqual([page.frame_id for page in result.pages], [40, 41, 42])
+
+        payloads: list[dict[str, object]] = [
+            grid_item_debug_dict(item) for item in result.items
+        ]
+        display_payloads: list[dict[str, object]] = [
+            payload for payload in payloads if payload["display"] is not None
+        ]
+        self.assertEqual(len(display_payloads), 8)
+        for payload in payloads:
+            # pos/display 互斥：两个键都在，但只能有一个非 null。
+            self.assertEqual(
+                (payload["pos"] is not None) + (payload["display"] is not None), 1
+            )
+        self.assertTrue(all(payload["pos"] is None for payload in display_payloads))
+        self.assertTrue(all(payload["shape"] is None for payload in display_payloads))
+        red_displays: list[tuple[int, int]] = sorted(
+            _debug_display_pos(payload)
+            for payload in display_payloads
+            if payload["quality"] == Quality.RED.value
+        )
+        self.assertEqual(red_displays, [(6, 4), (11, 6)])
+        self.assertEqual(
+            sorted(
+                _debug_display_pos(payload)
+                for payload in display_payloads
+            ),
+            [(0, 0), (2, 1), (2, 2), (6, 4), (6, 8), (9, 8), (11, 6), (12, 2)],
+        )
+
+        # 有轮廓的藏品：pos 是占位左上角；display=null；shape=[rows, cols]。
+        wheel: dict[str, object] = grid_item_debug_dict(_find_item(result, row=7, col=2))
+        self.assertEqual(wheel["pos"], {"row": 7, "col": 2})
+        self.assertIsNone(wheel["display"])
+        self.assertEqual(wheel["shape"], [3, 3])
+        self.assertEqual(wheel["item_id"], 58)
+        self.assertEqual(wheel["value"], 27159)
 
 
 if __name__ == "__main__":

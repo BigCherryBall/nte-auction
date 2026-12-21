@@ -464,7 +464,12 @@ class LegacyCatalogBridge:
         return MinValueResult(found=True, value=minimum, item_ids=ids)
 
     def min_value_quality(self, quality: Quality) -> MinValueResult:
-        """只有品质、没有形状时的最低图鉴价值；无候选时 found=False。"""
+        """仅按品质取全图鉴最低价值；无候选时 found=False。
+
+        这是通用查询，**不是** 1×1 品质彩格的对账口径：彩格按同品质 1×1 的
+        ``min_value_quality_shape(quality, GridShape(rows=1, cols=1))`` 计
+        （例：红色全形状最低 29,977，但红色 1×1 最低 50,000）。
+        """
         if not isinstance(quality, Quality):
             raise CatalogBridgeError(f"quality 必须是 Quality：{quality!r}")
         if quality is Quality.UNKNOWN:

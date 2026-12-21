@@ -59,6 +59,7 @@ from nte_auction.perception.grid import (
     GRID_STITCHED_BOX,
     GRID_VIEW_BOX,
     GridCaptureResult,
+    grid_item_debug_dict,
 )
 from nte_auction.perception.hud import (
     HomeOverlay,
@@ -922,23 +923,7 @@ class GameEye:
                     "uncounted_items": recon.uncounted_items,
                     "uncounted_reasons": list(recon.uncounted_reasons),
                 },
-                "items": [
-                    {
-                        "row": item.pos.row if item.pos is not None else None,
-                        "col": item.pos.col if item.pos is not None else None,
-                        "shape": [
-                            item.shape.rows,
-                            item.shape.cols,
-                        ]
-                        if item.shape is not None
-                        else None,
-                        "quality": item.quality.value,
-                        "item_id": item.item_id,
-                        "value": item.value,
-                        "item_type": item.item_type.value,
-                    }
-                    for item in grid.items
-                ],
+                "items": [grid_item_debug_dict(item) for item in grid.items],
             }
             (directory / f"{stamp}.json").write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -968,6 +953,8 @@ class GameEye:
 
         只保留网格区域：单页是 10 列×10 行可视窗；拼接图是 10 列×25 行整仓，
         不含 HUD、倒计时、情报面板或画布黑边，便于用户直接检查行位置。
+        ``items`` 的 ``row/col`` 是 0 基锚点：有轮廓时为占位左上角，1×1 彩格为
+        彩格所在格（``anchor`` 字段区分；``shape`` 仍在彩格上为 ``None``）。
         任何保存失败只记日志，不影响识别/出价。
         """
         directory = self._grid_debug_dir
@@ -1030,23 +1017,7 @@ class GameEye:
                     }
                     for page in grid.pages
                 ],
-                "items": [
-                    {
-                        "row": item.pos.row if item.pos is not None else None,
-                        "col": item.pos.col if item.pos is not None else None,
-                        "shape": [
-                            item.shape.rows,
-                            item.shape.cols,
-                        ]
-                        if item.shape is not None
-                        else None,
-                        "quality": item.quality.value,
-                        "item_id": item.item_id,
-                        "value": item.value,
-                        "item_type": item.item_type.value,
-                    }
-                    for item in grid.items
-                ],
+                "items": [grid_item_debug_dict(item) for item in grid.items],
             }
             (target_dir / "meta.json").write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2),

@@ -46,6 +46,7 @@ from nte_auction.perception.grid import (  # noqa: E402
     GRID_STITCHED_BOX,
     GRID_VIEW_BOX,
     GridCaptureResult,
+    grid_item_debug_dict,
     merge_grid_pages,
 )
 from nte_auction.perception.hud import (  # noqa: E402
@@ -213,18 +214,7 @@ def _grid_meta(result: GridCaptureResult) -> dict[str, Any]:
             }
             for page in result.pages
         ],
-        "items": [
-            {
-                "row": item.pos.row if item.pos is not None else None,
-                "col": item.pos.col if item.pos is not None else None,
-                "shape": [item.shape.rows, item.shape.cols] if item.shape is not None else None,
-                "quality": item.quality.value,
-                "item_id": item.item_id,
-                "value": item.value,
-                "item_type": item.item_type.value,
-            }
-            for item in result.items
-        ],
+        "items": [grid_item_debug_dict(item) for item in result.items],
     }
 
 

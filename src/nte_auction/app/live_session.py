@@ -39,6 +39,7 @@ from nte_auction.models.valuation.contracts import (
 from nte_auction.models.valuation.single_cell_average import SingleCellAverageModel
 from nte_auction.perception.hud import ReadOnlyInterpreter
 
+from . import paths as app_paths
 from .assembly import ModelAssembly
 from .live_context import ContextHand, LiveRoundContext
 from .live_environment import LiveEnvironment
@@ -223,8 +224,9 @@ class RealRunSessionFactory:
 
     可选注入用于测试：``observer_builder`` 替换真实桌面观察；``hand_builder``
     替换真实手；``environment_builder`` 替换环境预检；``ledger_builder`` 替换
-    账本。生产路径全部使用默认值。OCR 解释器在工厂内惰性共享（同一时间仅一个
-    工作线程），避免每局重新加载 RapidOCR 模型。
+    账本。网格调试图是否落盘读进程级 ``paths.DEBUG_MODE``（仅桌面入口
+    ``--debug`` 时置 True）。生产路径全部使用默认值。OCR 解释器在工厂内
+    惰性共享（同一时间仅一个工作线程），避免每局重新加载 RapidOCR 模型。
     """
 
     _paths: ApplicationPaths
@@ -316,9 +318,7 @@ class RealRunSessionFactory:
         observer: ScreenObserver = self._build_observer()
         environment: EnvironmentPort = self._build_environment(observer)
         grid_debug_dir: Path | None = (
-            self._paths.grid_debug_dir
-            if self._paths.debug_mode_enabled()
-            else None
+            self._paths.grid_debug_dir if app_paths.DEBUG_MODE else None
         )
         eye: GameEye = GameEye(
             hand=hand_obj,

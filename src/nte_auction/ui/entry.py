@@ -2,6 +2,9 @@
 
 命令行：
 - 无参数：启动桌面 UI；冻结态运行目录固定为 exe 所在目录，``data/`` 在 exe 旁。
+- ``--debug``：启动桌面 UI 时开启调试模式（保存网格采样/调试图与 meta JSON）；
+  不带此参数即关闭。调试 JSON 始终带 ``pos`` 与 ``display`` 两个键，但两者互斥，
+  只有一个非 ``null``。
 - ``--self-test [--self-test-output <json>]``：无窗口自检（PySide6 offscreen），
   不启动自动化、不获取单实例锁；报告默认写 ``data/logs/selfcheck.json``。
 """
@@ -15,10 +18,11 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from nte_auction.app import paths as app_paths
 from nte_auction.app.bootstrap import AppServices, build_services
-from nte_auction.app.paths import ApplicationPaths
 from nte_auction.app.live_platform import prepare_game_for_run
 from nte_auction.app.live_session import RealRunSessionFactory
+from nte_auction.app.paths import ApplicationPaths
 from nte_auction.app.run_worker import AutoRunWorker
 from nte_auction.app.selfcheck import SelfCheckOutcome, ensure_startup_self_check, run_self_check
 from nte_auction.app.single_instance import SingleInstanceLock
@@ -78,6 +82,24 @@ def _parse_self_test(arguments: list[str]) -> tuple[bool, Path | None] | None:
     return (True, output)
 
 
+def _parse_debug_flag(arguments: list[str]) -> tuple[bool, list[str]]:
+    """提取桌面入口的 ``--debug`` 并返回 ``(debug, 过滤后的参数)``。
+
+    仅显式传入 ``--debug`` 时开启，否则关闭；该参数不传给 QApplication。
+    """
+    args: list[str] = list(arguments)
+    if not args:
+        return False, args
+    debug: bool = False
+    remaining: list[str] = [args[0]]
+    for item in args[1:]:
+        if item == "--debug":
+            debug = True
+        else:
+            remaining.append(item)
+    return debug, remaining
+
+
 def _run_self_test_cli(output: Path | None) -> int:
     paths: ApplicationPaths = ApplicationPaths.for_application()
     try:
@@ -106,7 +128,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if self_test is not None:
         _enabled, output = self_test
         return _run_self_test_cli(output)
-    app: QApplication = create_application(arguments)
+    debug, launch_arguments = _parse_debug_flag(arguments)
+    app_paths.DEBUG_MODE = debug
+    app: QApplication = create_application(launch_arguments)
     lock: SingleInstanceLock = SingleInstanceLock()
     try:
         acquired: bool = lock.acquire()
@@ -135,11 +159,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             log_path: Path = paths.data_dir / "logs" / "app.log"
             configure_logging("INFO", log_path)
             _LOGGER.info(
-                "启动桌面界面：version=%s frozen=%s runtime_dir=%s database=%s",
+                "启动桌面界面：version=%s frozen=%s runtime_dir=%s database=%s debug=%s",
                 APP_VERSION,
                 bool(getattr(sys, "frozen", False)),
                 paths.runtime_dir,
                 paths.database_path,
+                debug,
             )
             startup_check: SelfCheckOutcome = ensure_startup_self_check(paths)
             if not startup_check.ok:
