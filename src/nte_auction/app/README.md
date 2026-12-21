@@ -257,16 +257,19 @@ worker.close(timeout=30.0)                  # 退出收尾；不强杀
 
 ## 9. 测试与边界
 
+2026-12-21 按 [测试规范](../../../docs/测试规范.md) 清理后，P6 应用层局部离线单测
+（`test_app_*`、`test_ui_*` 等，清理前应用层 123 项 + UI 113 项）已删除；保留 P7
+真实接线/自检/运行态回归：
+
 ```powershell
 $env:PYTHONPATH='src'
 .\.venv\Scripts\python.exe -m unittest `
-  tests.test_app_model_catalog tests.test_app_config_builder `
-  tests.test_app_runner tests.test_app_single_instance `
-  tests.test_app_history tests.test_app_bootstrap -q
+  tests.test_p7_live_session tests.test_p7_live_setup tests.test_p7_live_platform `
+  tests.test_p7_paths_selfcheck tests.test_p7_ui_runtime tests.test_instrument_catalog -q
 ```
 
-- 模型目录/摘要/装配 15 项、草稿→配置 16 项、runner 30、单实例 9、历史服务 49、
-  bootstrap 4；`test_ui_*` 另见 UI 文档与根 README。
+- 清理清单与历史计数见 [待删除测试清单](../../../docs/待删除测试清单.md)；UI 界面
+  功能按《测试规范》由人类开发者实机逐项检查。
 - 边界：**未接真实眼睛/手/游戏**（P7）；P6 的 `UnavailableSessionFactory` 只报错，
   无隐藏输入/OCR；`TimingConfig`、最大局数、最低资产未在界面暴露（使用默认值 0）；
   估价模型私有规则/权重不做通用表单编辑（配置档选择 + 完整快照）；不联网更新/不

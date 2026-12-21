@@ -273,43 +273,12 @@ page = store.list_games(query, limit=50, offset=0)
 
 ## 7. 测试
 
-```powershell
-$env:PYTHONPATH='src'
-.\.venv\Scripts\python.exe -m unittest `
-  tests.test_storage_store tests.test_storage_query tests.test_storage_provenance `
-  tests.test_storage_stress tests.test_storage_integration `
-  tests.test_model_snapshot tests.test_valuation_snapshot tests.test_bidding `
-  tests.test_bidding_simple_linear -q
-```
-
-2026-12-20 实测：P5 存储专项 **71 项**（核心 34、查询 23、溯源 11、压力/并发 2、
-P2 集成 1）通过；模型快照契约新增 **58 项**（`test_model_snapshot` 32 +
-`test_bidding` 2 + `test_bidding_simple_linear` 4 + `test_valuation_snapshot` 20），
-相关旧测试全部通过。覆盖：
-- 完整富记录往返（6 回合、全 8 类情报、全部动作状态、条件/道具/退出/举报、
-  负收益/负预算、全部真值/快照顺序、枚举稳定字符串）；R1/R2 退出、NO_SALE、
-  无 provenance 旧记录与 6 种模型参数类型/空 tuple/空串/负值。
-- 事务失败注入（最后子表 `game_items` 触发器）、全库行数不变、重试成功；
-  保留淘汰阶段的 `games BEFORE DELETE` 触发器失败也整体回滚；幂等重复保存
-  （含 +08:00 同时刻、未排序真值、极端浮点）、同 ID 异内容拒绝、无时区拒绝。
-- 整数 signed 64-bit 边界原值往返、±越界明确失败无行残留；200 个极端/随机有限
-  double（含 `-0.0`、次正规数、`1.797e308`）按 hex 位级往返并可原样幂等重试。
-- 9999/10000/10001 边界与 10005 次**完整形状**（2 回合全字段、209 行/局）保存压力：
-  按完成时间保留 10000；
-  `finished_at` 并列用插入序；旧时间即存即淘汰；淘汰局所有子表 0 行、保留局完整、
-  `foreign_key_check` 空、`integrity_check=ok`；第 10001 次写入及 1 万局下列表/
-  条件筛选/详情/统计均在预算内（本机 300 次基准外推 10005 次约 18 秒、库约
-  170 MB；压力测试总时长约 20 秒；断言上限：插入 <90 秒、列表/筛选/统计
-  <2 秒、详情 <1 秒）。最小 44 行模板另用于并发快照测试。
-- 查询每个字段/组合、时间微秒/偏移时区/闭区间、金额负数与端点、NULL/EXITED 排除、
-  分页/排序/总数一致、真值重复与 unknown 排除、只读不改行；坏枚举/缺行/多余字段
-  fail-closed（含缺 `game_config` 的坏局不被列表静默隐藏）；多线程 4 写 + 1 读者
-  分页快照一致。
-- P2 `AutomationEngine` 真实产出的 `GameRecord` 通过真实 store 落库并等值读回。
-- 迁移：新库→v1、重开 no-op、高版本/非空无版本（含仅视图）拒绝、迁移中段失败
-  全回滚、连续版本校验；schema 外键 `ON DELETE CASCADE` 全子表验证。
-
-完整 P1–P5 套件计数/耗时见根 [README](../../../README.md)。
+2026-12-21 按 [测试规范](../../../docs/测试规范.md) 清理：P5 存储离线单测
+（`test_storage_store`、`test_storage_query`、`test_storage_provenance`、`test_storage_stress`、
+`test_storage_integration`，清理前共 71 项）与模型快照契约单测（清理前 58 项）已删除。
+SQLite 历史库改为通过实机整局保存/查询流程验证；实测遇到存储问题时按《测试规范》
+由 AI 助手编写单模块定点脚本排查。清理前计数与覆盖明细见
+[待删除测试清单](../../../docs/待删除测试清单.md)。
 
 ## 8. 已知边界与 P6/P7 进度
 

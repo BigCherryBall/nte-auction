@@ -118,38 +118,30 @@ src/nte_auction/
 
 ## 测试
 
+按 [docs/测试规范.md](docs/测试规范.md)，项目进入实测阶段后已于 2026-12-21 清理
+开发期局部离线单元测试（清单见 [docs/待删除测试清单.md](docs/待删除测试清单.md)），
+仅保留对实际测试有用或能帮助解决实测问题的用例（真实游戏截图/OCR/网格夹具回归、
+P7 实机回归、运行路径自检与打包校验等）：**24 个测试模块、254 个用例**。
+
 ```bash
-PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_average tests.test_bidding tests.test_model_snapshot tests.test_valuation_snapshot tests.test_bidding_simple_linear tests.test_automation_engine tests.test_automation_policies tests.test_action_ledger tests.test_adapter_inputs tests.test_automation_integration tests.test_perception_frames tests.test_perception_hud tests.test_perception_grid tests.test_perception_adapter tests.test_perception_live_guard tests.test_perception_replay tests.test_perception_cli tests.test_agent_guard tests.test_agent_hand tests.test_perception_p4 tests.test_storage_store tests.test_storage_query tests.test_storage_provenance tests.test_storage_stress tests.test_storage_integration tests.test_app_model_catalog tests.test_app_config_builder tests.test_app_runner tests.test_app_single_instance tests.test_app_bootstrap tests.test_app_history tests.test_ui_home tests.test_ui_auto_page tests.test_ui_history tests.test_ui_shell tests.test_ui_wheel_guard tests.test_ui_layout_contract -q
+PYTHONPATH=src QT_QPA_PLATFORM=offscreen python3 -B -m unittest discover -s tests -p "test_*.py" -q
 ```
 
-默认 P1–P6 套件共 **850 项测试通过**（P1–P5 原有 614 + P6 新增 236；194.7 秒）。
-**P7 后全量（UI 重做前历史记录，2026-12-20 18:21）**：
-`PYTHONPATH=src QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -B -m unittest discover -s tests -p "test_*.py" -q`
-→ **1017 项：1016 通过、4 跳过、1 失败（331.379 秒）**。唯一失败是旧
-`dist/妮夏宝贝.exe` 的静态校验：旧归档缺少新 `instruments.json`（用户要求暂停
-打包后的预期旧构建差异；源码/离线测试本身通过）。P7 新增覆盖包括真实接线/
-路径自检/UI 运行态/打包静态校验/快速探针/真实回合与结算夹具/bug1 顺序/限次失败/
-JSON 仪器图鉴/单面板实时准备等；跳过项为需显式开启的旧版全量 OCR 回放与实机
-exe 自检。此前 bug1 回归为 994 项通过、skipped=5（见 P7 报告 §6）。
-**2026-12-20 UI 重做（含 20:22 按原提示词补正）后**：UI 六个模块 **128 项 OK**（25.5 秒；含滚轮、紧凑布局、
-帮助图标/模型只读介绍、历史摘要/转义、无旧长文案）；应用/自检/P7 runtime **130 项 OK**（15.5 秒）。全量
-`unittest discover` 在本机被游戏高负载拖慢，两次运行 >17 分钟未结束且无失败输出，本轮
-未完成，不作全量通过结论；游戏空闲后应按全量命令补跑（详见 [P7 实现报告](docs/P7实现报告.md) §6）。
-**2026-12-20 23:xx 严格 1080p 与固定切片简化后定向回归（本次实测）**：网格 34 项（`test_perception_grid` 29 + `test_p7_fixed_grid` 5）、`test_p7_settlement_grid` 11 项、`test_perception_replay` 9 项（skip 1）、`test_p7_live_eye` 22 项、`test_p7_live_setup` 14 项、`test_perception_frames` 45 项、`test_perception_cli` 3 项均通过；未重跑全量 discover，未重新实机复测，旧 exe 未重建（见 [P7实现报告](docs/P7实现报告.md) §5.9）。
-P4 计数：agent 守卫/手 58 + P4 感知/适配 59；P5 存储 71 = 核心 34 + 查询 23 +
-溯源 11 + 压力/并发 2 + P2 引擎真实集成 1。P6 计数：应用层 123 + UI 113（见上
-与 [P6实现报告](docs/P6实现报告.md)）。运行 `skipped=1`（需显式开启的全量 35 张
-OCR 页面分类）；若游戏未运行则再多跳过实机定位用例。设置
-`NTE_PERCEPTION_FULL_REPLAY=1` 可再跑全部 28 张当前版本 + 7 张旧截图分类回放
-（约 110 秒）。测试不依赖游戏必须运行；SQLite 全部使用临时库/内存库，不触碰
-运行目录历史数据。UI 测试全部使用 `QT_QPA_PLATFORM=offscreen`，无需真实游戏
-（见 [ui/README.md](src/nte_auction/ui/README.md)）。
+- 真实 OCR 用例需安装依赖（`Pillow`/`rapidocr` 等）；测试只读 `tests/fixtures/`，
+  不读写运行目录历史数据，不向游戏发送输入。
+- 设置 `NTE_PERCEPTION_FULL_REPLAY=1` 可再跑全部 28 张当前版本 + 7 张旧截图真实
+  OCR 页面分类回放（约 110 秒）；需要真实 exe 的打包校验需显式设置
+  `NTE_PACKAGING_REQUIRE_EXE=1` / `NTE_PACKAGING_RUN_SELFTEST=1` 等环境变量
+  （见 `tests/test_p7_packaging.py` 文档串）。
+- 清理前的 P1–P6/P7 全量测试计数与运行记录为历史数据，见
+  [docs/P7实现报告.md](docs/P7实现报告.md) §6 与旧版本提交记录。
 
 ## 规则与规范
 
 - [docs/游戏规则.md](docs/游戏规则.md)
 - [docs/代码规范.md](docs/代码规范.md)
 - [docs/文档规范.md](docs/文档规范.md)
+- [docs/测试规范.md](docs/测试规范.md)
 
 ## 下一步
 

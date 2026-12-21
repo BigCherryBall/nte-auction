@@ -282,18 +282,11 @@ assert {p.name: p for p in switched.parameters}["report_quantile"].float_value =
 | `pipeline.py` | `analyze(...)` 分步纯函数管线与全部中间结果 |
 | `model.py` | `SingleCellAverageModel`：配置切换、日志、调试轨迹、输出组装、`config_snapshot()` 参数/权重摘要快照 |
 
-测试：`tests/test_single_cell_average.py`，覆盖权重/默认值、`filter_collection`
-各字段筛选、特殊剥离顺序与 9 格组、A_N/B_N/D/C_N/F1/F2 手工算例、
-末件估算与已观测下界、GOLD_DOUBLE、B_N=0/B_N>D、`system_estimate` 下界、
-各 Tier*/CellsAvg 修正、输出截断、配置同分布、确定性复现与 DebugTrace。
-参数快照（默认 `standard` 精确值/顺序/kind、配置切换、自定义参数/多条推断规则/
-空显式特殊清单/边界值/长中文描述、自定义权重摘要与排序无关性、无配置抛
-`ConfigError`、不可变与 forward 不受影响）见 `tests/test_valuation_snapshot.py`；
-其中也覆盖 `PlaceholderEstimationModel` 与 `EstimationModel` 抽象约束。
-
-```bash
-PYTHONPATH=src python3 -m unittest tests.test_valuation_snapshot tests.test_framework tests.test_single_cell_average -q
-```
+2026-12-21 按 [测试规范](../../../../../docs/测试规范.md) 清理：原离线单测
+（`tests/test_single_cell_average.py` 25 项、`tests/test_valuation_snapshot.py` 20 项、
+`tests/test_framework.py` 14 项）已删除。模型当前通过真实截图回放验证
+（`tests/test_perception_replay.py`、`tests/test_p7_live_eye.py` 等）；如实测遇到估价
+问题，按《测试规范》编写单模块定点脚本排查。
 
 ## 6. 已知近似与后续
 

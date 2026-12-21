@@ -33,8 +33,9 @@ src/nte_auction/models/bidding/
   [`../snapshot.py`](../snapshot.py)，由 `BiddingModel.config_snapshot()` 返回，见 §4.1。
 - **本层只放所有出价模型通用的内容**：要求、契约、抽象基类、通用预算与价值视图。
 - **单个模型放在 `bidding/<model_name>/`**：目录名用 `lower_snake_case`；必须有
-  `README.md`、`__init__.py`、模型实现与模型专属设置/算法；测试放
-  `tests/test_bidding_<model_name>.py`。不要把某模型的默认参数、先验或策略类放进本层。
+  `README.md`、`__init__.py`、模型实现与模型专属设置/算法；回归验证走真实夹具/实测
+  问题脚本（见 [测试规范](../../../../docs/测试规范.md)）。不要把某模型的默认参数、
+  先验或策略类放进本层。
 - 模型类命名与目录名对应；当前模型为 `simple_linear`，类名
   [`SimpleLinearBiddingModel`](simple_linear/README.md)，可执行
   `from nte_auction.models.bidding.simple_linear import SimpleLinearBiddingModel`。
@@ -309,8 +310,9 @@ class ModelSnapshot:
    与模型专属设置/算法模块。
 2. 模型文档写清定位、模型专属默认参数、公式/流程、文件职责、测试与已知限制；
    **不要**在子目录重复公共要求/契约全文，链接到本文即可。
-3. 新增 `tests/test_bidding_<model_name>.py`；共享契约测试在 `tests/test_bidding.py`。
-4. 在本文“当前模型”表、根 `README.md`、`models/README.md` 与测试命令中登记新模型。
+3. 为本模型补充真实夹具或实测问题回归（按 [测试规范](../../../../docs/测试规范.md)）；
+   不再新增开发期局部离线单测。
+4. 在本文“当前模型”表、根 `README.md`、`models/README.md` 中登记新模型。
 5. 实现 `config_snapshot()`：返回装配时实际生效参数的只读 `ModelSnapshot`（字段取自
    实际设置、按模型固定顺序、无 IO/副作用），并在模型 README 列出全部参数映射。
 6. 确认：只提供 `forward` 与 `config_snapshot`，不提供 `config_apply` /
@@ -319,13 +321,9 @@ class ModelSnapshot:
 
 ## 7. 测试
 
-```bash
-PYTHONPATH=src python3 -m unittest tests.test_framework tests.test_single_cell_average tests.test_model_snapshot tests.test_bidding tests.test_bidding_simple_linear -q
-```
-
-- `tests/test_model_snapshot.py`：快照契约（六种工厂、校验、不可变、顺序与导出）。
-- `tests/test_bidding.py`：共享契约校验、`BiddingModel` 抽象约束、`BudgetRule`/
-  `compute_budget`/`ValueView`。
-- `tests/test_bidding_simple_linear.py`：`simple_linear` 模型算法、示例、边界、兜底与
-  参数快照（默认 11 字段、自定义设置反射、重复调用确定性与不可变）。
-- `tests/bidding_test_helpers.py`：出价模型测试共用输入构造辅助（非产品代码）。
+2026-12-21 按 [测试规范](../../../../docs/测试规范.md) 清理：模型快照、共享契约、
+`simple_linear` 算法与模型框架等离线单测（`test_model_snapshot`、`test_bidding`、
+`test_bidding_simple_linear`、`test_framework`、`test_single_cell_average`，清理前共
+93 项）已删除。出价模型目前通过真实夹具回放与 P7 实机回归验证（如
+`tests/test_p7_automation.py`、`tests/test_p7_real_fixtures.py`）；清理清单见
+[待删除测试清单](../../../../docs/待删除测试清单.md)。

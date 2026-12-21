@@ -128,8 +128,9 @@ API 未变：`start_requested`/`stop_requested`、`collect_draft()`、`pending_c
   `r{n}_cond{m}_cells_help_button`。
 - **已移除**：`bidding_advanced` 分组及其 22 个高级 spin、所有 `*_help_label`/`*_formula_label`/`*_summary_label`/
   `mode_help_label`、`report_group`、`max_games_group` 等旧长帮助/旧包装。
-- `test_ui_auto_page.py` 覆盖默认值/全量映射/联动/排序/条件/运行状态/错误语义、无高级参数、默认设置跟随目录、
-  滚轮不调值、紧凑几何、道具行高与文案契约。
+- UI 行为按 [测试规范](../../../docs/测试规范.md) 由人类开发者实机全流程逐项检查；
+  原离屏 UI 单测（`test_ui_*`，清理前 128 项）已于 2026-12-21 删除，清单见
+  [待删除测试清单](../../../docs/待删除测试清单.md)。
 
 ## 5. 对局数据页
 
@@ -159,17 +160,16 @@ API 未变：`start_requested`/`stop_requested`、`collect_draft()`、`pending_c
 
 ## 6. 测试与当前边界
 
+2026-12-21 按 [测试规范](../../../docs/测试规范.md) 清理后，离屏 UI 单测
+（`test_ui_home/auto_page/history/shell/wheel_guard/layout_contract`，清理前共 128 项）
+已全部删除；UI 功能改为由人类开发者实机全流程逐项人工检查。保留的 UI 运行接线回归为
+`tests/test_p7_ui_runtime.py`（6 项：启动聚焦门、最小化/恢复、assembly 透传），命令：
+
 ```powershell
 $env:PYTHONPATH='src'; $env:QT_QPA_PLATFORM='offscreen'
-.\.venv\Scripts\python.exe -B -m unittest tests.test_ui_home tests.test_ui_auto_page `
-  tests.test_ui_history tests.test_ui_shell tests.test_ui_wheel_guard tests.test_ui_layout_contract -q
+.\.venv\Scripts\python.exe -B -m unittest tests.test_p7_ui_runtime -q
 ```
 
-- 当前 UI 六模块 **128 项**（auto 66 + home 5 + history 36 + shell 10 + wheel 8 + layout 3）。
-  新增/重写覆盖：滚轮不调值（控件含内部编辑器、全页滚动、程序性设置/键盘不受影响）、26 个问号
-  帮助图标的 objectName/tooltip 原文/可聚焦与点击、模型只读介绍随模型切换、删净旧长帮助与
-  高级参数、目录默认设置跟随、道具行高、紧凑布局与无水平溢出（1440×930/1120×700）、
-  Home 欢迎标题与单行摘要、历史摘要/转义/退出不伪造。
-- **未实机验证**：本轮仅离屏 UI + 单测；未向游戏发输入，未做真实整局；`dist\妮夏宝贝.exe` 仍是旧构建，打包暂停。
+- 历史（2026-12-20 UI 重做时）：仅离屏验证 128 项，未实机验证；`dist\妮夏宝贝.exe` 仍是旧构建，打包暂停。
 - **用户要求后删**：简单线性模型的 11 项私有设置及相关配置能力本轮只从界面移除（默认取目录设置），后端代码保留待后续安排删除。
 - 已知边界：窗口小于 `1120×700` 不保证；复杂条件/多回合配置在 700 高度下自然需要滚动；历史页无导出/排序/时区选择/异步查询。

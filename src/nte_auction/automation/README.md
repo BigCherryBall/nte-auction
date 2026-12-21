@@ -256,28 +256,24 @@ ROUND_SYNC → INSTRUMENT_DECIDE → [INSTRUMENT_APPLY] → COLLECT_FINAL → VA
 
 ## 8. 测试
 
-全部为离线脚本化测试（不打开窗口、不点击真实游戏、不写 SQLite）：
-
-- `tests/test_automation_engine.py`：49 项——正常局、连续两局、暗牌、选择/补充仪器、
-  角色不符、举报 OR 判定、条件道具（R1 候补/R2 用上一回合）、时间预算跳道具、
-  三种退出、资产截断/零资产、金额回读重输、停止各时点、崩溃未决、活跃回合阻断、
-  回合跳变、模型异常/不可靠、保存重试/失败、页面抖动、窗口不在前台、六回合 R6 禁道具、
-  重复观测不重复动作、道具判断前不扫当前回合完整网格、手明确未发送、出价模型异常、
-  举报退出跨回合保持、金额回读异常时清理未发送意图、退出确认落盘竞态停止。
-- `tests/test_automation_policies.py`：25 项——条件、道具、退出、出价安全门、
-  玩家退出 OR（含跨回合保持）、状态机非法迁移、时间预算、配置校验。
-- `tests/test_action_ledger.py`：9 项；`tests/test_adapter_inputs.py`：9 项；
-  `tests/test_automation_integration.py`：1 项（真实 `single_cell_average` +
-  `simple_linear` 经假 IO 跑完整一局）。
-- 既有模型测试 69 项继续通过；当前共 **162 项**。
+2026-12-21 按 [测试规范](../../../docs/测试规范.md) 清理：P2 离线脚本化/纯策略/动作账本/
+观测装配器单测（`test_automation_engine`、`test_automation_policies`、`test_action_ledger`、
+`test_adapter_inputs`、`test_automation_integration`，清理前共 162 项）已删除。
+当前保留的自动化相关回归均为 P7 实机问题/真实接线用例：
 
 ```powershell
 $env:PYTHONPATH='src'
 .\.venv\Scripts\python.exe -m unittest `
-  tests.test_framework tests.test_single_cell_average tests.test_bidding tests.test_bidding_simple_linear `
-  tests.test_automation_engine tests.test_automation_policies tests.test_action_ledger `
-  tests.test_adapter_inputs tests.test_automation_integration -q
+  tests.test_p7_automation tests.test_p7_bug1_setup_order `
+  tests.test_p7_read_failfast tests.test_p7_live_session -q
 ```
+
+- `test_p7_automation`（16 项）：DARK 本人实际出价历史、选组/补全防重复购买与 fail-closed；
+- `test_p7_bug1_setup_order`（2 项）：bug1 仪器确认顺序（先补全当前组再切目标组）；
+- `test_p7_read_failfast`（2 项）：回合/结算读失败限次中止，防重复采样；
+- `test_p7_live_session`（11 项）：真实会话装配、`BuiltRun.assembly` 透传与运行日志。
+
+清理前计数与覆盖明细见 [待删除测试清单](../../../docs/待删除测试清单.md)。
 
 ## 9. 已知限制（P2 交付时；后续阶段进度见根 README）
 

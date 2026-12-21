@@ -321,21 +321,24 @@ P3 夹具的“网格-中”是 10 行偏移，本实现中页取 8 行（参考
 
 ## 9. 测试
 
-离线测试不依赖游戏窗口/真实鼠标；全部用假后端/假时钟/记录型驱动：
+离线测试不依赖游戏窗口/真实鼠标；全部用假后端/假时钟/记录型驱动。2026-12-21 按
+[测试规范](../../../docs/测试规范.md) 清理后仅保留与实机流程/校准问题相关的回归：
 
 ```powershell
 $env:PYTHONPATH='src'
-.\.venv\Scripts\python.exe -m unittest tests.test_agent_guard tests.test_agent_hand -v
+.\.venv\Scripts\python.exe -m unittest tests.test_agent_hand -v
 ```
 
-- `tests/test_agent_guard.py`：守卫阻断（失焦、尺寸、DPI、最小化、版本、身份变化、
-  窗口消失、查询异常）、结构化 blockers、两步动作中途失焦/驱动明确未发出/驱动
-  不确定、窗口移动后新原点、无自动重试。
-- `tests/test_agent_hand.py`：所有固定动作的精确原语序列、第 6 行预滚动、出价状态
-  与重试、无效金额/未开面板拒绝、提交一次且后再调用被拒、结算/退出、网格三页
-  滚动条落点、attempt_id 回合解析与显式上下文。
-- 当前共 **58 项**；与 P1–P3 及 P4 感知 59 项一起，P1–P4 全量 **485 项**；
-  最终计数与日志见验收汇报。
+- `tests/test_agent_hand.py` 保留 **23 项**：
+  - `NavigationAndSetupTest`（11 项）：六组导航、bug1 仪器确认/补全面板流程；
+  - `InstrumentUseTest`（7 项）：R1 实机修复回归（3/5 件组不点滚动条列、仅 6 件组
+    用滚动条、顶部箭头 `(681,246)`、第 6 行先滚到底、无效类型拒绝）；
+  - `SettlementAndGridTest`（5 项）：网格滚动条三页落点与 `flush_grid_scrollbar`。
+- 已删除：`test_agent_guard.py`、`test_agent_hand.py` 中 `ReportAndExitTest` /
+  `BidFlowTest` / `RoundParsingAndStateTest` 等离线序列/内部单测；手部只读检查
+  扩展与实机编排回归见 `test_p7_agent_inspection.py`、`test_p7_live_context_vision.py`。
+- 清理前的历史计数（手 58 项、P1–P4 485 项）见
+  [待删除测试清单](../../../docs/待删除测试清单.md)。
 
 ## 10. P7 追加动作与 bug1 修正（2026-12-20，实机验收进行中）
 

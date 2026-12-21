@@ -279,16 +279,11 @@ R1 无历史为 `False`。`street_price = previous_other_max_bid`：
 | `model.py` | `SimpleLinearBiddingModel.forward` 管线、暗牌分支、退出、异常兜底、日志/trace；`config_snapshot` 11 字段映射；`compute_dark_bid` / `fallback_bid` |
 | `__init__.py` | 本模型公开导出 |
 
-测试：`tests/test_bidding_simple_linear.py`，覆盖对手场景、Q13 两个拿下示例与严格
-比较 `+1`、R6/系数 1.0、天黑了六回合比例与 R6 沿用 R5、黏人/观望/自然低价装糖、
-退出条件 A/B 边界、异常兜底/确定性/trace/日志，以及参数快照（默认 11 字段精确值/
-顺序/类型、自定义设置反射、重复调用相等且返回新对象/不可变、不影响 `forward`）。
-共享契约、`BiddingModel` 抽象约束与公共工具测试见 `tests/test_bidding.py`；快照
-契约测试见 `tests/test_model_snapshot.py`。
-
-```bash
-PYTHONPATH=src python3 -m unittest tests.test_model_snapshot tests.test_bidding tests.test_bidding_simple_linear -q
-```
+2026-12-21 按 [测试规范](../../../../../docs/测试规范.md) 清理：原离线单测
+（`tests/test_bidding_simple_linear.py` 26 项，以及共享契约/快照单测）已删除。
+本模型当前通过真实夹具回放与 P7 实机流程验证（如 `tests/test_p7_automation.py`、
+`tests/test_p7_real_fixtures.py`、`tests/test_p7_live_eye.py`）；如实测遇到模型问题，
+按《测试规范》编写单模块定点脚本排查。
 
 ## 5. 默认参数下的示例与已知限制
 

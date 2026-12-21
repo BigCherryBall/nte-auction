@@ -92,5 +92,6 @@ for event in trace.events:
     `valuation.likelihood`、`valuation.gap.infer`、`valuation.posterior.summary` 等；
   - 关键异常/降级/矛盾使用 `TraceLevel.WARNING/ERROR`。
 
-测试覆盖：事件收集/禁用无操作/ContextVar 恢复/JSONL 写出，以及日志文本与 JSON 输出
-（见 `tests/test_framework.py`）。
+原框架离线单测（`tests/test_framework.py`）已按 [测试规范](../../../docs/测试规范.md)
+于 2026-12-21 删除；公共设施（资源定位/日志/调试轨迹）在实机运行与 P7 自检/运行日志中
+直接验证。

@@ -464,44 +464,29 @@ python -m nte_auction.perception.observe --grid 顶-1920x1080.png 中-1920x1080.
 ```powershell
 $env:PYTHONPATH='src'; $env:PYTHONDONTWRITEBYTECODE='1'; $env:PYTHONIOENCODING='utf-8'
 python -m unittest tests.test_perception_frames tests.test_perception_hud `
-  tests.test_perception_grid tests.test_perception_adapter tests.test_perception_live_guard `
-  tests.test_perception_replay tests.test_perception_cli -q
+  tests.test_perception_grid tests.test_perception_replay tests.test_perception_cli `
+  tests.test_perception_p4 -q
 # 全量 28+7 张真实 OCR 页面分类（约 1.5~2 分钟）
 $env:NTE_PERCEPTION_FULL_REPLAY='1'
 python -m unittest tests.test_perception_replay.FullFixtureGalleryTest -v
 ```
 
-P1–P3 默认套件共 **368 项**（2026-12-20 23:xx 简化前历史计数）：P1 69 + P2 94 +
-P3 205（帧/坐标 48、OCR/HUD 65、网格/对账 33、感知适配器 33、实时抓屏守卫 12、
-真实夹具回放 11、CLI 3）。默认跳过 2 项（游戏未运行时实机窗口定位；需显式开启的
-全量页面分类）。全部通过时约为 100~120 秒（OCR 真实图测试为主）。
+**2026-12-21 按 [测试规范](../../../docs/测试规范.md) 清理后**仅保留真实夹具/实机回归
+（原纯函数解析、合成 OCR、感知适配器、实时抓屏守卫等局部单测已删除，清理前计数见
+[待删除测试清单](../../../docs/待删除测试清单.md)）：
 
-P4 另增 `tests/test_perception_p4.py`（59 项：P4 读出/适配）；与 `agent` 58 项
-一起，P1–P4 全量套件 485 项通过（同为简化前历史计数），游戏窗口在运行时 skipped=1
-（仅可选全量 OCR 回放），详见根 README 与验收汇报。P4 实机采集截图在
-`tests/fixtures/p4_extra/`（21 张 1920×1080 客户区图）。
-
-**2026-12-20 23:xx 简化后定向回归（本次实测）**：`test_perception_grid` 29 +
-`test_p7_fixed_grid` 5 = **34 项**、`test_p7_settlement_grid` **11 项**、
-`test_perception_replay` **9 项**（skip 1，全量 OCR 回放可选）、`test_p7_live_eye`
-**22 项**、`test_p7_live_setup` **14 项**、`test_perception_frames` **45 项**、
-`test_perception_cli` **3 项** 均通过（live_eye 计数以本次实际加载为准；P7 报告
-§5.9 汇总）；**未重跑全量 discover**，也**未重新实机复测**，旧 exe 未重建。
-
-- `test_perception_frames`：`frame_from_image` 严格 1920×1080（RGB 保像素、RGBA/灰度
-  仅转 RGB、其他尺寸拒绝不缩放）/窗口定位/只读抓屏守卫（客户区非 1920×1080 抓屏前
-  拒绝、前台/最小化/recheck）；旧坐标往返/裁剪/缩放测试已删除。
-- `test_perception_hud`：页面分类、金额/历史/公示/情报纯解析 + 代表图真实 OCR。
-- `test_perception_grid`：固定切片/转换/227 旧名桥/最低价/对账/回合与结算真实三页/
-  输入校验（页数、RGB、尺寸、参数）+ 截断/重叠/低置信等；已删除旧自动对齐、覆盖、
-  单页、重复页与旧 2560 截图三页测试，另由 `test_p7_fixed_grid` 覆盖小仓/空仓。
-- `test_perception_adapter`：同回合、完整性、对账、公示、HUD issue fail-closed、
-  DARK 本人出价历史、举报昵称唯一匹配、结算等式/self_name 等安全校验。
-- `test_perception_replay`：固定切片三页→真实模型输入/输出、举报映射、结算值；
+- `test_perception_hud`（22 项）：代表图真实截图 + 真实 RapidOCR 回归。
+- `test_perception_grid`（6 项）：固定切片、真实回合/结算三页 EXACT 对账与输入校验。
+- `test_perception_p4`（11 项）：真实 P4 截图（无仪器组主页/仪器面板/出价金额/仪器列表）
+  与真实主页→领域观测适配。
+- `test_perception_replay`（9 项）：固定切片三页→真实模型输入/输出、举报映射、结算值；
   `FullFixtureGalleryTest` 可选全量页面分类（含旧 2560 截图，由测试辅助缩放）。
-- `test_perception_live_guard`：抓屏前后 TOCTOU 复检/窗口变化丢弃帧/稳定差值；
-  `test_perception_cli`：1920×1080 输入校验（非 1080p 拒绝）、`--image` 记录与
-  `--live` 失败路径。
+- `test_perception_cli`（3 项）：1920×1080 输入校验、`--image` 记录与 `--live` 失败路径。
+- `test_perception_frames`（9 项，边界项保留）：真实夹具裁剪/缩放辅助验证。
+- P7 真实夹具与实机回归：`test_p7_real_fixtures`、`test_p7_quick_probe`、
+  `test_p7_settlement_grid`、`test_p7_fixed_grid`、`test_p7_live_eye`、`test_p7_live_setup` 等。
+
+P4 实机采集截图在 `tests/fixtures/p4_extra/`（21 张 1920×1080 客户区图）。
 - **实机只读核对**（2026-12-19，当前版本窗口化 1920×1080；最终版守卫复测时间
   21:32 本地）：
   - 21:12 拍卖主界面：`AUCTION_HOME / 真珠场 / 小吱 / 至尊仪器组 / 资产
@@ -729,9 +714,9 @@ P4 只补“手里需要、眼睛原来没有”的读出；本包仍不导入�
 
 ### 10.5 测试与 P4 边界
 
-- 新增 `tests/test_perception_p4.py`：现 **59 项**（整页/资产/仪器面板/组分辨/
-  像素徽标/全已使用/金额/Setup 可空组/全已使用适配/bid→领域适配）；与
-  `test_perception_hud/adapter/cli` 一并运行通过。全量 P1–P4 为 485 项，日志见验收报告。
+- 新增 `tests/test_perception_p4.py`；2026-12-21 清理后保留 **11 项**真实截图回归
+  （无仪器组主页/仪器面板/组分辨/金额/Setup 可空组适配）；清理前 59 项及全量 485 项
+  为历史计数（见 [待删除测试清单](../../../docs/待删除测试清单.md)）。
 - 仍未解决/不属于感知：滚动后顶部可见项不再被当作选中组（现在 fail-closed），
   但单帧不能看到被遮住的仪器行；真实读取可用仪器仍需 P7 打开/滚动/回顶/关闭
   的编排。`used_instrument_this_round` 不从局内日志猜；
@@ -809,12 +794,12 @@ P4 只补“手里需要、眼睛原来没有”的读出；本包仍不导入�
   顶/中/底、`固定切片-回合-中.png`、`固定切片-结算-中.png`）；新增
   `tests/test_p7_real_fixtures.py`、`test_p7_quick_probe.py`、
   `test_p7_settlement_grid.py`、`test_p7_fixed_grid.py`。
-- **2026-12-20 23:xx 简化后的测试口径**：`test_perception_grid` 已删除旧自动对齐/
-  覆盖/单页/重复页/旧 2560 截图三页测试；固定切片回归 `test_perception_grid` 29 +
-`test_p7_fixed_grid` 5 = 34 项、`test_p7_settlement_grid` 11 项、
-  `test_perception_replay` 9 项（skip 1）、`test_p7_live_eye` 22 项（本次实际加载；
-  P7 报告 §5.9 汇总）、`test_p7_live_setup` 14 项、`test_perception_frames` 45 项、
-  `test_perception_cli` 3 项均通过；未重跑全量 discover。
+- **2026-12-21 清理后的测试口径**：固定切片回归 `test_perception_grid` 6 +
+  `test_p7_fixed_grid` 5 = 11 项、`test_p7_settlement_grid` 11 项、
+  `test_perception_replay` 9 项（skip 1）、`test_p7_live_eye` 22 项、
+  `test_p7_live_setup` 14 项、`test_perception_frames` 9 项、`test_perception_cli` 3 项、
+  `test_perception_hud` 22 项、`test_perception_p4` 11 项。2026-12-20 23:xx 的历史
+  定向回归计数（grid 29 / frames 45 等）为清理前记录。
 - **实机验证边界**：以上均为离线回归；简化后的采样/合并/严格 1080p **尚未重新实机
   复测**；旧 `dist/妮夏宝贝.exe` **未重建**，仍不包含本次简化与 23:1x 后的改动。
 - 只支持客户区恰好 1920×1080（其他分辨率抓屏前/构造帧拒绝）；UI 改版未验证；
