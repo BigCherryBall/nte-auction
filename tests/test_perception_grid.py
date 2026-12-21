@@ -7,6 +7,9 @@
   粉色勾选徽章由遮罩感知模板匹配排除后 EXACT 12,984,511。
 - 2026-12-21 R2 实机失败三页（仅 566×564 网格裁切，原样嵌入 1080p 采样框）：
   标准对局 19 件，含 8 个 1×1 品质彩格（其中 2 个红色），修复后 EXACT 160,693。
+- 2026-12-21 第二局 R2 实机失败三页（同样仅 566×564 网格裁切）：加倍！24 件，
+  10 个新增品质彩格中含 1 个紫色彩格；紫彩格按原值 1,988 计且不叠倍率，修复后
+  EXACT 671,527（旧算法误 ×2 成 3,976，lower_bound=673,515、delta=-1,988）。
 """
 
 from __future__ import annotations
@@ -57,6 +60,11 @@ _R2_REAL_GRID_NAMES: tuple[str, ...] = (
     "实测R2-网格-中.png",
     "实测R2-网格-底.png",
 )
+_R2_PURPLE_DOUBLE_GRID_NAMES: tuple[str, ...] = (
+    "实测R2-加倍-网格-顶.png",
+    "实测R2-加倍-网格-中.png",
+    "实测R2-加倍-网格-底.png",
+)
 
 
 def _load_new_page(name: str) -> Image.Image:
@@ -81,10 +89,10 @@ def _load_settle_pages() -> list[Image.Image]:
     ]
 
 
-def _load_r2_real_grid_pages() -> list[Image.Image]:
-    """把实测 R2 debug 纯网格裁切原样贴回 1920×1080 对应采样框。"""
+def _load_real_grid_pages(names: tuple[str, ...]) -> list[Image.Image]:
+    """把实测 debug 纯网格裁切原样贴回 1920×1080 对应采样框。"""
     pages: list[Image.Image] = []
-    for name in _R2_REAL_GRID_NAMES:
+    for name in names:
         with Image.open(P7_EXTRA_DIR / name) as raw:
             crop: Image.Image = raw.convert("RGB")
         if crop.size != (566, 564):
@@ -93,6 +101,14 @@ def _load_r2_real_grid_pages() -> list[Image.Image]:
         page.paste(crop, (GRID_VIEW_BOX[0], GRID_VIEW_BOX[1]))
         pages.append(page)
     return pages
+
+
+def _load_r2_real_grid_pages() -> list[Image.Image]:
+    return _load_real_grid_pages(_R2_REAL_GRID_NAMES)
+
+
+def _load_r2_purple_double_grid_pages() -> list[Image.Image]:
+    return _load_real_grid_pages(_R2_PURPLE_DOUBLE_GRID_NAMES)
 
 
 def _find_item(result: GridCaptureResult, *, row: int, col: int) -> GridItem:
@@ -549,6 +565,68 @@ class RealRound2DisplayCellTest(unittest.TestCase):
         self.assertEqual(wheel["shape"], [3, 3])
         self.assertEqual(wheel["item_id"], 58)
         self.assertEqual(wheel["value"], 27159)
+
+
+class RealRound2PurpleDoubleDisplayCellTest(unittest.TestCase):
+    """2026-12-21 第二局 R2 实机失败回归：加倍！下纯品质紫彩格不叠倍率。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.result = merge_grid_pages(
+            _load_r2_purple_double_grid_pages(),
+            system_estimate=671527,
+            buff=FieldBuff.PURPLE_DOUBLE,
+            round_no=2,
+            frame_ids=(160, 161, 162),
+        )
+
+    def test_purple_display_cell_is_not_doubled_while_confirmed_purple_item_is(self) -> None:
+        """修复前：紫色彩格按 1,988×2=3,976 → lower_bound=673,515、delta=-1,988；
+        修复后：已揭盲紫件仍 ×2，彩格按原值 1,988 计 → EXACT 671,527。
+
+        R1（同局、加倍！）14 件 EXACT 643,077；R2 只新增超级品鉴的 10 个彩格
+        （1 紫、3 绿、5 金、1 白），其余 9 个彩格合计 26,462。估价只涨 28,450，
+        余下 1,988 正好是紫色 1×1 最低价原值，证明彩格没有翻倍。
+        """
+        result: GridCaptureResult = self.result
+        self.assertTrue(result.complete)
+        self.assertTrue(result.verified)
+        self.assertIs(result.reconciliation.status, GridReconciliationStatus.EXACT)
+        self.assertIs(result.buff, FieldBuff.PURPLE_DOUBLE)
+        self.assertEqual(result.reconciliation.system_estimate, 671527)
+        self.assertEqual(result.reconciliation.lower_bound, 671527)
+        self.assertEqual(result.reconciliation.known_value, 636364)
+        self.assertEqual(result.reconciliation.unknown_value, 35163)
+        self.assertEqual(result.reconciliation.delta, 0)
+        self.assertEqual(result.reconciliation.counted_items, 24)
+        self.assertEqual(result.reconciliation.buffed_items, 1)
+        self.assertEqual(len(result.items), 24)
+        self.assertEqual(result.issues, ())
+        self.assertIn("仅品质彩格最低价按原值计", result.reconciliation.detail)
+        self.assertIn("倍率生效 1 件", result.reconciliation.detail)
+
+        # 已揭盲的紫色「拈花小像」仍按 18,075×2=36,150 计入（known_value 对账已覆盖）。
+        photo: GridItem = _find_item(result, row=0, col=1)
+        self.assertEqual(photo.item_id, 91)
+        self.assertEqual(photo.value, 18075)
+        self.assertIs(photo.quality, Quality.PURPLE)
+
+        display_payloads: list[dict[str, object]] = [
+            grid_item_debug_dict(item) for item in result.items
+        ]
+        displays: list[dict[str, object]] = [
+            payload for payload in display_payloads if payload["display"] is not None
+        ]
+        self.assertEqual(len(displays), 11)
+        purple_displays: list[dict[str, object]] = [
+            payload for payload in displays if payload["quality"] == Quality.PURPLE.value
+        ]
+        self.assertEqual(len(purple_displays), 1)
+        purple_display: dict[str, object] = purple_displays[0]
+        self.assertEqual(purple_display["display"], {"row": 0, "col": 6})
+        self.assertIsNone(purple_display["shape"])
+        self.assertEqual(purple_display["item_id"], 0)
+        self.assertEqual(purple_display["value"], 0)
 
 
 if __name__ == "__main__":

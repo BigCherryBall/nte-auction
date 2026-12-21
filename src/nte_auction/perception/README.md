@@ -323,14 +323,17 @@ merge_grid_pages(pages, *, system_estimate, buff, frame_ids=(), round_no=0,
 ### 4.3 与“当前估价”对账
 
 `reconcile_grid(items, system_estimate, buff, *, bridge, grid_complete, ...)`；对每件：
-- 已确认身份 → 图鉴 `value`；
-- 有 shape+quality → 同品质同形状图鉴最低价；
-- 只有 shape（灰轮廓）→ 同形状任意品质最低价；
-- 只有 quality（display，1×1 品质彩格）→ 同品质 **1×1** 图鉴最低价，不是该品质
-  全形状最低价（2026-12-21 R2 实测：2 个红色彩格各 50,000，不是 29,977；
-  差额 40,046 正来自旧口径）。`display` 仍不冒充已知形状的 1×1 藏品；
+- 已确认身份 → 图鉴 `value`；对应品质的加倍 buff ×2；
+- 有 shape+quality（已确认轮廓与品质）→ 同品质同形状图鉴最低价，再按品质 ×2；
+- 只有 shape（灰轮廓）→ 同形状任意品质最低价，品质未知不叠倍率；
+- 只有 quality（display，1×1 品质彩格）→ 同品质 **1×1** 图鉴最低价**原值**，
+  不叠场地倍率，也不是该品质全形状最低价（2026-12-21 R2 实测：2 个红色彩格各
+  50,000，不是 29,977；差额 40,046 正来自旧口径）。同日第二局 R2 实测：紫色彩格
+  按原值 1,988 计入；若按 “加倍！” ×2 成 3,976，下界会多 1,988、复现
+  `delta=-1,988`。`display` 仍不冒充已知形状的 1×1 藏品；
 - 无值可算 → 计入 `uncounted`，状态 `INCOMPLETE`。
-`PURPLE_DOUBLE` 紫色 ×2、`GOLD_DOUBLE` 金色 ×2，其它 buff 不加成。
+`PURPLE_DOUBLE` 对已确认身份或形状+品质的紫色藏品 ×2、`GOLD_DOUBLE` 对金色同理；
+只有品质的 1×1 彩格最低价不翻倍，其它 buff 不加成。
 `lower_bound=known_value+unknown_value`；`delta=system_estimate-lower_bound`（有符号）。
 
 | `GridReconciliationStatus` | 含义 |
@@ -489,7 +492,9 @@ python -m unittest tests.test_perception_replay.FullFixtureGalleryTest -v
 [待删除测试清单](../../../docs/待删除测试清单.md)）：
 
 - `test_perception_hud`（22 项）：代表图真实截图 + 真实 RapidOCR 回归。
-- `test_perception_grid`（6 项）：固定切片、真实回合/结算三页 EXACT 对账与输入校验。
+- `test_perception_grid`（8 项）：固定切片、真实回合/结算三页 EXACT 对账与输入校验；
+  含 2026-12-21 标准局与「加倍！」局 R2 真实失败帧回放（后者验证纯品质紫彩格
+  不叠倍率，见 §4.3）。
 - `test_perception_p4`（11 项）：真实 P4 截图（无仪器组主页/仪器面板/出价金额/仪器列表）
   与真实主页→领域观测适配。
 - `test_perception_replay`（9 项）：固定切片三页→真实模型输入/输出、举报映射、结算值；

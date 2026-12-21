@@ -18,8 +18,9 @@
 - 只有形状+品质：同品质同形状最低价（再按品质应用倍率）；
 - 只有形状（灰轮廓）：同形状任意品质最低价（品质未知，不应用倍率）；
 - 只有品质（display 展示格，画面占位 1×1）：同品质 **1×1** 藏品最低价
-  （再按品质应用倍率）；不是该品质所有形状的最低价。实测红色彩格按
-  50,000/格计，而红色全形状最低价是 29,977；
+  原值，**不叠场地倍率**；不是该品质所有形状的最低价。实测红色彩格按
+  50,000/格计，而红色全形状最低价是 29,977；2026-12-21 加倍局实测紫色彩格
+  按 1,988 原值计入（×2 会多算 delta=1,988）；
 - 无可算值：跳过并记录，令对账状态为 ``INCOMPLETE``（不精确对账）。
 """
 
@@ -627,9 +628,15 @@ def _buff_note(buff: FieldBuff | None, buffed_items: int) -> str:
     if buff is None:
         return "buff=None（未提供/未知，不应用倍率）"
     if buff is FieldBuff.GOLD_DOUBLE:
-        return f"buff=GOLD_DOUBLE（{buff.value}，金色金额/最低价 ×2，本次倍率生效 {buffed_items} 件）"
+        return (
+            f"buff=GOLD_DOUBLE（{buff.value}，金色已确认价值/已知轮廓最低价 ×2；"
+            f"仅品质彩格最低价按原值计，本次倍率生效 {buffed_items} 件）"
+        )
     if buff is FieldBuff.PURPLE_DOUBLE:
-        return f"buff=PURPLE_DOUBLE（{buff.value}，紫色金额/最低价 ×2，本次倍率生效 {buffed_items} 件）"
+        return (
+            f"buff=PURPLE_DOUBLE（{buff.value}，紫色已确认价值/已知轮廓最低价 ×2；"
+            f"仅品质彩格最低价按原值计，本次倍率生效 {buffed_items} 件）"
+        )
     return f"buff={buff.name}（{buff.value}，无金额倍率，倍率生效 {buffed_items} 件）"
 
 
@@ -692,16 +699,18 @@ def _value_single_item(
         # 红色全形状最低 29,977（1×2「酥酥酥天丼」/1×3「最爱的披萨」）
         # 少算 2×20,023=40,046，恰好是那次对账 delta。display 仍不冒充
         # 1×1 藏品（真实轮廓未知，shape 保持 None）。
+        # 同日加倍局实测：已揭盲紫件与紫色轮廓的最低/实际价值按 ×2 计，但
+        # 纯品质紫色彩格只按原值 1,988 计入，不叠倍率；若误 ×2 成 3,976，
+        # 下界会比 system_estimate 高 1,988（2026-12-21 第二局 R2）。
         quality_only_result: MinValueResult = bridge.min_value_quality_shape(
             item.quality, _DISPLAY_CELL_SHAPE
         )
         if quality_only_result.found:
-            multiplier = _buff_multiplier(item.quality, buff)
             return _ItemValuation(
                 countable=True,
-                value=quality_only_result.value * multiplier,
+                value=quality_only_result.value,
                 known=False,
-                buffed=multiplier > 1,
+                buffed=False,
             )
         return _ItemValuation(
             countable=False,
