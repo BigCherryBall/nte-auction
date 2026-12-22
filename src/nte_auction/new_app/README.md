@@ -9,6 +9,8 @@
 > 退出等分支尚待覆盖；旧神经中枢仍原样保留，待新中枢实机验收后彻底删除。
 > 2026-12-22 后续：静态页面锚点已补齐（30/30 页 local+full，0 占位、0 `review_note`），
 > 购买确认按用户确认的文案/同布局补入；尚未进行实机 `diagnose` 复核。
+> 2026-12-22 晚：按用户确认取消 new_app 的双帧稳定门（整帧与网格 ROI 平均差比较），
+> 业务观察改为单帧抓取；旧 `app/live_eye.py` 的旧稳定门原样保留、不改不导入。
 
 相关文档：
 
@@ -24,8 +26,8 @@
 2. **绝不依赖、修改旧神经中枢或旧 `app`**：不导入旧 `app`/`automation` 流程与引擎、
    旧 `GameEye`/`LiveScreenObserver`/`GameHand`/`LiveSetupController` 等编排；旧中枢
    后续会在新中枢适配完成后**彻底删除**，新中枢不得留下对它的导入或运行期依赖。
-   需要借鉴的旧逻辑（例如固定动作原子回执、面板按钮文本分类、网格稳定性判据）
-   已经/必须复制改写进 `new_app` 目录，而不是 import 旧模块。
+   需要借鉴的旧逻辑（例如固定动作原子回执、面板按钮文本分类）已经/必须复制改写
+   进 `new_app` 目录，而不是 import 旧模块。
 3. **纯工具层可以复用**：`perception`（抓屏/OCR/HUD/快速区域/网格）、
    `agent.input`/`agent.window`/`agent.layout` 的底层守卫/输入原语/布局标定、
    `domain` 共享只读数据契约、`adapter.perception` 纯转换函数。注意当前
@@ -52,8 +54,7 @@
 | `clock.py` | `SystemClock`：单调时钟 + 休眠（不依赖旧 `automation`） |
 | `vision.py` | `LiveNavigationVision`：真实环境只读 `NavigationVisionPort` 适配器（阶段 3.1） |
 | `diagnose.py` | 阶段 3.1 只读页面诊断：`observe_once()`、`wait_for_target()` 与 CLI |
-| `stability.py` | 稳定抓屏的纯图像判据：整帧平均绝对差、网格 ROI 轮廓微光容忍 |
-| `observer.py` | `LiveBusinessCapture` + `BusinessObserver`：新中枢只读业务观察层；网格对账失败记 ERROR，并调用可选诊断落盘 |
+| `observer.py` | `LiveBusinessCapture` + `BusinessObserver`：新中枢只读业务观察层；单帧抓取（无稳定门）；系统价对账失败记 ERROR，并调用可选诊断落盘 |
 | `grid_diagnostics.py` | `GridDiagnostics`：沿用旧中枢的网格调试图/失败诊断（三页原图、拼接图、meta JSON、失败 JSON；仅诊断，不影响识别） |
 | `actions.py` | `FixedActionRun`：新中枢自己的固定动作原子序列与回执聚合 |
 | `hand.py` | `BusinessHand`：新中枢手部业务固定动作层（复用纯输入工具/布局） |
@@ -101,15 +102,17 @@ python -m nte_auction.new_app.diagnose --wait-for auction_home --timeout 10
 
 ### 4.1 `LiveBusinessCapture`
 
-业务观察需要的**稳定抓屏**（与导航的单帧抓屏分开）：
+业务观察使用**单帧抓取**，不再连抓两帧比较稳定度：
 
-- 每次逻辑抓屏连续抓两帧（同 `frame_id`/同 `batch_id`），每帧重新过窗口身份/
-  前台/DPI/客户区守卫（`require_foreground=True`、`validate_current=ALWAYS`）；
-- 间隔默认 0.15s；整帧比较逐通道平均绝对差 ≤0.75/255；
-- 可传 `roi` 对网格区域做稳定判断，允许已揭示藏品轮廓微光（判据实现在
-  `stability.py`，从已验证逻辑复制改写，不依赖旧 `app.live_eye`）；
-- 不稳定时仍返回 `CaptureOutcome.success` 但 `quality.stable=False` 与 notes，
-  由 `BusinessObserver` 拒绝使用；定位/抓屏异常返回 `CaptureOutcome.failure`；
+- 每次逻辑抓屏只抓一帧；重新过窗口身份/前台/DPI/客户区守卫
+  （`require_foreground=True`、`validate_current=ALWAYS`），保留抓屏前后窗口复核；
+- 原整帧平均绝对差和网格 ROI 稳定判据已从 new_app 删除（不再有
+  `stability.py`、`stable` 拒绝或 `roi` 稳定比较）；页面身份由 `navigation`
+  状态机负责，业务字段由各就绪门/对账负责；
+- 单帧通过窗口/前台/客户区守卫即视为已接受帧；为满足共享契约
+  `FrameQuality.is_trustworthy`（`merge_observed_grid`、`quick_bid_amount` 等仍读
+  `stable`），new_app 在内部把已接受单帧的 `stable` 置 True，**不再做像素稳定比较**；
+- 定位/抓屏异常返回 `CaptureOutcome.failure`；
 - `begin_batch()` 分配批次号，供网格顶/中/底三页共用同一 `batch_id`。
 
 ### 4.2 `BusinessObserver`
@@ -121,14 +124,14 @@ python -m nte_auction.new_app.diagnose --wait-for auction_home --timeout 10
 |---|---|---|
 | `read_home()` | `HomeReading \| None` | 主页完整 HUD（场地/角色/组/资产/overlay）+ 快捷区域当前组名/占位/开始匹配文案 |
 | `read_instrument_panel()` | `PanelReading \| None` | 仪器组弹层完整读取：`InstrumentPanelObservation` + 底部按钮文案与 `PanelActionKind` |
-| `read_panel_quick()` | `QuickPanelReading \| None` | 只抓稳定画面 + 小区域 read：面板标题、底部按钮、前 5 行预览仪器（不做全图 OCR） |
+| `read_panel_quick()` | `QuickPanelReading \| None` | 只抓单帧 + 小区域 read：面板标题、底部按钮、前 5 行预览仪器（不做全图 OCR） |
 | `read_round_hud()` | `RoundHudReading \| None` | 回合页完整 `ScreenRead` + `RoundHudObservation`（不滚动网格） |
 | `read_settlement_hud()` | `SettlementHudReading \| None` | 结算页完整 `ScreenRead` + `SettlementHudObservation`（不跳动画/不离开） |
 | `read_report_hud()` | `ReportHudReading \| None` | 举报界面完整 `ScreenRead` + `ReportHudObservation` |
 | `read_report(round_read)` | `ReportObservation \| None` | 读取举报页并用上一回合 `ScreenRead` 映射为领域观测 |
-| `read_bid_amount()` | `BidAmountObservation \| None` | 先用稳定帧做快速区域金额回读，失败再同帧完整 OCR 兜底；只返回严格精确金额/合法空输入 |
-| `capture_stable_frame(roi=None)` | `Frame \| None` | 取一帧可信稳定画面（不含 OCR） |
-| `begin_batch()` / `capture_grid_frame(batch_id, roi=...)` | `int` / `Frame \| None` | 网格三页同批抓帧 |
+| `read_bid_amount()` | `BidAmountObservation \| None` | 先用单帧做快速区域金额回读，失败再同帧完整 OCR 兜底；只返回严格精确金额/合法空输入 |
+| `capture_frame()` | `Frame \| None` | 取一帧已接受业务画面（单帧，不含 OCR） |
+| `begin_batch()` / `capture_grid_frame(batch_id)` | `int` / `Frame \| None` | 网格三页同批抓单帧 |
 | `merge_grid(frames, system_estimate=..., buff=..., round_no=...)` | `GridCaptureResult \| None` | 把同批次顶/中/底三帧合并为固定切片网格/对账结果 |
 
 `PanelActionKind`：`REFILL`（补全）/`PURCHASE`（购买并使用）/`USE`（使用）/
@@ -142,7 +145,7 @@ batch_id = observer.begin_batch()
 # hand.flush_grid_scrollbar(...)
 # for target in (TOP, MIDDLE, BOTTOM):
 #     hand.scroll_grid(..., target)
-#     frame = observer.capture_grid_frame(batch_id, roi=GRID_VIEW_BOX)
+#     frame = observer.capture_grid_frame(batch_id)
 # hand.scroll_grid(..., TOP)
 grid = observer.merge_grid(
     frames, system_estimate=..., buff=..., round_no=...,
@@ -236,9 +239,10 @@ grid = observer.merge_grid(
   结算；
 - **退出**：`round_N_to_exit_confirm` → 停止检查 → `CONFIRM_EXIT` 先落账本 →
   `exit_confirm_to_safe_confirm` 确认并确认安全页；不回落出价；
-- **结算/保存**：读取结算 HUD（必要时 `BusinessHand.skip_settlement_animation`）
-  + 三页网格 + 自身昵称组装 `SettlementObservation` → 构建 `GameRecord` → 保存 →
-  `settlement_leave_to_safe` 离开结算并回主页。
+- **结算/保存**：读取结算 HUD；必需字段未齐时**每次结算最多尝试一次**
+  `BusinessHand.skip_settlement_animation`（`SENT`/`UNCERTAIN` 或未发送后都不再
+  重复点击，后续只重读 HUD）+ 三页网格 + 自身昵称组装 `SettlementObservation` →
+  构建 `GameRecord` → 保存 → `settlement_leave_to_safe` 离开结算并回主页。
 - 所有快照/事件/记录使用既有 `domain` 契约（`RunSnapshot`/`RunEvent`/`RunOutcome`/
   `RunRecord`/`GameRecord`/`RoundRecord`），UI 可直接消费。
 
@@ -294,6 +298,7 @@ grid = observer.merge_grid(
    锚点仍需 Win10 实机 `diagnose` 逐页复核；启动安全已接受 `PAGE_GRAPH.safe_pages`
    全四页，地图/都市闲趣启动会自动导航回拍卖主页；
 3. 旧中枢仍原样保留；新中枢验收彻底完成后才会删除旧中枢/旧手部多步骤函数；
-4. `BusinessObserver` 的完整 HUD 读取依赖稳定抓屏与全图 OCR，耗时仍较高；准备页
+4. `BusinessObserver` 的完整 HUD 读取依赖单帧抓屏与全图 OCR，耗时仍较高；准备页
    预览/列表与金额回读优先走小区域 rec-only；
-5. 网格三页滚动/抓帧编排在引擎流程组合；`merge_grid` 只接受同批次三帧可信稳定帧。
+5. 网格三页滚动/抓帧编排在引擎流程组合；`merge_grid` 只接受同批次三帧已接受画面
+   （窗口/前台/客户区可靠，但不再做双帧稳定比较）。

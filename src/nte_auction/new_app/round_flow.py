@@ -67,7 +67,7 @@ from nte_auction.navigation import (
     PageVisit,
 )
 from nte_auction.perception.frame import Frame
-from nte_auction.perception.grid import GRID_VIEW_BOX, GridCaptureResult
+from nte_auction.perception.grid import GridCaptureResult
 from nte_auction.perception.hud import ScreenRead
 from nte_auction.perception.observations import (
     RoundDisplayMode,
@@ -332,9 +332,7 @@ class RoundFlowMixin:
                 return None
             frame: Frame | None = None
             for capture_attempt in range(2):
-                frame = self._observer.capture_grid_frame(
-                    batch_id, roi=GRID_VIEW_BOX
-                )
+                frame = self._observer.capture_grid_frame(batch_id)
                 if frame is not None:
                     break
                 if capture_attempt == 0:
@@ -1363,10 +1361,15 @@ class RoundFlowMixin:
         )
         attempts: int = 0
         last_error: str = "未取得完整结算观测"
+        skip_attempted: bool = False
         while True:
-            settlement: SettlementObservation | None = (
-                self._read_settlement_once()
+            settlement: SettlementObservation | None
+            skipped_now: bool
+            settlement, skipped_now = self._read_settlement_once(
+                allow_skip=not skip_attempted
             )
+            if skipped_now:
+                skip_attempted = True
             if settlement is not None:
                 return settlement
             last_error = self._last_observation_error or last_error
@@ -1384,8 +1387,12 @@ class RoundFlowMixin:
                 )
             self._sleep_poll()
 
-    def _read_settlement_once(self) -> SettlementObservation | None:
+    def _read_settlement_once(
+        self, *, allow_skip: bool = True
+    ) -> tuple[SettlementObservation | None, bool]:
+        """读取一次结算；返回（结算观测或 None，本次是否尝试过跳过动画）。"""
         self._last_observation_error = None
+        skipped: bool = False
         reading: SettlementHudReading | None = (
             self._observer.read_settlement_hud()
         )
@@ -1393,11 +1400,20 @@ class RoundFlowMixin:
             self._last_observation_error = (
                 self._observer.last_error or "未取得结算 HUD"
             )
-            return None
-        if self._settlement_blocking_issues(reading.hud):
+            return None, skipped
+        blocking: tuple[str, ...] = self._settlement_blocking_issues(reading.hud)
+        if blocking:
+            if not allow_skip:
+                self._last_observation_error = (
+                    "跳过动画已发送，结算 HUD 仍不完整：" + "；".join(blocking)
+                )
+                return None, skipped
             skip_id: str = self._new_attempt_id(
                 ActionKind.SKIP_SETTLEMENT_ANIMATION, self._last_round_no
             )
+            # 每次结算最多尝试一次“跳过动画”；无论回执是否 SENT，后续只重读，
+            # 不再重复点击。是否成功由回执与后续 HUD 字段读取判定。
+            skipped = True
             skip_receipt: InputReceipt = self._hand.skip_settlement_animation(
                 skip_id, round_no=self._last_round_no
             )
@@ -1413,7 +1429,7 @@ class RoundFlowMixin:
                     "跳过结算动画未成功发送："
                     + (skip_receipt.error or skip_receipt.dispatch_status.value)
                 )
-                return None
+                return None, skipped
             reading2: SettlementHudReading | None = (
                 self._observer.read_settlement_hud()
             )
@@ -1421,13 +1437,16 @@ class RoundFlowMixin:
                 self._last_observation_error = (
                     self._observer.last_error or "跳过动画后未取得结算 HUD"
                 )
-                return None
-            if self._settlement_blocking_issues(reading2.hud):
+                return None, skipped
+            blocking2: tuple[str, ...] = self._settlement_blocking_issues(
+                reading2.hud
+            )
+            if blocking2:
                 self._last_observation_error = (
                     "跳过动画后结算 HUD 仍不完整："
-                    + "；".join(self._settlement_blocking_issues(reading2.hud))
+                    + "；".join(blocking2)
                 )
-                return None
+                return None, skipped
             reading = reading2
         if (
             self._last_round_no < 1
@@ -1437,7 +1456,7 @@ class RoundFlowMixin:
             self._last_observation_error = (
                 "缺少上一回合本人昵称/回合号/场地条件，不能构造结算真值"
             )
-            return None
+            return None, skipped
         expected_round: int = self._last_round_no
         frames: list[Frame] | None = self._sample_grid_pages(expected_round)
         if frames is None:
@@ -1445,7 +1464,7 @@ class RoundFlowMixin:
                 self._last_observation_error
                 or "结算网格三页采样失败"
             )
-            return None
+            return None, skipped
         grid: GridCaptureResult | None = self._observer.merge_grid(
             frames,
             system_estimate=reading.hud.system_estimate,
@@ -1459,7 +1478,7 @@ class RoundFlowMixin:
                 "结算网格三页合并失败："
                 + (self._observer.last_error or "unknown")
             )
-            return None
+            return None, skipped
         try:
             observation: SettlementObservation = settlement_observation_from_read(
                 reading.read,
@@ -1470,8 +1489,8 @@ class RoundFlowMixin:
             )
         except (PerceptionAssemblyError, ValueError) as exc:
             self._last_observation_error = f"结算观测适配失败：{exc}"
-            return None
-        return observation
+            return None, skipped
+        return observation, skipped
 
 
 def _receipt_from_action(

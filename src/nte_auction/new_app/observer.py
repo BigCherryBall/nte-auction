@@ -2,8 +2,8 @@
 
 职责：
 
-- 通过 ``LiveBusinessCapture`` 做只读稳定抓屏（单帧成对确认；不等待整帧之外的
-  额外条件，不发送任何输入）；
+- 通过 ``LiveBusinessCapture`` 做只读单帧抓屏（新中枢不做双帧稳定门；只保留
+  窗口/前台/客户区守卫，不发送任何输入）；
 - 通过 ``BusinessObserver`` 复用 ``perception`` 的 HUD/快速区域/网格读取能力，
   读取拍卖主页、回合 HUD、结算、举报、出价金额、仪器面板与网格三页数据；
 - 页面级身份判断（当前是哪一页）由独立 ``navigation`` 静态页面网络负责，本模块
@@ -19,8 +19,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
-
-from PIL import Image
 
 from nte_auction.adapter.perception import (
     bid_amount_observation_from_read,
@@ -61,17 +59,8 @@ from nte_auction.perception.quick_probe import (
 from nte_auction.perception.textutil import compact_text
 from nte_auction.perception.window import LocatedWindow, find_game_window
 
-from .clock import SystemClock
 from .grid_diagnostics import GridDiagnostics
-from .ports import BusinessCapturePort, MonotonicClockPort
-from .stability import (
-    MEAN_ABS_DIFF_STABLE_THRESHOLD,
-    grid_roi_is_stable,
-    mean_abs_image_difference,
-)
-
-DEFAULT_STABILITY_INTERVAL_SECONDS: float = 0.15
-"""两次稳定比较抓屏之间的间隔（与现有实时观察一致）。"""
+from .ports import BusinessCapturePort
 
 _LOGGER = get_logger("new_app.observer")
 
@@ -234,43 +223,18 @@ class ReportHudReading:
 
 
 class LiveBusinessCapture:
-    """新中枢自己的只读稳定抓屏实现。
+    """新中枢自己的只读单帧抓屏实现。
 
-    每次逻辑抓屏连续抓两帧（同 ``frame_id``/``batch_id``），逐帧重新过窗口身份/
-    前台/DPI/客户区守卫；整帧或指定 ROI 稳定性不通过时如实返回 ``stable=False``
-    的画面，由观察层拒绝使用。任何定位/抓屏异常都转成 ``CaptureOutcome.failure``。
+    每次逻辑抓屏只抓一帧，不连抓两帧比较稳定度；仍逐帧重新过窗口身份/
+    前台/DPI/客户区与抓屏前后窗口守卫。单帧通过守卫后把共享契约的
+    ``stable`` 标记为已接受，供 ``is_trustworthy`` 下游使用；它不再表示
+    “两帧画面相同”。任何定位/抓屏异常都转成 ``CaptureOutcome.failure``。
     """
 
-    _clock: MonotonicClockPort
-    _interval_seconds: float
-    _max_mean_abs_diff: float
     _frame_seq: int
     _batch_seq: int
 
-    def __init__(
-        self,
-        *,
-        clock: MonotonicClockPort | None = None,
-        stability_interval_seconds: float = DEFAULT_STABILITY_INTERVAL_SECONDS,
-        max_mean_abs_diff: float = MEAN_ABS_DIFF_STABLE_THRESHOLD,
-    ) -> None:
-        if clock is not None and not isinstance(clock, MonotonicClockPort):
-            raise TypeError("clock 必须是 MonotonicClockPort 或 None")
-        if (
-            not isinstance(stability_interval_seconds, (int, float))
-            or isinstance(stability_interval_seconds, bool)
-            or float(stability_interval_seconds) < 0.0
-        ):
-            raise ValueError("stability_interval_seconds 必须是非负数")
-        if (
-            not isinstance(max_mean_abs_diff, (int, float))
-            or isinstance(max_mean_abs_diff, bool)
-            or not 0.0 <= float(max_mean_abs_diff) <= 255.0
-        ):
-            raise ValueError("max_mean_abs_diff 必须在 0..255")
-        self._clock = clock if clock is not None else SystemClock()
-        self._interval_seconds = float(stability_interval_seconds)
-        self._max_mean_abs_diff = float(max_mean_abs_diff)
+    def __init__(self) -> None:
         self._frame_seq = 0
         self._batch_seq = 0
 
@@ -278,29 +242,17 @@ class LiveBusinessCapture:
         self._batch_seq += 1
         return self._batch_seq
 
-    def capture_stable(
-        self,
-        *,
-        roi: tuple[int, int, int, int] | None = None,
-    ) -> CaptureOutcome:
-        return self._capture_pair(self.begin_batch(), roi=roi)
+    def capture(self) -> CaptureOutcome:
+        """抓取一帧；不比较两帧、不检查稳定度。"""
+        return self._capture_single(self.begin_batch())
 
-    def capture_stable_in_batch(
-        self,
-        batch_id: int,
-        *,
-        roi: tuple[int, int, int, int] | None = None,
-    ) -> CaptureOutcome:
+    def capture_in_batch(self, batch_id: int) -> CaptureOutcome:
+        """在指定批次内抓取一帧；不比较两帧、不检查稳定度。"""
         if not isinstance(batch_id, int) or isinstance(batch_id, bool) or batch_id < 1:
             return CaptureOutcome.failure(f"batch_id 必须是正整数：{batch_id!r}")
-        return self._capture_pair(batch_id, roi=roi)
+        return self._capture_single(batch_id)
 
-    def _capture_pair(
-        self,
-        batch_id: int,
-        *,
-        roi: tuple[int, int, int, int] | None,
-    ) -> CaptureOutcome:
+    def _capture_single(self, batch_id: int) -> CaptureOutcome:
         try:
             window: LocatedWindow | None = find_game_window()
         except Exception as exc:
@@ -313,55 +265,35 @@ class LiveBusinessCapture:
         self._frame_seq += 1
         frame_id: int = self._frame_seq
         try:
-            first: CaptureOutcome = capture_client(
+            outcome: CaptureOutcome = capture_client(
                 window,
                 frame_id=frame_id,
                 batch_id=batch_id,
                 require_foreground=True,
                 validate_current=CurrentWindowCheck.ALWAYS,
             )
-            if not first.ok or first.frame is None:
+            if not outcome.ok or outcome.frame is None:
                 return CaptureOutcome.failure(
-                    first.error or "第一次抓屏失败", window=first.window or window
+                    outcome.error or "单帧抓屏失败", window=outcome.window or window
                 )
-            self._clock.sleep(self._interval_seconds)
-            second: CaptureOutcome = capture_client(
-                window,
-                frame_id=frame_id,
-                batch_id=batch_id,
-                require_foreground=True,
-                validate_current=CurrentWindowCheck.ALWAYS,
-            )
-            if not second.ok or second.frame is None:
+            frame: Frame = outcome.frame
+            quality: FrameQuality = frame.quality
+            if not quality.window_ok or not quality.foreground:
                 return CaptureOutcome.failure(
-                    second.error or "第二次抓屏失败", window=second.window or window
+                    "单帧抓屏窗口/前台校验未通过："
+                    f"window_ok={quality.window_ok}, foreground={quality.foreground}",
+                    window=outcome.window or window,
                 )
-
-            first_image: Image.Image = first.frame.image
-            second_image: Image.Image = second.frame.image
-            stable: bool
-            failure_note: str
-            if roi is not None:
-                first_crop: Image.Image = first_image.crop(roi)
-                second_crop: Image.Image = second_image.crop(roi)
-                stable = grid_roi_is_stable(first_crop, second_crop)
-                failure_note = "" if stable else "两次抓屏网格区域不稳定"
-            else:
-                stable = (
-                    mean_abs_image_difference(first_image, second_image)
-                    <= self._max_mean_abs_diff
-                )
-                failure_note = "" if stable else "两次抓屏画面差异超过阈值"
-            quality: FrameQuality = replace(
-                second.frame.quality,
-                stable=stable,
-                notes=() if stable else (f"{failure_note}，stable=False",),
+            # 新中枢已取消双帧稳定门：通过窗口/前台/客户区与抓屏前后复核的
+            # 单帧即视为已接受；共享 FrameQuality.is_trustworthy 仍要求
+            # stable=True，因此在此显式设置，不再做像素比较。
+            accepted: Frame = replace(
+                frame, quality=replace(quality, stable=True, notes=())
             )
-            stable_frame: Frame = replace(second.frame, quality=quality)
-            return CaptureOutcome.success(stable_frame, window=second.window)
+            return CaptureOutcome.success(accepted, window=outcome.window or window)
         except Exception as exc:
             return CaptureOutcome.failure(
-                f"稳定抓屏异常：{type(exc).__name__}: {exc}",
+                f"单帧抓屏异常：{type(exc).__name__}: {exc}",
                 window=window,
             )
 
@@ -369,7 +301,7 @@ class LiveBusinessCapture:
 class BusinessObserver:
     """新中枢只读业务观察适配器。
 
-    所有业务读取都先用稳定抓屏，再调用 ``perception``/纯适配器；失败返回
+    所有业务读取都先抓单帧（不做双帧稳定门），再调用 ``perception``/纯适配器；失败返回
     ``None`` 并在 ``last_error`` 给出中文原因，不抛到工作线程顶层、不伪造观测。
     本类不判断页面跳转边、不发送输入、不写账本。
     """
@@ -412,40 +344,31 @@ class BusinessObserver:
         """为网格三页等跨帧组合分配新批次号。"""
         return self._capture.begin_batch()
 
-    def capture_stable_frame(
-        self,
-        *,
-        roi: tuple[int, int, int, int] | None = None,
-    ) -> Frame | None:
-        """抓取一帧可信稳定画面（不含 OCR）；失败返回 ``None`` 并记录原因。"""
+    def capture_frame(self) -> Frame | None:
+        """抓取一帧业务画面（单帧，不做稳定比较）；失败返回 ``None`` 并记录原因。"""
         outcome: CaptureOutcome
         try:
-            outcome = self._capture.capture_stable(roi=roi)
+            outcome = self._capture.capture()
         except Exception as exc:
-            self._last_error = f"稳定抓屏异常：{type(exc).__name__}: {exc}"
+            self._last_error = f"单帧抓屏异常：{type(exc).__name__}: {exc}"
             return None
         return self._trusted_frame(outcome)
 
-    def capture_grid_frame(
-        self,
-        batch_id: int,
-        *,
-        roi: tuple[int, int, int, int] | None = None,
-    ) -> Frame | None:
-        """在同一批次内抓取一帧网格页稳定画面；失败返回 ``None``。"""
+    def capture_grid_frame(self, batch_id: int) -> Frame | None:
+        """在同一批次内抓取一帧网格页画面（单帧）；失败返回 ``None``。"""
         outcome: CaptureOutcome
         try:
-            outcome = self._capture.capture_stable_in_batch(batch_id, roi=roi)
+            outcome = self._capture.capture_in_batch(batch_id)
         except Exception as exc:
-            self._last_error = f"稳定抓屏异常：{type(exc).__name__}: {exc}"
+            self._last_error = f"单帧抓屏异常：{type(exc).__name__}: {exc}"
             return None
         return self._trusted_frame(outcome)
 
     def read_quick_text(self, region: OcrRegion) -> str | None:
-        """稳定抓一帧并读取单个固定区域文本（规范化后返回，失败 None）。"""
+        """抓一帧并读取单个固定区域文本（规范化后返回，失败 None）。"""
         if not isinstance(region, OcrRegion):
             raise TypeError("region 必须是 OcrRegion")
-        frame: Frame | None = self.capture_stable_frame()
+        frame: Frame | None = self.capture_frame()
         if frame is None:
             return None
         try:
@@ -488,8 +411,8 @@ class BusinessObserver:
         )
 
     def read_panel_quick(self) -> QuickPanelReading | None:
-        """只抓稳定画面并读面板标题/底部按钮/前 5 行预览（不做全图 OCR）。"""
-        frame: Frame | None = self.capture_stable_frame()
+        """只抓单帧画面并读面板标题/底部按钮/前 5 行预览（不做全图 OCR）。"""
+        frame: Frame | None = self.capture_frame()
         if frame is None:
             return None
         try:
@@ -618,7 +541,7 @@ class BusinessObserver:
 
     def read_bid_amount(self) -> BidAmountObservation | None:
         """快速区域优先、完整 OCR 兜底地精确回读出价输入层金额。"""
-        frame: Frame | None = self.capture_stable_frame()
+        frame: Frame | None = self.capture_frame()
         if frame is None:
             return None
 
@@ -762,7 +685,7 @@ class BusinessObserver:
         return read
 
     def _observe_full(self) -> FrameObservation | None:
-        frame: Frame | None = self.capture_stable_frame()
+        frame: Frame | None = self.capture_frame()
         if frame is None:
             return None
         read: ScreenRead | None = self._interpret_frame(frame)
@@ -782,7 +705,6 @@ class BusinessObserver:
 __all__: list[str] = [
     "BusinessCapturePort",
     "BusinessObserver",
-    "DEFAULT_STABILITY_INTERVAL_SECONDS",
     "HomeReading",
     "LiveBusinessCapture",
     "PanelActionKind",

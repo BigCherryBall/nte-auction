@@ -4,9 +4,6 @@
 - 旧 ``vendor/assets/items_cache.json`` 的物品名与 227 件新图鉴（
   ``resources/models/catalog.json``）存在 13 个名称差异；其中 11 个可按
   ``(品质, 价值, 旧形状)`` 唯一匹配，另 2 个用名称包含关系唯一确定。
-- ``自由数据线`` 名称一致，但旧缓存/模板是 3 宽 × 1 高（old w=3,h=1），新图鉴
-  ``shape=[3,1]`` 按新口径是 rows=3, cols=1，方向不一致。这里不修改图鉴，
-  而是通过 ``CatalogLookup.shape_matches=False`` 与 issues 如实暴露。
 - 最低价索引只读图鉴自身，供 ``grid.reconcile_grid`` 计算对账下界。
 - 本模块是感知层与第三方 ``ItemDatabase`` 的唯一接线点；该第三方对象只在感知
   内部使用，不得出现在业务层数据结构中。

@@ -73,27 +73,18 @@ class GameStorePort(Protocol):
 
 @runtime_checkable
 class BusinessCapturePort(Protocol):
-    """业务观察层所需的稳定抓屏能力（只读，不含 OCR/输入）。"""
+    """业务观察层所需的单帧抓屏能力（只读，不含 OCR/输入）。"""
 
     def begin_batch(self) -> int:
         """分配一个新的批次号（网格三页等跨帧组合共用同一批次）。"""
         ...
 
-    def capture_stable(
-        self,
-        *,
-        roi: tuple[int, int, int, int] | None = None,
-    ) -> CaptureOutcome:
-        """自动分配新批次抓取一对画面并判定是否稳定。"""
+    def capture(self) -> CaptureOutcome:
+        """自动分配新批次抓取一帧业务画面（不做双帧稳定比较）。"""
         ...
 
-    def capture_stable_in_batch(
-        self,
-        batch_id: int,
-        *,
-        roi: tuple[int, int, int, int] | None = None,
-    ) -> CaptureOutcome:
-        """在指定批次内抓取一对画面并判定是否稳定。"""
+    def capture_in_batch(self, batch_id: int) -> CaptureOutcome:
+        """在指定批次内抓取一帧业务画面（不做双帧稳定比较）。"""
         ...
 
 
