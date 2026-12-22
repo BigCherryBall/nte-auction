@@ -34,6 +34,7 @@ from nte_auction.perception.ocr import OcrReader, RapidOcrReader
 from .clock import SystemClock
 from .engine import NewAppEngine
 from .environment import NewAppEnvironment
+from .grid_diagnostics import GridDiagnostics
 from .hand import BusinessHand
 from .ledger import NewAppActionLedger
 from .observer import BusinessObserver
@@ -209,6 +210,7 @@ class NewAppSessionFactory:
     _ledger_builder: Callable[[Path], NewAppActionLedger]
     _ocr_factory: Callable[[], OcrReader]
     _write_journal: bool
+    _debug: bool
 
     def __init__(
         self,
@@ -225,6 +227,7 @@ class NewAppSessionFactory:
         ledger_builder: Callable[[Path], NewAppActionLedger] = NewAppActionLedger,
         ocr_factory: Callable[[], OcrReader] = RapidOcrReader,
         write_journal: bool = True,
+        debug: bool = False,
     ) -> None:
         if not isinstance(paths, NewAppPaths):
             raise TypeError("paths 必须是 NewAppPaths")
@@ -241,6 +244,8 @@ class NewAppSessionFactory:
                 raise TypeError(f"{name} 必须可调用或 None")
         if not callable(ledger_builder) or not callable(ocr_factory):
             raise TypeError("ledger_builder/ocr_factory 必须可调用")
+        if not isinstance(debug, bool):
+            raise TypeError("debug 必须是 bool")
         self._paths = paths
         self._store = store
         self._clock_factory = clock_factory
@@ -250,6 +255,7 @@ class NewAppSessionFactory:
         self._ledger_builder = ledger_builder
         self._ocr_factory = ocr_factory
         self._write_journal = write_journal
+        self._debug = debug
 
     def __call__(
         self,
@@ -270,11 +276,19 @@ class NewAppSessionFactory:
             raise TypeError("clock_factory 返回对象必须是 RuntimeClockPort")
         stop: StopFlag = StopFlag()
         ocr: OcrReader = self._ocr_factory()
-        observer: BusinessObserver = (
-            self._observer_builder()
-            if self._observer_builder is not None
-            else BusinessObserver(ocr=ocr)
-        )
+        observer: BusinessObserver
+        if self._observer_builder is not None:
+            observer = self._observer_builder()
+        else:
+            diagnostics: GridDiagnostics = GridDiagnostics(
+                run_id=request.run_id,
+                grid_debug_dir=(
+                    self._paths.grid_debug_dir if self._debug else None
+                ),
+                failure_dir=self._paths.failure_dir,
+                clock=clock,
+            )
+            observer = BusinessObserver(ocr=ocr, diagnostics=diagnostics)
         hand: BusinessHand = (
             self._hand_builder(config, clock, stop)
             if self._hand_builder is not None

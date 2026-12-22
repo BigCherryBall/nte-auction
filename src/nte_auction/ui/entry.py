@@ -238,6 +238,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 selected_factory = NewAppSessionFactory(
                     paths=NewAppPaths.for_data_dir(paths.data_dir),
                     store=services.store,
+                    debug=debug,
                 )
                 selected_focus_game = new_prepare_game_for_run
             else:

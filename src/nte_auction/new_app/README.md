@@ -4,8 +4,9 @@
 > 3.1 为包骨架、真实只读视觉端口适配器与只读页面诊断；3.2 为只读业务观察层与手部
 > 业务固定动作层；3.3 为独立动作账本/策略/状态机、完整流程引擎与会话/会话工厂兼容
 > 层。3.4a 入口开关已实现：`python -m nte_auction --brain new` 显式启用新中枢，
-> 默认仍 `old`（旧中枢可回退）；**尚未在 Win10 实机运行**；旧神经中枢仍原样保留，
-> 待新中枢实机验收后彻底删除。
+> 默认仍 `old`（旧中枢可回退）；2026-12-22 已用该开关实机跑通连续两局主流程
+> （准备→开始→局内使用仪器→采样→出价→结算→保存→回主页），换场/补全/购买/举报/
+> 退出等分支尚待覆盖；旧神经中枢仍原样保留，待新中枢实机验收后彻底删除。
 > 2026-12-22 后续：静态页面锚点已补齐（30/30 页 local+full，0 占位、0 `review_note`），
 > 购买确认按用户确认的文案/同布局补入；尚未进行实机 `diagnose` 复核。
 
@@ -52,7 +53,8 @@
 | `vision.py` | `LiveNavigationVision`：真实环境只读 `NavigationVisionPort` 适配器（阶段 3.1） |
 | `diagnose.py` | 阶段 3.1 只读页面诊断：`observe_once()`、`wait_for_target()` 与 CLI |
 | `stability.py` | 稳定抓屏的纯图像判据：整帧平均绝对差、网格 ROI 轮廓微光容忍 |
-| `observer.py` | `LiveBusinessCapture` + `BusinessObserver`：新中枢只读业务观察层 |
+| `observer.py` | `LiveBusinessCapture` + `BusinessObserver`：新中枢只读业务观察层；网格对账失败记 ERROR，并调用可选诊断落盘 |
+| `grid_diagnostics.py` | `GridDiagnostics`：沿用旧中枢的网格调试图/失败诊断（三页原图、拼接图、meta JSON、失败 JSON；仅诊断，不影响识别） |
 | `actions.py` | `FixedActionRun`：新中枢自己的固定动作原子序列与回执聚合 |
 | `hand.py` | `BusinessHand`：新中枢手部业务固定动作层（复用纯输入工具/布局） |
 | `stop.py` | `StopFlag`：线程安全停止标记（结构上满足 `StopPort`） |
@@ -65,7 +67,7 @@
 | `session_flow.py` / `round_flow.py` / `bid_flow.py` | 会话级、回合级与出价子流程 |
 | `engine.py` | `NewAppEngine`：新中枢门面（RunSession 兼容的快照/事件/停止） |
 | `session.py` | `NewAppRunSession`、`NewAppSessionFactory`、模型装配鸭子协议校验 |
-| `paths.py` | `NewAppPaths`：独立 `data/new_app/action_ledger.json` 与日志目录 |
+| `paths.py` | `NewAppPaths`：独立账本/运行日志路径，以及 `failure_dir`（`data/logs/failures`）与 `grid_debug_dir`（`data/debug_grid`） |
 | `environment.py` / `platform.py` | 新中枢只读预检、管理员权限检查与窗口聚焦工具 |
 | `README.md` | 本文 |
 
@@ -256,10 +258,35 @@ grid = observer.merge_grid(
 - `platform.py` 提供新中枢自己的管理员检查/窗口聚焦工具 `prepare_game_for_run`，
   已供 `--brain new` 入口分支使用。
 
+### 6.4 对账日志、出价模型日志与 debug 诊断（2026-12-22）
+
+- **对账失败 Error**：`BusinessObserver.merge_grid()` 在 `not grid.verified or not
+  grid.complete` 时记一条 `ERROR` 到 logger `nte_auction.new_app.observer`（进入
+  `data/logs/app.log`），内容含 `tag`/回合/`verified`/`complete`/`status`/`system_estimate`/
+  `lower_bound`/`delta`/`issues`/`detail`。每次采样合并各记一条；`merge_grid` 合并异常
+  也记 `ERROR`。日志不改变返回值或放行判断。
+- **出价模型返回 Info**：`round_flow._bid()` 在收到合法 `BiddingModelOutput` 后记一条
+  `INFO` 到 `nte_auction.new_app.round_flow`，格式为
+  `第 N 回合出价模型返回：系统估价=...，估价模型估价=...，出价模型出价=...`；
+  字段分别取回合快照 `system_estimate`、`valuation_output.price_estimate` 与
+  `BiddingModelOutput.bid_decision`。
+- **debug 模式**：`--brain new --debug` 会把 `debug=True` 传入
+  `NewAppSessionFactory`；每次网格合并写
+  `data/debug_grid/<run_id>-new_app-<tag>-rN-<UTC时间>/`：
+  `01_top_grid.png`/`02_middle_grid.png`/`03_bottom_grid.png`（566×564 可视窗）、
+  `stitched.png`（566×1409）、`meta.json`（页/帧/对账/条目结构沿用旧中枢）。
+- **对账失败诊断**：无论是否 `--debug`，对账未通过时也写
+  `data/logs/failures/<run_id>-new_app-<tag>-rN.json` + `-p1/p2/p3.png` +
+  HUD 帧 `<run_id>-new_app-f<frame_id>-<tag>.png`；JSON 字段与旧中枢一致
+  （`tag`/`round_no`/`system_estimate`/`buff`/`complete`/`verified`/`issues`/
+  `reconciliation`/`items`）。`new_app` 标识用于区分旧中枢 `-eye-` 产物；保存异常
+  只记日志、不影响流程。
+
 ## 7. 当前已知限制（留给阶段 3.4+）
 
-1. 入口开关已实现（默认旧版，显式 `--brain new`），但尚未在 Win10 实机运行新引擎/
-   手部/账本；旧账本已由用户清理，新账本首次运行创建；跨账本只读 guard 尚未写进入口；
+1. 入口开关已实现（默认旧版，显式 `--brain new`）；2026-12-22 已实机跑通主流程两局，
+   但换场/补全/购买/举报/退出/停止/异常等分支尚待覆盖；旧账本已清理，新账本首次运行
+   创建；跨账本只读 guard 尚未写进入口；
 2. 静态页面配置已补齐锚点（30/30 页 local+full，0 占位、0 `review_note`；会场关闭
    为点击 X 的显式边，6 条仪器列表返回为点击列表右上角 X 的显式边；“使用”后自动
    关闭回当前回合由业务流程处理；购买确认按用户确认文案/同布局

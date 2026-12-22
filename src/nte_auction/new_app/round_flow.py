@@ -74,6 +74,7 @@ from nte_auction.perception.observations import (
     RoundHudObservation,
 )
 from nte_auction.agent.layout import GridScrollTarget
+from nte_auction.common.log import get_logger
 from nte_auction.perception.page import RoundOverlay
 
 from .budget import TimeBudget
@@ -101,6 +102,7 @@ from .policies import (
 )
 from .setup import SetupStopped
 
+_LOGGER = get_logger("new_app.round_flow")
 _MAX_ROUND_OBSERVATION_FAILURES: int = 2
 _MAX_SETTLEMENT_OBSERVATION_FAILURES: int = 2
 _INSTRUMENT_EFFECT_SETTLE_SECONDS: float = 3.5
@@ -377,6 +379,8 @@ class RoundFlowMixin:
             system_estimate=reading.hud.system_estimate,
             buff=reading.hud.buff,
             round_no=round_no,
+            tag="round-grid",
+            base_frame=reading.frame,
         )
         if grid is None:
             self._last_observation_error = (
@@ -1004,6 +1008,13 @@ class RoundFlowMixin:
                 RunEndReason.BIDDING_FAILED,
                 "出价模型没有返回 BiddingModelOutput",
             )
+        _LOGGER.info(
+            "第 %d 回合出价模型返回：系统估价=%d，估价模型估价=%d，出价模型出价=%d",
+            accumulator.round_no,
+            final_snapshot.system_estimate,
+            valuation_output.price_estimate,
+            output.bid_decision,
+        )
         accumulator.bidding_output = output
         try:
             accumulator.bidding = BiddingRecord(
@@ -1440,6 +1451,8 @@ class RoundFlowMixin:
             system_estimate=reading.hud.system_estimate,
             buff=self._last_round_buff,
             round_no=expected_round,
+            tag="settlement-grid",
+            base_frame=reading.frame,
         )
         if grid is None:
             self._last_observation_error = (

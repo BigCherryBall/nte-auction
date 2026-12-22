@@ -26,6 +26,7 @@ from nte_auction.adapter.perception import (
     bid_amount_observation_from_read,
     report_observation_from_read,
 )
+from nte_auction.common.log import get_logger
 from nte_auction.domain.enums import InstrumentId, PageKind
 from nte_auction.domain.observations import BidAmountObservation, ReportObservation
 from nte_auction.models.contracts import FieldBuff
@@ -61,6 +62,7 @@ from nte_auction.perception.textutil import compact_text
 from nte_auction.perception.window import LocatedWindow, find_game_window
 
 from .clock import SystemClock
+from .grid_diagnostics import GridDiagnostics
 from .ports import BusinessCapturePort, MonotonicClockPort
 from .stability import (
     MEAN_ABS_DIFF_STABLE_THRESHOLD,
@@ -70,6 +72,8 @@ from .stability import (
 
 DEFAULT_STABILITY_INTERVAL_SECONDS: float = 0.15
 """两次稳定比较抓屏之间的间隔（与现有实时观察一致）。"""
+
+_LOGGER = get_logger("new_app.observer")
 
 
 class PanelActionKind(Enum):
@@ -374,17 +378,21 @@ class BusinessObserver:
     _ocr: OcrReader
     _interpreter: ReadOnlyInterpreter
     _last_error: str | None
+    _diagnostics: GridDiagnostics | None
 
     def __init__(
         self,
         *,
         capture: BusinessCapturePort | None = None,
         ocr: OcrReader | None = None,
+        diagnostics: GridDiagnostics | None = None,
     ) -> None:
         if capture is not None and not isinstance(capture, BusinessCapturePort):
             raise TypeError("capture 必须是 BusinessCapturePort 或 None")
         if ocr is not None and not isinstance(ocr, OcrReader):
             raise TypeError("ocr 必须是 OcrReader 或 None")
+        if diagnostics is not None and not isinstance(diagnostics, GridDiagnostics):
+            raise TypeError("diagnostics 必须是 GridDiagnostics 或 None")
         resolved_capture: BusinessCapturePort = (
             capture if capture is not None else LiveBusinessCapture()
         )
@@ -393,6 +401,7 @@ class BusinessObserver:
         self._ocr = resolved_ocr
         self._interpreter = ReadOnlyInterpreter(ocr=resolved_ocr)
         self._last_error = None
+        self._diagnostics = diagnostics
 
     @property
     def last_error(self) -> str | None:
@@ -668,8 +677,18 @@ class BusinessObserver:
         system_estimate: int,
         buff: FieldBuff | None,
         round_no: int,
+        tag: str = "round-grid",
+        base_frame: Frame | None = None,
     ) -> GridCaptureResult | None:
-        """把同批次顶/中/底三帧合并为固定切片网格结果；失败返回 ``None``。"""
+        """把同批次顶/中/底三帧合并为固定切片网格结果；失败返回 ``None``。
+
+        对账/完整性未通过时记 ERROR；若注入了 ``GridDiagnostics``，则按其配置
+        保存 debug 采样图与失败诊断（保存异常不影响返回值）。
+        """
+        if not isinstance(tag, str) or not tag:
+            raise ValueError("tag 必须是非空 str")
+        if base_frame is not None and not isinstance(base_frame, Frame):
+            raise TypeError("base_frame 必须是 Frame 或 None")
         try:
             result: GridCaptureResult = merge_observed_grid(
                 frames,
@@ -679,8 +698,44 @@ class BusinessObserver:
             )
         except Exception as exc:
             self._last_error = f"网格三页合并失败：{type(exc).__name__}: {exc}"
+            _LOGGER.error(
+                "网格三页合并失败（round=%d，tag=%s）：%s: %s",
+                round_no,
+                tag,
+                type(exc).__name__,
+                exc,
+            )
             return None
         self._last_error = None
+        recon = result.reconciliation
+        if not result.verified or not result.complete:
+            label: str = "结算网格" if tag == "settlement-grid" else "回合网格"
+            _LOGGER.error(
+                "%s对账不正确（round=%d，tag=%s）：verified=%s，complete=%s，"
+                "status=%s，system_estimate=%d，lower_bound=%d，delta=%d；"
+                "issues=%s；detail=%s",
+                label,
+                round_no,
+                tag,
+                result.verified,
+                result.complete,
+                recon.status.value,
+                recon.system_estimate,
+                recon.lower_bound,
+                recon.delta,
+                list(result.issues),
+                recon.detail,
+            )
+        if self._diagnostics is not None:
+            self._diagnostics.record_merged(
+                frames,
+                result,
+                base_frame=base_frame,
+                tag=tag,
+                round_no=round_no,
+                system_estimate=system_estimate,
+                buff=buff.value if buff is not None else "None",
+            )
         return result
 
     # ── 内部只读实现 ───────────────────────────────────────────────────────

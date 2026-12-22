@@ -20,7 +20,7 @@
 | `history_page.py` | 对局数据页 `HistoryPage`：紧凑四行筛选、摘要/分页/列表、摘要式详情、真值藏品统计与错误/空态。只读。 |
 | `presenters.py` | 纯格式化与 `render_game_detail()`（面向用户的对局摘要 HTML）、`render_notice()`；金额/时间/枚举中文标签、列表单元格。不依赖 Qt。 |
 | `main_window.py` | 三标签主窗口、48px 顶栏、运行宿主启停/轮询转发、run_id 隔离、运行中安全关闭、切历史页刷新。 |
-| `entry.py` | 桌面入口：QApplication/主题/自检/单实例、真实服务装配、主窗口与收尾；`python -m nte_auction [--debug] [--brain old|new]`；`--debug` 仅开启网格调试图落盘；`--brain` 默认 `old`，显式 `new` 时互斥切换为 `new_app` 新中枢，非法/重复值退出码 2。 |
+| `entry.py` | 桌面入口：QApplication/主题/自检/单实例、真实服务装配、主窗口与收尾；`python -m nte_auction [--debug] [--brain old|new]`；`--debug` 开启网格调试图落盘（新中枢传 `debug=True`；对账失败诊断始终写 `data/logs/failures`）；`--brain` 默认 `old`，显式 `new` 时互斥切换为 `new_app` 新中枢，非法/重复值退出码 2。 |
 
 `ui` 不直接构造眼睛/手、`SqliteGameStore` 或游戏窗口；不读 OCR、不在 UI 线程调模型/等待。
 查询走 `HistoryService` 与 storage 只读 DTO；模型目录/草稿校验/快照由 `app` 提供。
