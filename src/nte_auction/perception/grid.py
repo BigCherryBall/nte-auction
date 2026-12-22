@@ -217,6 +217,8 @@ class GridCaptureResult:
     - ``verified``：仅 ``complete=True``、``reconciliation.status is EXACT`` 且
       ``conversion.issues`` 为空时为 True（低置信/partial/shape 冲突不放行）。
       NO_ESTIMATE / MISMATCH / INCOMPLETE 一律不 verified，适配器默认不得放行；
+    - ``conversion_issues``：转换阶段的问题（与对账 issue 分开保留，供上层
+      区分“纯对账差异”和识别/结构问题；旧调用方可不读）；
     - ``canvas``：固定切片拼出的 1920×1622 识别/调试画布，不参与相等比较。
     """
 
@@ -226,6 +228,7 @@ class GridCaptureResult:
     verified: bool
     reconciliation: GridReconciliation
     issues: tuple[str, ...]
+    conversion_issues: tuple[str, ...] = ()
     round_no: int = 0
     system_estimate: int = 0
     buff: FieldBuff | None = None
@@ -1079,6 +1082,7 @@ def merge_grid_pages(
         verified=verified,
         reconciliation=reconciliation,
         issues=issues,
+        conversion_issues=tuple(conversion.issues),
         round_no=round_no,
         system_estimate=system_estimate,
         buff=buff,

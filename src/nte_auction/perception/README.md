@@ -372,8 +372,10 @@ merge_grid_pages(pages, *, system_estimate, buff, frame_ids=(), round_no=0,
 `conversion.complete` 决定（识别转换结构完整，不含覆盖率判断）；
 低置信身份、`partial=True` 局部匹配、图鉴 shape 冲突等会进入 `conversion.issues`，
 即使总和对上也令 `verified=False`。`verified` 是 adapter 默认放行条件。
-`GridCaptureResult` 含 `items/pages/complete/verified/reconciliation/issues/round_no/
-system_estimate/buff/canvas`（**无 `layout`**）。`GridPageObservation` 只有
+`GridCaptureResult` 含 `items/pages/complete/verified/reconciliation/issues/
+conversion_issues/round_no/system_estimate/buff/canvas`（**无 `layout`**；
+`conversion_issues` 与合并后的 `issues` 分开保留转换阶段问题）。
+`GridPageObservation` 只有
 `page_index/role/sampled_rows/frame_id/has_frame_id`；固定切片下三页 `sampled_rows`
 分别为 `0..7`（顶 R1–R8）、`8..17`（中 R9–R18）、`18..24`（底 R19–R25）。
 单页诊断 `recognize_single_grid_page` 已删除；`merge_grid_pages` 要求三页完整输入。

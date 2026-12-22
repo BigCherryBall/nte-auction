@@ -285,6 +285,16 @@ grid = observer.merge_grid(
   （`tag`/`round_no`/`system_estimate`/`buff`/`complete`/`verified`/`issues`/
   `reconciliation`/`items`）。`new_app` 标识用于区分旧中枢 `-eye-` 产物；保存异常
   只记日志、不影响流程。
+- **加倍局对账折中放行**（2026-12-22；临时折中，搞清官方计算机制后可能回退或调整）：
+  仅对 `GOLD_DOUBLE` / `PURPLE_DOUBLE`
+  的**回合观测**生效。要求 `grid.complete=True` 且无 conversion issue、无不可计价项、
+  对账为 `MISMATCH`（`verified` 仍为 False），并严格满足
+  `system_estimate < lower_bound < 2 * system_estimate`；满足时按自算下界继续、
+  **不重新采样**，并在事件流记一条 WARNING（保留原 ERROR/诊断落盘）。
+  该折中用于官方当前估价少算未揭盲彩色轮廓加倍的场景；`lower_bound ≥ 2×系统估价`、
+  非加倍局、转换问题、不可计价项和**结算**仍走严格对账，不在此例外内。
+  `GridCaptureResult.conversion_issues` 单独保留转换问题，避免把低置信/形状冲突
+  混入让步条件。
 
 ## 7. 当前已知限制（留给阶段 3.4+）
 

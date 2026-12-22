@@ -53,7 +53,7 @@ from nte_auction.models.bidding import (
     BiddingModelOutput,
     Player,
 )
-from nte_auction.models.contracts import MAX_ROUND
+from nte_auction.models.contracts import MAX_ROUND, FieldBuff
 from nte_auction.models.valuation.contracts import (
     EstimationModelInput,
     EstimationModelOutput,
@@ -67,7 +67,10 @@ from nte_auction.navigation import (
     PageVisit,
 )
 from nte_auction.perception.frame import Frame
-from nte_auction.perception.grid import GridCaptureResult
+from nte_auction.perception.grid import (
+    GridCaptureResult,
+    GridReconciliationStatus,
+)
 from nte_auction.perception.hud import ScreenRead
 from nte_auction.perception.observations import (
     RoundDisplayMode,
@@ -114,6 +117,36 @@ _SETTLEMENT_REQUIRED_FIELD_PREFIXES: tuple[str, ...] = (
     "bonus:",
     "system_estimate:",
 )
+
+
+def _buff_system_undercount_accepted(grid: GridCaptureResult) -> bool:
+    """加倍回合的“自算下界高于官方估价”折中放行。
+
+    这是对官方当前估价少算未揭盲彩色轮廓加倍问题的**临时工程折中**；
+    后续若搞清官方计算机制，可能回退或调整本函数及其调用处。
+
+    仅用于 **回合观测**：GOLD_DOUBLE / PURPLE_DOUBLE 局，若识别转换与结构
+    完整（``complete=True`` 且无任何 conversion issue）、没有不可计价项、
+    对账为 MISMATCH，并且严格满足::
+
+        system_estimate < lower_bound < 2 * system_estimate
+
+    则按自算下界继续，不重新采样。结算不调用本函数，仍严格对账。
+    """
+    if not isinstance(grid, GridCaptureResult):
+        raise TypeError("grid 必须是 GridCaptureResult")
+    if grid.buff not in (FieldBuff.GOLD_DOUBLE, FieldBuff.PURPLE_DOUBLE):
+        return False
+    if not grid.complete or grid.conversion_issues:
+        return False
+    recon = grid.reconciliation
+    if recon.status is not GridReconciliationStatus.MISMATCH:
+        return False
+    if recon.uncounted_items != 0:
+        return False
+    estimate: int = recon.system_estimate
+    lower_bound: int = recon.lower_bound
+    return estimate > 0 and estimate < lower_bound < 2 * estimate
 
 
 class RoundFlowMixin:
@@ -385,16 +418,26 @@ class RoundFlowMixin:
                 "网格三页合并失败：" + (self._observer.last_error or "unknown")
             )
             return None
+        accepted_undercount: bool = _buff_system_undercount_accepted(grid)
         try:
             observation: RoundObservation = round_observation_from_read(
                 reading.read,
                 grid,
                 assistant=self._assistant,
+                require_verified=not accepted_undercount,
                 used_instrument_this_round=used_instrument,
             )
         except (PerceptionAssemblyError, ValueError) as exc:
             self._last_observation_error = f"回合观测适配失败：{exc}"
             return None
+        if accepted_undercount:
+            recon = grid.reconciliation
+            self._emit(
+                EventKind.WARNING,
+                f"第 {round_no} 回合加倍局对账折中：自算下界 "
+                f"{recon.lower_bound} 高于系统估价 {recon.system_estimate}"
+                f"（<2×系统估价），按自算下界继续，不重新采样",
+            )
         self._last_observation_error = None
         return observation
 
