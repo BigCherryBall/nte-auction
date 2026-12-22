@@ -6,8 +6,17 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from nte_auction.domain.config import RunConfig
+from nte_auction.domain.observations import PreflightReport, SaveResult
+from nte_auction.domain.records import GameRecord
+from nte_auction.models.bidding import BiddingModelInput, BiddingModelOutput
+from nte_auction.models.valuation.contracts import (
+    EstimationModelInput,
+    EstimationModelOutput,
+)
 from nte_auction.perception.capture import CaptureOutcome
 
 
@@ -21,10 +30,45 @@ class MonotonicClockPort(Protocol):
 
 
 @runtime_checkable
+class RuntimeClockPort(MonotonicClockPort, Protocol):
+    """运行时完整时钟：单调计时/休眠 + UTC 墙钟（记录/事件时间戳）。"""
+
+    def utc_now(self) -> datetime: ...
+
+
+@runtime_checkable
 class StopPort(Protocol):
     """停止请求检查；固定动作开始前只检查一次。"""
 
     def is_requested(self) -> bool: ...
+
+
+@runtime_checkable
+class EnvironmentPort(Protocol):
+    """运行前只读环境预检。"""
+
+    def preflight(self, config: RunConfig) -> PreflightReport: ...
+
+
+@runtime_checkable
+class ValuationPort(Protocol):
+    """估价模型端口（实际模型只要提供 forward 即可）。"""
+
+    def forward(self, model_input: EstimationModelInput) -> EstimationModelOutput: ...
+
+
+@runtime_checkable
+class BiddingPort(Protocol):
+    """出价模型端口（实际模型只要提供 forward 即可）。"""
+
+    def forward(self, model_input: BiddingModelInput) -> BiddingModelOutput: ...
+
+
+@runtime_checkable
+class GameStorePort(Protocol):
+    """对局历史库保存端口。"""
+
+    def save_game(self, record: GameRecord) -> SaveResult: ...
 
 
 @runtime_checkable
@@ -54,7 +98,12 @@ class BusinessCapturePort(Protocol):
 
 
 __all__: list[str] = [
+    "BiddingPort",
     "BusinessCapturePort",
+    "EnvironmentPort",
+    "GameStorePort",
     "MonotonicClockPort",
+    "RuntimeClockPort",
     "StopPort",
+    "ValuationPort",
 ]

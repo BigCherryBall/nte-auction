@@ -26,7 +26,7 @@
   - [src/nte_auction/ui/README.md](src/nte_auction/ui/README.md)：桌面 UI：三标签、自动拍卖表单与状态、对局数据页、主题/入口与测试
   - [src/nte_auction/automation/README.md](src/nte_auction/automation/README.md)：神经中枢分块、两级状态机、安全门、时间预算、动作账本与停止语义
   - [src/nte_auction/navigation/README.md](src/nte_auction/navigation/README.md)：界面状态机网络（阶段 2）：静态页面图、只读观察、目标页等待、元动作执行器与静态导航服务（未接入运行期）
-  - [src/nte_auction/new_app/README.md](src/nte_auction/new_app/README.md)：新神经中枢（阶段 3.1+3.2）：只读视觉适配/页面诊断、只读业务观察层与手部业务固定动作层（未接入入口）
+  - [src/nte_auction/new_app/README.md](src/nte_auction/new_app/README.md)：新神经中枢（阶段 3.1~3.3）：只读视觉/业务观察、手部固定动作、独立账本/策略/流程引擎与会话工厂兼容层（未切换入口）
   - [src/nte_auction/adapter/README.md](src/nte_auction/adapter/README.md)：同回合观测 → 估价/出价模型输入的纯装配器
   - [src/nte_auction/agent/README.md](src/nte_auction/agent/README.md)：P4 手：窗口/焦点/DPI 守卫、输入原语、固定页面动作、标定与实机边界
   - [src/nte_auction/common/README.md](src/nte_auction/common/README.md)：公共基础设施（资源/日志/调试）
@@ -113,7 +113,7 @@ src/nte_auction/
 ├─ adapter/                同回合观测 → 模型输入纯装配器 + P3/P4 感知安全适配
 ├─ automation/             神经中枢：状态机、纯策略、安全账本、时间预算、端口
 ├─ navigation/             界面状态机网络：静态页面图、只读观察、目标页等待、元动作执行与静态导航服务（阶段 2，未接入运行期）
-├─ new_app/                新神经中枢（阶段 3.1+3.2）：只读视觉/业务观察与手部固定动作（与旧 app 并存，未接入入口）
+├─ new_app/                新神经中枢（阶段 3.1~3.3）：观察/手部/独立账本/流程引擎/会话工厂（未切换入口）
 ├─ storage/                SQLite 对局历史库（schema/迁移、写入、只读查询、溯源）
 └─ resources/
    ├─ database/            图鉴 SQLite、仪器图鉴 instruments.json（唯一数据源）、技能/藏品文本资料

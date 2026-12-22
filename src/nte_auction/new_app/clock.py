@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import math
 import time
+from datetime import datetime, timezone
 
 
 class SystemClock:
-    """生产时钟：单调计时 + 实际休眠；不依赖旧 ``automation`` 包。"""
+    """生产时钟：单调计时 + UTC 墙钟 + 实际休眠；不依赖旧 ``automation`` 包。"""
 
     def monotonic(self) -> float:
         return time.monotonic()
+
+    def utc_now(self) -> datetime:
+        return datetime.now(timezone.utc)
 
     def sleep(self, seconds: float) -> None:
         if (

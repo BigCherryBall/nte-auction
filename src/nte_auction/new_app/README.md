@@ -1,10 +1,10 @@
 # 新神经中枢（new_app）
 
-> 状态：**阶段 3.1 + 阶段 3.2 已实现（2026-12-22）**：
-> 3.1 为 `new_app` 包骨架、真实只读视觉端口适配器与只读页面诊断入口；
-> 3.2 为新中枢自己的只读业务观察层与手部业务固定动作层。
-> 尚未实现新流程/引擎/会话、动作账本与桌面入口切换；**不接入旧神经中枢，不会
-> 自动发送任何游戏输入**。
+> 状态：**阶段 3.1 + 3.2 + 3.3 已实现（2026-12-22）**：
+> 3.1 为包骨架、真实只读视觉端口适配器与只读页面诊断；3.2 为只读业务观察层与手部
+> 业务固定动作层；3.3 为独立动作账本/策略/状态机、完整流程引擎与会话/会话工厂兼容
+> 层。**尚未切换桌面入口、尚未在 Win10 实机运行**；旧神经中枢仍原样保留，待新中枢
+> 实机验收后彻底删除。
 
 相关文档：
 
@@ -52,6 +52,18 @@
 | `observer.py` | `LiveBusinessCapture` + `BusinessObserver`：新中枢只读业务观察层 |
 | `actions.py` | `FixedActionRun`：新中枢自己的固定动作原子序列与回执聚合 |
 | `hand.py` | `BusinessHand`：新中枢手部业务固定动作层（复用纯输入工具/布局） |
+| `stop.py` | `StopFlag`：线程安全停止标记（结构上满足 `StopPort`） |
+| `budget.py` | `TimeBudget`：单调时钟回合截止预算 |
+| `state.py` | 会话/回合两级显式状态机（迁移表独立复制改写） |
+| `policies.py` | 纯策略：道具条件/分支、退出策略、玩家退出合并、最终出价安全门 |
+| `ledger.py` | `NewAppActionLedger`：新中枢独立 JSON 安全动作账本（独立文件/状态机） |
+| `setup.py` | `NewAppSetupController`：场地/仪器组/补全/预览/使用或购买准备编排 |
+| `flow_types.py` / `flow_support.py` | 流程控制信号/回合证据收集器、导航/等待/回执/账本辅助 |
+| `session_flow.py` / `round_flow.py` / `bid_flow.py` | 会话级、回合级与出价子流程 |
+| `engine.py` | `NewAppEngine`：新中枢门面（RunSession 兼容的快照/事件/停止） |
+| `session.py` | `NewAppRunSession`、`NewAppSessionFactory`、模型装配鸭子协议校验 |
+| `paths.py` | `NewAppPaths`：独立 `data/new_app/action_ledger.json` 与日志目录 |
+| `environment.py` / `platform.py` | 新中枢只读预检、管理员权限检查与窗口聚焦工具 |
 | `README.md` | 本文 |
 
 ## 3. 阶段 3.1：真实只读视觉适配器与页面诊断
@@ -182,14 +194,68 @@ grid = observer.merge_grid(
   含未决阻断/用户核对语义），具体账本结构在 3.3 实现时独立定义，不改旧账本格式/
   文件。`UNCERTAIN` 表示可能已发送，按“可能已生效”处理，绝不当作未发送重试。
 
-## 6. 当前已知限制（留给阶段 3.3+）
+## 6. 阶段 3.3：新中枢引擎、账本与会话工厂
 
-1. 3.2 没有业务流程/引擎/会话/入口切换，也没有 `new_app` 动作账本；真实 Win10
-   输入尚未接线测试；
+### 6.1 独立动作账本（`ledger.py`）
+
+`NewAppActionLedger` 使用独立文件 `data/new_app/action_ledger.json`（`NewAppPaths`），
+不读写旧 `data/agent/action_ledger.json`，不导入旧 `automation.action_ledger`。
+状态语义与既有安全口径一致：`PLANNED → SENT/UNCERTAIN/FAILED → CONFIRMED`，启动
+读到未决动作须用户确认（`confirm_pending_clear`）且当前在安全页面；活跃对局标记
+独立记录。提交出价、确认退出、使用仪器等不可逆动作均先 `plan` 落盘再发送；手返回
+`NOT_SENT`/失败标记 `FAILED`，`SENT`/`UNCERTAIN` 按回执落账，眼睛确认后
+`CONFIRMED`，未确认的已发动作保持 `UNCERTAIN` 未决阻断，绝不自动重发。
+
+### 6.2 引擎流程（`engine.py` + `session_flow.py` / `round_flow.py` / `bid_flow.py`）
+
+- **启动安全**：检查新账本未决动作/活跃标记；用 `PageNavigationInterpreter` 只读
+  确认当前为 `GAME_MAIN_WORLD`/`AUCTION_HOME` 安全页；活跃回合/弹窗阻断；
+- **预检/回主页**：`NewAppEnvironment` 只读预检；`_navigate_to_home` 通过
+  `navigation.navigate/execute_transition` 回拍卖主页（大世界→地图→都市闲趣→主页
+  多跳静态路径）；
+- **准备**：`NewAppSetupController` 走 `home_to_venue_select` + 会场边切换场地；
+  `home_to_instrument_panel` 打开面板；面板为“一键补全”时走
+  `instrument_panel_to_refill_confirm`/`refill_confirm_to_home`；列表滚动/点击组
+  预览走 `BusinessHand`，预览行指纹核对通过后按按钮语义走
+  `instrument_panel_to_home_use_group` 或 `instrument_panel_to_purchase_confirm` +
+  `purchase_confirm_to_home`；
+- **开局**：`home_to_start_confirm` → 写活跃对局标记 → `start_confirm_to_round_1`；
+- **回合**：导航确认回合页 → 道具决策/使用（先落账本、导航打开仪器列表、
+  `BusinessHand.use_instrument_in_open_list`、观察确认）→ 完整 HUD/三页网格 →
+  估价 → 可选举报（`round_N_to_report` / `report_to_round_close`）→ 出价模型 →
+  退出策略/出价安全门；
+- **出价**：出价意图先 `PLANNED` → `round_N_to_bid_entry` 打开出价层 →
+  `BusinessHand.clear_bid_amount`/`enter_bid_amount` 输入 → `BusinessObserver`
+  精确回读 → `submit_bid` 一次 → `round_N_bid_entry_submit` 纯等待边确认下一回合/
+  结算；
+- **退出**：`round_N_to_exit_confirm` → 停止检查 → `CONFIRM_EXIT` 先落账本 →
+  `exit_confirm_to_safe_confirm` 确认并确认安全页；不回落出价；
+- **结算/保存**：读取结算 HUD（必要时 `BusinessHand.skip_settlement_animation`）
+  + 三页网格 + 自身昵称组装 `SettlementObservation` → 构建 `GameRecord` → 保存 →
+  `settlement_leave_to_safe` 离开结算并回主页。
+- 所有快照/事件/记录使用既有 `domain` 契约（`RunSnapshot`/`RunEvent`/`RunOutcome`/
+  `RunRecord`/`GameRecord`/`RoundRecord`），UI 可直接消费。
+
+### 6.3 会话与入口兼容（`session.py`）
+
+- `NewAppRunSession` 实现 `run()/snapshot()/events()/request_stop()`（线程安全只读
+  快照/事件），可在会话结束后写独立运行日志；
+- `NewAppSessionFactory(paths=NewAppPaths, store=..., ...)` 按 `RunRequest` +
+  模型装配构造会话；`assembly` 只按鸭子协议读取 `valuation_model`/`bidding_model`/
+  `valuation_snapshot`/`bidding_snapshot`/`provenance`，不导入旧 `app.assembly`；
+- 入口切换（阶段 3.4）只需在入口装配处把旧 `RealRunSessionFactory` 换成
+  `NewAppSessionFactory`（`paths=NewAppPaths.for_data_dir(旧 paths.data_dir)`），
+  保留切回旧工厂退路；`ui/entry.py` 等旧代码在阶段 3.3 未修改。
+- `platform.py` 提供新中枢自己的管理员检查/窗口聚焦工具 `prepare_game_for_run`，
+  供后续入口切换使用。
+
+## 7. 当前已知限制（留给阶段 3.4+）
+
+1. 尚未切换桌面入口，未在 Win10 实机运行新引擎/手部/账本；
 2. 静态页面配置中 5 个占位锚点、7 条待核对边、若干仅全图/缺失局部锚点仍待人工
-   补齐；不由代码猜测；
-3. `BusinessObserver` 的全图读取依赖完整稳定抓屏与全图 OCR，耗时仍较高；快速
-   路径（面板/金额）已优先走小区域 rec-only；
-4. 网格三页的滚动/抓帧编排在 3.3 流程中组合；`merge_grid` 只接受同批次三帧且
-   质量可信的稳定帧；
-5. 所有真实发送前还需 3.3 引擎先完成新 `new_app` 账本与安全门接线。
+   补齐；例如大世界/地图/都市闲趣、补全/购买确认等静态锚点未补齐前，涉及这些页面
+   的导航按设计会超时/待核对失败，代码不猜测识别点；
+3. 旧中枢仍原样保留；新中枢验收彻底完成后才会删除旧中枢/旧手部多步骤函数；
+4. `BusinessObserver` 的完整 HUD 读取依赖稳定抓屏与全图 OCR，耗时仍较高；准备页
+   预览/列表与金额回读优先走小区域 rec-only；
+5. 网格三页滚动/抓帧编排在引擎流程组合；`merge_grid` 只接受同批次三帧可信稳定帧。

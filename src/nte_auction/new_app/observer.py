@@ -49,7 +49,7 @@ from nte_auction.perception.observations import (
     RoundHudObservation,
 )
 from nte_auction.perception.observe import FrameObservation, merge_observed_grid
-from nte_auction.perception.ocr import OcrReader, RapidOcrReader
+from nte_auction.perception.ocr import OcrReader, OcrRegion, RapidOcrReader
 from nte_auction.perception.page import HomeOverlay, PageMatch
 from nte_auction.perception.quick_probe import (
     quick_bid_amount,
@@ -431,6 +431,21 @@ class BusinessObserver:
             self._last_error = f"稳定抓屏异常：{type(exc).__name__}: {exc}"
             return None
         return self._trusted_frame(outcome)
+
+    def read_quick_text(self, region: OcrRegion) -> str | None:
+        """稳定抓一帧并读取单个固定区域文本（规范化后返回，失败 None）。"""
+        if not isinstance(region, OcrRegion):
+            raise TypeError("region 必须是 OcrRegion")
+        frame: Frame | None = self.capture_stable_frame()
+        if frame is None:
+            return None
+        try:
+            text: str = compact_text(self._ocr.read_region(frame.image, region))
+        except Exception as exc:
+            self._last_error = f"快速区域 OCR 异常：{type(exc).__name__}: {exc}"
+            return None
+        self._last_error = None
+        return text
 
     # ── 主页/仪器面板 ──────────────────────────────────────────────────────
     def read_home(self) -> HomeReading | None:
