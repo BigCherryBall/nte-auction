@@ -68,6 +68,7 @@ class UiTarget(Enum):
     HOME_INSTRUMENT_CARD = "home_instrument_card"
     HOME_INSTRUMENT_GROUP_LIST_SCROLL_AREA = "home_instrument_group_list_scroll_area"
     HOME_SELECT_VENUE = "home_select_venue"
+    HOME_VENUE_SELECT_CLOSE = "home_venue_select_close"
     HOME_START_MATCH = "home_start_match"
     HOME_CLOSE = "home_close"
     HOME_INSTRUMENT_PANEL_CLOSE = "home_instrument_panel_close"
@@ -77,6 +78,7 @@ class UiTarget(Enum):
     ROUND_INSTRUMENT_BUTTON = "round_instrument_button"
     ROUND_INSTRUMENT_LIST_SCROLL_TOP = "round_instrument_list_scroll_top"
     ROUND_INSTRUMENT_LIST_SCROLL_BOTTOM = "round_instrument_list_scroll_bottom"
+    ROUND_INSTRUMENT_LIST_CLOSE = "round_instrument_list_close"
     INSTRUMENT_USE_BUTTON = "instrument_use_button"
     ROUND_REPORT_BUTTON = "round_report_button"
     REPORT_CLOSE_BUTTON = "report_close_button"
@@ -102,6 +104,8 @@ _TARGET_POINTS: dict[UiTarget, DesignPoint] = {
     UiTarget.HOME_INSTRUMENT_GROUP_LIST_SCROLL_AREA: DesignPoint(250, 650),
     # 「选择会场」按钮文字中心；点击后进入三卡片会场选择页。
     UiTarget.HOME_SELECT_VENUE: DesignPoint(1764, 688),
+    # 会场选择页右上角关闭 X；点击后返回拍卖主页。
+    UiTarget.HOME_VENUE_SELECT_CLOSE: DesignPoint(1833, 64),
     # 「开始匹配」按钮中心；点击后弹出扣入场费确认框。
     UiTarget.HOME_START_MATCH: DesignPoint(1660, 994),
     # 主页右上角关闭按钮（回到大世界）。
@@ -122,6 +126,8 @@ _TARGET_POINTS: dict[UiTarget, DesignPoint] = {
     UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_TOP: DesignPoint(681, 246),
     # 局内「仪器列表」右侧滚动条底部箭头；向下滚到底以显示第 6 行（高级泛用/高级品鉴）。
     UiTarget.ROUND_INSTRUMENT_LIST_SCROLL_BOTTOM: DesignPoint(682, 899),
+    # 局内仪器列表右上角关闭 X；点击后自动关闭列表并回到当前回合。
+    UiTarget.ROUND_INSTRUMENT_LIST_CLOSE: DesignPoint(692, 158),
     # 局内仪器列表底部「使用」按钮。
     UiTarget.INSTRUMENT_USE_BUTTON: DesignPoint(390, 965),
     # 回合页顶部「举报」按钮。

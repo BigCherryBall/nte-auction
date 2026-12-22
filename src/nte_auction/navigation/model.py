@@ -82,6 +82,7 @@ class PageActionId(Enum):
     GAME_MAIN_CITY_LIFE_OPEN_AUCTION_HOME = "game_main_city_life_open_auction_home"
 
     HOME_SELECT_VENUE = "home_select_venue"
+    HOME_VENUE_SELECT_CLOSE = "home_venue_select_close"
     HOME_CHOOSE_VENUE_SEA_SHELL = "home_choose_venue_sea_shell"
     HOME_CHOOSE_VENUE_CORAL = "home_choose_venue_coral"
     HOME_CHOOSE_VENUE_PEARL = "home_choose_venue_pearl"
@@ -100,6 +101,7 @@ class PageActionId(Enum):
     ROUND_OPEN_BID_ENTRY = "round_open_bid_entry"
     ROUND_CLOSE_BID_ENTRY = "round_close_bid_entry"
     ROUND_OPEN_INSTRUMENT_LIST = "round_open_instrument_list"
+    ROUND_CLOSE_INSTRUMENT_LIST = "round_close_instrument_list"
     ROUND_OPEN_REPORT = "round_open_report"
     ROUND_CLOSE_REPORT = "round_close_report"
     ROUND_OPEN_EXIT_CONFIRM = "round_open_exit_confirm"

@@ -57,7 +57,6 @@ from .model import (
     PauseAction,
     PrimitiveAction,
     RecoveryPolicy,
-    REVIEW_NOTE_PREFIX,
     ScrollAction,
     TextMatcher,
     TextMatchMode,
@@ -77,6 +76,22 @@ _ROUNDS: tuple[tuple[int, str, PageId, PageId, PageId], ...] = (
 )
 
 _ALL_ROUND_PAGE_IDS: tuple[PageId, ...] = tuple(item[2] for item in _ROUNDS)
+
+# 以下是缺失局部锚点的快速区域（基于 1920×1080 实机截图标定，待现场复核）。
+# 仅在对应页面稳定出现的固定文案/键位，不用动态资产、价格或玩家名做锚点。
+_WORLD_ESC_QUICK_REGION: OcrRegion = OcrRegion(1800, 55, 1900, 115)
+_WORLD_ENTER_QUICK_REGION: OcrRegion = OcrRegion(55, 985, 150, 1040)
+_MAP_CITY_LIFE_ENTRY_QUICK_REGION: OcrRegion = OcrRegion(45, 985, 200, 1040)
+_MAP_COMMISSION_ENTRY_QUICK_REGION: OcrRegion = OcrRegion(1735, 985, 1890, 1040)
+_CITY_LIFE_TITLE_QUICK_REGION: OcrRegion = OcrRegion(250, 110, 700, 220)
+_CITY_LIFE_REWARD_QUICK_REGION: OcrRegion = OcrRegion(720, 130, 950, 190)
+_VENUE_SELECT_PROMPT_QUICK_REGION: OcrRegion = OcrRegion(830, 880, 1100, 950)
+_START_CONFIRM_PROMPT_QUICK_REGION: OcrRegion = OcrRegion(640, 490, 1280, 590)
+_REFILL_CONFIRM_PROMPT_QUICK_REGION: OcrRegion = OcrRegion(690, 495, 1230, 590)
+_PURCHASE_CONFIRM_PROMPT_QUICK_REGION: OcrRegion = OcrRegion(500, 490, 1420, 600)
+_ROUND_INSTRUMENT_LIST_TITLE_QUICK_REGION: OcrRegion = OcrRegion(60, 125, 240, 195)
+_REPORT_TITLE_QUICK_REGION: OcrRegion = OcrRegion(90, 25, 280, 95)
+_EXIT_CONFIRM_PROMPT_QUICK_REGION: OcrRegion = OcrRegion(430, 475, 1480, 560)
 
 
 def _contains(pattern: str) -> TextMatcher:
@@ -127,10 +142,6 @@ def _action(
     steps: tuple[PrimitiveAction, ...],
 ) -> ActionSpec:
     return ActionSpec(action_id=action_id, description=description, steps=steps)
-
-
-def _review_note(text: str) -> str:
-    return REVIEW_NOTE_PREFIX + text
 
 
 def _transition(
@@ -192,6 +203,11 @@ _ACTION_HOME_SELECT_VENUE: ActionSpec = _action(
     PageActionId.HOME_SELECT_VENUE,
     "点击主页右侧「选择会场」",
     (_click(_target_point(UiTarget.HOME_SELECT_VENUE)),),
+)
+_ACTION_HOME_VENUE_SELECT_CLOSE: ActionSpec = _action(
+    PageActionId.HOME_VENUE_SELECT_CLOSE,
+    "点击会场选择界面右上角关闭 X 返回拍卖主页",
+    (_click(_target_point(UiTarget.HOME_VENUE_SELECT_CLOSE)),),
 )
 _ACTION_HOME_CHOOSE_VENUE_SEA_SHELL: ActionSpec = _action(
     PageActionId.HOME_CHOOSE_VENUE_SEA_SHELL,
@@ -278,6 +294,11 @@ _ACTION_ROUND_OPEN_INSTRUMENT_LIST: ActionSpec = _action(
     "点击回合页底部「仪器」打开局内仪器列表",
     (_click(_target_point(UiTarget.ROUND_INSTRUMENT_BUTTON)),),
 )
+_ACTION_ROUND_CLOSE_INSTRUMENT_LIST: ActionSpec = _action(
+    PageActionId.ROUND_CLOSE_INSTRUMENT_LIST,
+    "点击局内仪器列表右上角关闭 X 返回当前回合",
+    (_click(_target_point(UiTarget.ROUND_INSTRUMENT_LIST_CLOSE)),),
+)
 _ACTION_ROUND_OPEN_REPORT: ActionSpec = _action(
     PageActionId.ROUND_OPEN_REPORT,
     "点击回合页「举报」打开玩家列表",
@@ -353,10 +374,14 @@ _HOME_PANEL_ACTION_LOCAL: LocalCondition = _local(
 
 def _game_main_world_page() -> PageSpec:
     anchor: PageAnchor = PageAnchor(
-        anchor_id="game_main_world_anchor_placeholder",
-        review_note=_review_note(
-            "大世界主画面的唯一锚定元素待人工补充（旧代码只统一识别 "
-            "GAME_MAIN，未区分大世界/地图/都市闲趣）"
+        anchor_id="game_main_world_hud",
+        local_conditions=(
+            _local("world_esc_hint", _WORLD_ESC_QUICK_REGION, _contains("ESC")),
+            _local("world_enter_hint", _WORLD_ENTER_QUICK_REGION, _contains("Enter")),
+        ),
+        full_conditions=(
+            _full("world_esc_hint_full", _contains("ESC")),
+            _full("world_enter_hint_full", _contains("Enter")),
         ),
     )
     return PageSpec(
@@ -377,9 +402,22 @@ def _game_main_world_page() -> PageSpec:
 
 def _game_main_map_page() -> PageSpec:
     anchor: PageAnchor = PageAnchor(
-        anchor_id="game_main_map_anchor_placeholder",
-        review_note=_review_note(
-            "地图界面的唯一锚定元素待人工补充（旧代码只统一识别 GAME_MAIN）"
+        anchor_id="game_main_map_nav",
+        local_conditions=(
+            _local(
+                "map_city_life_entry",
+                _MAP_CITY_LIFE_ENTRY_QUICK_REGION,
+                _contains("都市闲趣"),
+            ),
+            _local(
+                "map_commission_entry",
+                _MAP_COMMISSION_ENTRY_QUICK_REGION,
+                _contains("异象委托"),
+            ),
+        ),
+        full_conditions=(
+            _full("map_city_life_entry_full", _contains("都市闲趣")),
+            _full("map_commission_entry_full", _contains("异象委托")),
         ),
     )
     return PageSpec(
@@ -400,9 +438,18 @@ def _game_main_map_page() -> PageSpec:
 
 def _game_main_city_life_page() -> PageSpec:
     anchor: PageAnchor = PageAnchor(
-        anchor_id="game_main_city_life_anchor_placeholder",
-        review_note=_review_note(
-            "都市闲趣界面的唯一锚定元素待人工补充（旧代码只统一识别 GAME_MAIN）"
+        anchor_id="game_main_city_life_menu",
+        local_conditions=(
+            _local("city_life_title", _CITY_LIFE_TITLE_QUICK_REGION, _contains("都市闲趣")),
+            _local(
+                "city_life_reward",
+                _CITY_LIFE_REWARD_QUICK_REGION,
+                _contains("大亨计划激励金"),
+            ),
+        ),
+        full_conditions=(
+            _full("city_life_title_full", _contains("都市闲趣")),
+            _full("city_life_reward_full", _contains("大亨计划激励金")),
         ),
     )
     return PageSpec(
@@ -476,6 +523,13 @@ def _auction_home_page() -> PageSpec:
 def _home_venue_select_page() -> PageSpec:
     anchor: PageAnchor = PageAnchor(
         anchor_id="venue_select_full",
+        local_conditions=(
+            _local(
+                "venue_select_prompt_local",
+                _VENUE_SELECT_PROMPT_QUICK_REGION,
+                _contains("请选择一个拍卖场"),
+            ),
+        ),
         full_conditions=(
             _full("venue_select_prompt", _contains("请选择一个拍卖场")),
         ),
@@ -502,10 +556,8 @@ def _home_venue_select_page() -> PageSpec:
         _transition(
             "venue_select_close_to_home",
             (PageId.AUCTION_HOME,),
-            "会场选择界面关闭/取消返回拍卖主页",
-            review_note=_review_note(
-                "会场选择界面右上角关闭 X 的坐标及返回目标尚未静态确认"
-            ),
+            "点击会场选择界面右上角关闭 X 返回拍卖主页",
+            action=_ACTION_HOME_VENUE_SELECT_CLOSE,
         ),
     )
     return PageSpec(
@@ -568,10 +620,16 @@ def _home_instrument_panel_page() -> PageSpec:
 
 def _home_refill_confirm_page() -> PageSpec:
     anchor: PageAnchor = PageAnchor(
-        anchor_id="refill_confirm_anchor_placeholder",
-        review_note=_review_note(
-            "补全确认弹窗的唯一锚定元素待人工补充（旧分类中「一键补全」与"
-            "仪器组弹层按钮存在重叠，未臆造排他条件）"
+        anchor_id="refill_confirm_dialog",
+        local_conditions=(
+            _local(
+                "refill_confirm_prompt_local",
+                _REFILL_CONFIRM_PROMPT_QUICK_REGION,
+                _regex("是否消耗.*一键补全"),
+            ),
+        ),
+        full_conditions=(
+            _full("refill_confirm_prompt", _regex("是否消耗.*一键补全")),
         ),
     )
     return PageSpec(
@@ -598,10 +656,19 @@ def _home_refill_confirm_page() -> PageSpec:
 
 def _home_purchase_confirm_page() -> PageSpec:
     anchor: PageAnchor = PageAnchor(
-        anchor_id="purchase_confirm_anchor_placeholder",
-        review_note=_review_note(
-            "购买并使用确认弹窗的唯一锚定元素待人工补充（当前静态代码无可复用的"
-            "固定识别条件）"
+        anchor_id="purchase_confirm_dialog",
+        local_conditions=(
+            _local(
+                "purchase_confirm_prompt_local",
+                _PURCHASE_CONFIRM_PROMPT_QUICK_REGION,
+                _regex("是否确认购买此仪器组合|费用无法退回"),
+            ),
+        ),
+        full_conditions=(
+            _full(
+                "purchase_confirm_prompt",
+                _regex("是否确认购买此仪器组合|费用无法退回"),
+            ),
         ),
     )
     return PageSpec(
@@ -629,6 +696,13 @@ def _home_purchase_confirm_page() -> PageSpec:
 def _home_start_confirm_page() -> PageSpec:
     anchor: PageAnchor = PageAnchor(
         anchor_id="start_confirm_full",
+        local_conditions=(
+            _local(
+                "start_confirm_prompt_local",
+                _START_CONFIRM_PROMPT_QUICK_REGION,
+                _regex("匹配成功后将扣除入场费|入场费.*是否继续"),
+            ),
+        ),
         full_conditions=(
             _full(
                 "start_confirm_prompt",
@@ -718,6 +792,18 @@ def _round_instrument_list_page(
     round_matcher: TextMatcher = _round_matcher(round_no, chinese)
     anchor: PageAnchor = PageAnchor(
         anchor_id=f"round_{round_no}_instrument_list",
+        local_conditions=(
+            _local(
+                f"round_{round_no}_instrument_list_header",
+                ROUND_HEADER_QUICK_REGION,
+                round_matcher,
+            ),
+            _local(
+                "instrument_list_title",
+                _ROUND_INSTRUMENT_LIST_TITLE_QUICK_REGION,
+                _contains("仪器列表"),
+            ),
+        ),
         full_conditions=(
             _full(f"round_{round_no}_header_full", round_matcher),
             _full("instrument_list_title", _contains("仪器列表")),
@@ -731,11 +817,8 @@ def _round_instrument_list_page(
             _transition(
                 f"round_{round_no}_instrument_list_to_round",
                 (round_page_id,),
-                f"第 {round_no} 回合仪器列表使用/返回后回到当前回合",
-                review_note=_review_note(
-                    "仪器列表中选择/滚动目标仪器及点击「使用」属于业务流程"
-                    "复杂动作；从仪器列表返回当前回合的静态元动作待人工核对"
-                ),
+                f"第 {round_no} 回合点击局内仪器列表右上角关闭 X 返回当前回合",
+                action=_ACTION_ROUND_CLOSE_INSTRUMENT_LIST,
             ),
         ),
         layer=10,
@@ -814,6 +897,9 @@ def _round_page(
 def _report_page() -> PageSpec:
     anchor: PageAnchor = PageAnchor(
         anchor_id="report_full",
+        local_conditions=(
+            _local("report_title", _REPORT_TITLE_QUICK_REGION, _contains("玩家列表")),
+        ),
         full_conditions=(
             _full("report_player_list", _contains("玩家列表")),
         ),
@@ -837,6 +923,13 @@ def _report_page() -> PageSpec:
 def _exit_confirm_page() -> PageSpec:
     anchor: PageAnchor = PageAnchor(
         anchor_id="exit_confirm_full",
+        local_conditions=(
+            _local(
+                "exit_confirm_prompt_local",
+                _EXIT_CONFIRM_PROMPT_QUICK_REGION,
+                _regex("确认退出|是否退出当前竞拍|退出将视为放弃竞拍"),
+            ),
+        ),
         full_conditions=(
             _full(
                 "exit_confirm_prompt",

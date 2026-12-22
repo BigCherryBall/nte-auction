@@ -3,8 +3,11 @@
 > 状态：**阶段 3.1 + 3.2 + 3.3 已实现（2026-12-22）**：
 > 3.1 为包骨架、真实只读视觉端口适配器与只读页面诊断；3.2 为只读业务观察层与手部
 > 业务固定动作层；3.3 为独立动作账本/策略/状态机、完整流程引擎与会话/会话工厂兼容
-> 层。**尚未切换桌面入口、尚未在 Win10 实机运行**；旧神经中枢仍原样保留，待新中枢
-> 实机验收后彻底删除。
+> 层。3.4a 入口开关已实现：`python -m nte_auction --brain new` 显式启用新中枢，
+> 默认仍 `old`（旧中枢可回退）；**尚未在 Win10 实机运行**；旧神经中枢仍原样保留，
+> 待新中枢实机验收后彻底删除。
+> 2026-12-22 后续：静态页面锚点已补齐（30/30 页 local+full，0 占位、0 `review_note`），
+> 购买确认按用户确认的文案/同布局补入；尚未进行实机 `diagnose` 复核。
 
 相关文档：
 
@@ -209,10 +212,11 @@ grid = observer.merge_grid(
 ### 6.2 引擎流程（`engine.py` + `session_flow.py` / `round_flow.py` / `bid_flow.py`）
 
 - **启动安全**：检查新账本未决动作/活跃标记；用 `PageNavigationInterpreter` 只读
-  确认当前为 `GAME_MAIN_WORLD`/`AUCTION_HOME` 安全页；活跃回合/弹窗阻断；
+  确认当前为 `PAGE_GRAPH.safe_pages` 四页之一（大世界/地图/都市闲趣/拍卖主页）；
+  活跃回合/弹窗阻断；
 - **预检/回主页**：`NewAppEnvironment` 只读预检；`_navigate_to_home` 通过
   `navigation.navigate/execute_transition` 回拍卖主页（大世界→地图→都市闲趣→主页
-  多跳静态路径）；
+  多跳静态路径；从地图/都市闲趣启动则走对应较短路径）；
 - **准备**：`NewAppSetupController` 走 `home_to_venue_select` + 会场边切换场地；
   `home_to_instrument_panel` 打开面板；面板为“一键补全”时走
   `instrument_panel_to_refill_confirm`/`refill_confirm_to_home`；列表滚动/点击组
@@ -243,18 +247,25 @@ grid = observer.merge_grid(
 - `NewAppSessionFactory(paths=NewAppPaths, store=..., ...)` 按 `RunRequest` +
   模型装配构造会话；`assembly` 只按鸭子协议读取 `valuation_model`/`bidding_model`/
   `valuation_snapshot`/`bidding_snapshot`/`provenance`，不导入旧 `app.assembly`；
-- 入口切换（阶段 3.4）只需在入口装配处把旧 `RealRunSessionFactory` 换成
-  `NewAppSessionFactory`（`paths=NewAppPaths.for_data_dir(旧 paths.data_dir)`），
-  保留切回旧工厂退路；`ui/entry.py` 等旧代码在阶段 3.3 未修改。
+- 入口切换（阶段 3.4a，2026-12-22 已实现）：`ui/entry.py` 支持 `--brain old|new`，
+  未传时默认 `old`；显式 `new` 时延迟导入并只构造 `NewAppSessionFactory`
+  （`paths=NewAppPaths.for_data_dir(旧 paths.data_dir)`，`store=services.store`），
+  聚焦工具也切到 `new_app.platform.prepare_game_for_run`；`old` 仍使用
+  `RealRunSessionFactory`。同一进程只构造一个工厂/worker，运行失败不自动回退，
+  切换后端需重启；启动日志带 `backend=`。非法/缺失/重复 `--brain` 参数退出码 2。
 - `platform.py` 提供新中枢自己的管理员检查/窗口聚焦工具 `prepare_game_for_run`，
-  供后续入口切换使用。
+  已供 `--brain new` 入口分支使用。
 
 ## 7. 当前已知限制（留给阶段 3.4+）
 
-1. 尚未切换桌面入口，未在 Win10 实机运行新引擎/手部/账本；
-2. 静态页面配置中 5 个占位锚点、7 条待核对边、若干仅全图/缺失局部锚点仍待人工
-   补齐；例如大世界/地图/都市闲趣、补全/购买确认等静态锚点未补齐前，涉及这些页面
-   的导航按设计会超时/待核对失败，代码不猜测识别点；
+1. 入口开关已实现（默认旧版，显式 `--brain new`），但尚未在 Win10 实机运行新引擎/
+   手部/账本；旧账本已由用户清理，新账本首次运行创建；跨账本只读 guard 尚未写进入口；
+2. 静态页面配置已补齐锚点（30/30 页 local+full，0 占位、0 `review_note`；会场关闭
+   为点击 X 的显式边，6 条仪器列表返回为点击列表右上角 X 的显式边；“使用”后自动
+   关闭回当前回合由业务流程处理；购买确认按用户确认文案/同布局
+   补入）。14 个主场景真实截图回放局部/全图均命中；购买确认尚无截图回放，所有
+   锚点仍需 Win10 实机 `diagnose` 逐页复核；启动安全已接受 `PAGE_GRAPH.safe_pages`
+   全四页，地图/都市闲趣启动会自动导航回拍卖主页；
 3. 旧中枢仍原样保留；新中枢验收彻底完成后才会删除旧中枢/旧手部多步骤函数；
 4. `BusinessObserver` 的完整 HUD 读取依赖稳定抓屏与全图 OCR，耗时仍较高；准备页
    预览/列表与金额回读优先走小区域 rec-only；

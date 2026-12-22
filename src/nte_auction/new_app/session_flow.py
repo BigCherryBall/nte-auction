@@ -29,6 +29,7 @@ from nte_auction.domain.observations import (
 from nte_auction.domain.records import GameRecord, RoundRecord
 from nte_auction.models.bidding import AssistantRole
 from nte_auction.navigation import (
+    PAGE_GRAPH,
     ActionExecutionResult,
     NavigationResult,
     NavigationStatus,
@@ -46,6 +47,12 @@ from .flow_types import (
 from .ledger import ActionLedgerError
 from .setup import SetupFailure, SetupOutcome, SetupStopped
 from .state import RoundStateMachine
+
+_GAME_MAIN_SAFE_PAGES: tuple[PageId, ...] = (
+    PageId.GAME_MAIN_WORLD,
+    PageId.GAME_MAIN_MAP,
+    PageId.GAME_MAIN_CITY_LIFE,
+)
 
 
 class SessionFlowMixin:
@@ -89,7 +96,7 @@ class SessionFlowMixin:
     def _boot_observe_safe_page(self) -> None:
         timeout: float = self._config.timing.observation_timeout_seconds
         result: PageWaitResult = self._interpreter.wait_for(
-            (PageId.GAME_MAIN_WORLD, PageId.AUCTION_HOME),
+            tuple(PAGE_GRAPH.safe_pages),
             timeout_seconds=timeout,
         )
         if result.status is PageWaitStatus.REACHED and result.visit is not None:
@@ -104,7 +111,7 @@ class SessionFlowMixin:
             raise _BlockedSignal(
                 RunEndReason.ACTIVE_ROUND_BLOCKED,
                 f"当前页面是 {result.visit.page_id.value}，仍处于活跃回合/弹窗；"
-                "请先手动回到拍卖主页或大世界安全页面",
+                "请先手动回到大世界/地图/都市闲趣/拍卖主页安全页面",
             )
         detail: str = result.error or (
             "启动时无法确认稳定、可识别的当前页面，拒绝自动开始"
@@ -149,7 +156,7 @@ class SessionFlowMixin:
             self._checkpoint()
         if self._current_page is PageId.AUCTION_HOME:
             return
-        if self._current_page is PageId.GAME_MAIN_WORLD:
+        if self._current_page in _GAME_MAIN_SAFE_PAGES:
             self._navigate_to_targets(
                 (PageId.AUCTION_HOME,),
                 failure_reason=RunEndReason.NAVIGATION_FAILED,
@@ -158,7 +165,7 @@ class SessionFlowMixin:
                 return
             raise _AutomationAbort(
                 RunEndReason.NAVIGATION_FAILED,
-                "从大世界导航后仍未确认回到拍卖主页",
+                "从大世界/地图/都市闲趣导航后仍未确认回到拍卖主页",
             )
         if (
             self._current_page is PageId.AUCTION_SETTLEMENT
@@ -177,7 +184,7 @@ class SessionFlowMixin:
                 )
             if self._current_page is PageId.AUCTION_HOME:
                 return
-            if self._current_page is PageId.GAME_MAIN_WORLD:
+            if self._current_page in _GAME_MAIN_SAFE_PAGES:
                 self._navigate_to_targets(
                     (PageId.AUCTION_HOME,),
                     failure_reason=RunEndReason.NAVIGATION_FAILED,
@@ -186,7 +193,7 @@ class SessionFlowMixin:
                     return
                 raise _AutomationAbort(
                     RunEndReason.NAVIGATION_FAILED,
-                    "离开结算并回到大世界后未能继续回到拍卖主页",
+                    "离开结算并回到大世界/地图/都市闲趣后未能继续回到拍卖主页",
                 )
             raise _AutomationAbort(
                 RunEndReason.UNEXPECTED_PAGE,

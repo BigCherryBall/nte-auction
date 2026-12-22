@@ -5,6 +5,9 @@
 - ``--debug``：启动桌面 UI 时开启调试模式（保存网格采样/调试图与 meta JSON）；
   不带此参数即关闭。调试 JSON 始终带 ``pos`` 与 ``display`` 两个键，但两者互斥，
   只有一个非 ``null``。
+- ``--brain old|new``：选择自动拍卖后端；不带时默认 ``old``。``new`` 启用
+  ``new_app`` 新中枢（显式选择、与旧中枢互斥），``old`` 保留旧中枢退路；非法值或
+  重复指定直接拒绝启动。切换后端需要重启进程，运行失败不会自动回退。
 - ``--self-test [--self-test-output <json>]``：无窗口自检（PySide6 offscreen），
   不启动自动化、不获取单实例锁；报告默认写 ``data/logs/selfcheck.json``。
 """
@@ -23,7 +26,7 @@ from nte_auction.app.bootstrap import AppServices, build_services
 from nte_auction.app.live_platform import prepare_game_for_run
 from nte_auction.app.live_session import RealRunSessionFactory
 from nte_auction.app.paths import ApplicationPaths
-from nte_auction.app.run_worker import AutoRunWorker
+from nte_auction.app.run_worker import AutoRunWorker, RunSessionFactory
 from nte_auction.app.selfcheck import SelfCheckOutcome, ensure_startup_self_check, run_self_check
 from nte_auction.app.single_instance import SingleInstanceLock
 from nte_auction.app.version import APP_NAME, APP_VERSION
@@ -100,6 +103,41 @@ def _parse_debug_flag(arguments: list[str]) -> tuple[bool, list[str]]:
     return debug, remaining
 
 
+def _parse_brain_flag(arguments: list[str]) -> tuple[str, list[str]]:
+    """解析显式 ``--brain old|new`` 并返回 ``(backend, 过滤后的参数)``。
+
+    默认保持 ``old``，只有显式指定 ``new`` 才启用新中枢；缺值、非法值、重复指定
+    一律拒绝（fail-closed），不静默回退。切换后端需重启进程。
+    """
+    if not arguments:
+        return "old", []
+    backend: str = "old"
+    seen: bool = False
+    remaining: list[str] = [arguments[0]]
+    index: int = 1
+    while index < len(arguments):
+        item: str = arguments[index]
+        if item == "--brain":
+            if index + 1 >= len(arguments):
+                raise ValueError("--brain 需要参数：old 或 new")
+            value: str = arguments[index + 1].strip().lower()
+            index += 2
+        elif item.startswith("--brain="):
+            value = item.split("=", 1)[1].strip().lower()
+            index += 1
+        else:
+            remaining.append(item)
+            index += 1
+            continue
+        if value not in ("old", "new"):
+            raise ValueError(f"--brain 只支持 old 或 new：{value!r}")
+        if seen:
+            raise ValueError("--brain 只能指定一次")
+        seen = True
+        backend = value
+    return backend, remaining
+
+
 def _run_self_test_cli(output: Path | None) -> int:
     paths: ApplicationPaths = ApplicationPaths.for_application()
     try:
@@ -129,6 +167,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         _enabled, output = self_test
         return _run_self_test_cli(output)
     debug, launch_arguments = _parse_debug_flag(arguments)
+    try:
+        backend, launch_arguments = _parse_brain_flag(launch_arguments)
+    except ValueError as exc:
+        print(str(exc))
+        return 2
     app_paths.DEBUG_MODE = debug
     app: QApplication = create_application(launch_arguments)
     lock: SingleInstanceLock = SingleInstanceLock()
@@ -159,7 +202,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             log_path: Path = paths.data_dir / "logs" / "app.log"
             configure_logging("INFO", log_path)
             _LOGGER.info(
-                "启动桌面界面：version=%s frozen=%s runtime_dir=%s database=%s debug=%s",
+                "启动桌面界面：backend=%s version=%s frozen=%s runtime_dir=%s "
+                "database=%s debug=%s",
+                backend,
                 APP_VERSION,
                 bool(getattr(sys, "frozen", False)),
                 paths.runtime_dir,
@@ -180,12 +225,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 return 1
             services = build_services(paths)
-            worker = AutoRunWorker(
-                RealRunSessionFactory(
+            selected_factory: RunSessionFactory
+            selected_focus_game = prepare_game_for_run
+            if backend == "new":
+                # 延迟导入：新中枢 import 异常时旧后端仍可用（本分支失败会由下方
+                # 统一错误处理显示，不会自动切旧后端重试）。
+                from nte_auction.new_app import NewAppPaths, NewAppSessionFactory
+                from nte_auction.new_app.platform import (
+                    prepare_game_for_run as new_prepare_game_for_run,
+                )
+
+                selected_factory = NewAppSessionFactory(
+                    paths=NewAppPaths.for_data_dir(paths.data_dir),
+                    store=services.store,
+                )
+                selected_focus_game = new_prepare_game_for_run
+            else:
+                selected_factory = RealRunSessionFactory(
                     paths=paths,
                     store=services.store,
                 )
-            )
+            worker = AutoRunWorker(selected_factory)
             window: MainWindow = MainWindow(
                 paths=paths,
                 catalog=services.catalog,
@@ -193,7 +253,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 history_options=services.history_options,
                 worker=worker,
                 runtime_ready=True,
-                focus_game=prepare_game_for_run,
+                focus_game=selected_focus_game,
                 minimize_while_running=True,
             )
             window.show()
