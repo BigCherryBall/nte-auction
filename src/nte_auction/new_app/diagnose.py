@@ -22,7 +22,6 @@ from __future__ import annotations
 import argparse
 import math
 import sys
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -41,6 +40,7 @@ from nte_auction.perception.frame import Frame, FrameQuality
 from nte_auction.perception.hud import ScreenRead
 from nte_auction.perception.window import LocatedWindow
 
+from .clock import SystemClock
 from .vision import LiveNavigationVision
 
 
@@ -67,18 +67,6 @@ class SingleFrameDiagnostic:
             not isinstance(self.error, str) or not self.error.strip()
         ):
             raise ValueError("SingleFrameDiagnostic.error 必须是非空 str 或 None")
-
-
-class _MonotonicClock:
-    """诊断入口使用的最小单调时钟；不依赖旧 ``automation`` 包。"""
-
-    def monotonic(self) -> float:
-        return time.monotonic()
-
-    def sleep(self, seconds: float) -> None:
-        if seconds < 0.0:
-            raise ValueError("sleep 秒数不能为负")
-        time.sleep(seconds)
 
 
 def observe_once(
@@ -160,7 +148,7 @@ def wait_for_target(
     if observer is not None and not isinstance(observer, PageNetworkObserver):
         raise TypeError("observer 必须是 PageNetworkObserver 或 None")
     effective_clock: NavigationClockPort = (
-        clock if clock is not None else _MonotonicClock()
+        clock if clock is not None else SystemClock()
     )
     interpreter: PageNavigationInterpreter = PageNavigationInterpreter(
         vision=vision,
