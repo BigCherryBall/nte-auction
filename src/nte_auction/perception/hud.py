@@ -71,7 +71,7 @@ from nte_auction.perception.parsing import (
     parse_assets_text,
     parse_box_type,
     parse_countdown_seconds,
-    parse_estimate_texts,
+    parse_estimate_number,
     parse_field_buff,
     parse_history_value,
     parse_level_text,
@@ -129,7 +129,9 @@ __all__: list[str] = [
 # 1080p 固定区域（来自对 35 张截图的核对；见 docs/游戏规则.md §9）
 # ---------------------------------------------------------------------------
 
-ESTIMATE_REGION: OcrRegion = OcrRegion(1440, 125, 1850, 220)
+# 只裁「当前估价」的数字部分，不含“当前估价：”标签；右沿可能带入背景装饰字，
+# 由 parse_estimate_number 只取开头合法金额。2026-12-23 按实机截图微调。
+ESTIMATE_REGION: OcrRegion = OcrRegion(1620, 145, 1840, 195)
 ASSETS_REGION: OcrRegion = OcrRegion(1400, 25, 1880, 105)
 COUNTDOWN_REGION: OcrRegion = OcrRegion(880, 50, 1045, 110)
 BUFF_REGION: OcrRegion = OcrRegion(840, 920, 1120, 980)
@@ -543,17 +545,23 @@ _RANK_PILL_MIN_GLYPH_PIXELS: int = 12
 
 
 def _read_estimate(ctx: _ReadContext) -> _IntRead:
-    """rec-only 优先；失败再用全图 token（兼容“当前估价：1”+“108,307”拆行）。"""
+    """只读「当前估价」数字区域；rec-only 失败时用同区域已检出的 token 兜底。
+
+    不再匹配“估价”标签（数字区域不含标签）；只取第一段合法金额，区域边缘
+    带入的背景装饰字忽略。
+    """
     rec_text: str = ctx.rec(ESTIMATE_REGION)
     if rec_text:
         try:
-            return _IntRead(ok=True, value=parse_estimate_texts([rec_text]))
+            return _IntRead(ok=True, value=parse_estimate_number(rec_text))
         except AmountParseError:
             pass
     full_texts: list[str] = list(ctx.full_texts(ESTIMATE_REGION))
     if full_texts:
         try:
-            return _IntRead(ok=True, value=parse_estimate_texts(full_texts))
+            return _IntRead(
+                ok=True, value=parse_estimate_number("".join(full_texts))
+            )
         except AmountParseError:
             pass
     return _IntRead(ok=False)

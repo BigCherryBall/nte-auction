@@ -28,6 +28,7 @@ __all__: list[str] = [
     "parse_countdown_seconds",
     "extract_amount_after_label",
     "parse_estimate_texts",
+    "parse_estimate_number",
     "parse_assets_text",
     "parse_level_text",
     "HistoryValue",
@@ -203,6 +204,28 @@ def parse_estimate_texts(texts: Sequence[str]) -> int:
     """解析「当前估价：X」；兼容旧截图里标签行尾数字重复的拆行。"""
     value: int = extract_amount_after_label(texts, "估价")
     if value < 0 or value > 999_999_999:
+        raise AmountParseError(f"当前估价超出合理范围：{value}")
+    return value
+
+
+_ESTIMATE_NUMBER_RE: re.Pattern[str] = re.compile(
+    r"(?:0|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)"
+)
+
+
+def parse_estimate_number(text: str) -> int:
+    """解析「当前估价」纯数字区域，只取第一段合法整数金额。
+
+    ``ESTIMATE_REGION`` 已改为只裁数字，不再要求“估价”标签。区域右沿偶尔会
+    带入背景装饰字（如 ``411,8437UM``、``12,392GUR``），因此取第一段合法金额，
+    忽略尾随噪声；千分位必须分组正确，负数、空串和超过 999,999,999 一律拒绝。
+    """
+    raw: str = compact_text(text)
+    match: re.Match[str] | None = _ESTIMATE_NUMBER_RE.search(raw)
+    if match is None:
+        raise AmountParseError(f"不是合法的当前估价数字：{text!r}")
+    value: int = int(match.group(0).replace(",", ""))
+    if value > 999_999_999:
         raise AmountParseError(f"当前估价超出合理范围：{value}")
     return value
 
