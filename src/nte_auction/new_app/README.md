@@ -190,7 +190,8 @@ grid = observer.merge_grid(
 - 打开/关闭出价输入层、打开/关闭局内仪器列表、打开/关闭举报、退出确认/取消、
   离开结算；
 - 提交出价/使用仪器后的页面结果等待：业务流程调用对应手部动作后，使用
-  `navigation` 的纯等待边（如 `round_N_bid_entry_submit`）或后续阶段补齐的边等待。
+  `navigation` 的纯等待边（`round_N_bid_entry_submit` /
+  `round_N_instrument_list_use_result`）等待并确认目标页面，不手工改当前页。
 
 ### 5.3 停止、回执与账本
 
@@ -230,7 +231,8 @@ grid = observer.merge_grid(
   `purchase_confirm_to_home`；
 - **开局**：`home_to_start_confirm` → 写活跃对局标记 → `start_confirm_to_round_1`；
 - **回合**：导航确认回合页 → 道具决策/使用（先落账本、导航打开仪器列表、
-  `BusinessHand.use_instrument_in_open_list`、观察确认）→ 完整 HUD/三页网格 →
+  `BusinessHand.use_instrument_in_open_list`、`round_N_instrument_list_use_result`
+  纯等待边确认自动关闭返回、观察确认）→ 完整 HUD/三页网格 →
   估价 → 可选举报（`round_N_to_report` / `report_to_round_close`）→ 出价模型 →
   退出策略/出价安全门；
 - **出价**：出价意图先 `PLANNED` → `round_N_to_bid_entry` 打开出价层 →
@@ -302,9 +304,9 @@ grid = observer.merge_grid(
    但换场/补全/购买/举报/退出/停止/异常等分支尚待覆盖；旧账本已清理，新账本首次运行
    创建；跨账本只读 guard 尚未写进入口；
 2. 静态页面配置已补齐锚点（30/30 页 local+full，0 占位、0 `review_note`；会场关闭
-   为点击 X 的显式边，6 条仪器列表返回为点击列表右上角 X 的显式边；“使用”后自动
-   关闭回当前回合由业务流程处理；购买确认按用户确认文案/同布局
-   补入）。14 个主场景真实截图回放局部/全图均命中；购买确认尚无截图回放，所有
+   为点击 X 的显式边，6 条仪器列表返回为点击列表右上角 X 的显式边，“使用”后自动
+   关闭回当前回合由 `round_N_instrument_list_use_result` 纯等待边确认；购买确认按
+   用户确认文案/同布局补入）。14 个主场景真实截图回放局部/全图均命中；购买确认尚无截图回放，所有
    锚点仍需 Win10 实机 `diagnose` 逐页复核；启动安全已接受 `PAGE_GRAPH.safe_pages`
    全四页，地图/都市闲趣启动会自动导航回拍卖主页；
 3. 旧中枢仍原样保留；新中枢验收彻底完成后才会删除旧中枢/旧手部多步骤函数；

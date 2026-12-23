@@ -83,7 +83,6 @@ from nte_auction.perception.page import RoundOverlay
 from .budget import TimeBudget
 from .flow_support import (
     bid_entry_page_id,
-    instrument_list_page_id,
     round_page_id,
 )
 from .flow_types import (
@@ -579,7 +578,6 @@ class RoundFlowMixin:
                 "打开局内仪器列表失败：status="
                 f"{open_result.status.value}，error={open_result.error or '无详情'}",
             )
-        self._current_page = instrument_list_page_id(accumulator.round_no)
         self._checkpoint()
 
         hand_error: str | None = None
@@ -616,7 +614,7 @@ class RoundFlowMixin:
                 synthetic, ledger_status=marked.status
             )
             self._used_instruments.add(instrument_id)
-            self._current_page = round_page_id(accumulator.round_no)
+            self._await_instrument_list_use_result(accumulator)
             return (
                 self._confirm_instrument(
                     accumulator, instrument_id, attempt_id
@@ -669,10 +667,52 @@ class RoundFlowMixin:
             receipt, ledger_status=marked.status
         )
         self._used_instruments.add(instrument_id)
-        self._current_page = round_page_id(accumulator.round_no)
+        self._await_instrument_list_use_result(accumulator)
         return (
             self._confirm_instrument(accumulator, instrument_id, attempt_id),
             True,
+        )
+
+    def _await_instrument_list_use_result(
+        self, accumulator: _RoundAccumulator
+    ) -> None:
+        """使用仪器后走静态纯等待边确认自动关闭并回到当前回合。
+
+        “点击仪器行/使用按钮”是业务流程动作，游戏会自动关闭仪器列表；本方法只
+        执行 ``round_N_instrument_list_use_result``（action=None）等待并验证目标
+        页面，当前页由导航结果 ``visit`` 更新，不手工改 ``_current_page``。
+        """
+        result: NavigationResult = self._execute_transition_raw(
+            f"round_{accumulator.round_no}_instrument_list_use_result"
+        )
+        if result.status is NavigationStatus.REACHED:
+            return
+        detail: str = result.error or result.status.value
+        action: ActionRecord | None = accumulator.instrument_action
+        if action is None:
+            raise _AutomationAbort(
+                RunEndReason.INTERNAL_ERROR, "缺少道具动作记录"
+            )
+        try:
+            marked: ActionLedgerEntry = self._ledger.mark_status(
+                action.receipt.attempt_id,
+                ActionLedgerStatus.UNCERTAIN,
+                "道具已发出或可能已发出，但未确认自动关闭仪器列表返回回合："
+                f"{detail}",
+            )
+        except ActionLedgerError as exc:
+            self._abort_ledger(exc, "标记道具返回未确认失败")
+        accumulator.instrument_action = self._emit_action(
+            action.receipt,
+            ledger_status=marked.status,
+            effect_confirmed=False,
+        )
+        if result.status is NavigationStatus.STOPPED:
+            raise _StopSignal()
+        raise _AutomationAbort(
+            RunEndReason.OBSERVATION_TIMEOUT,
+            "使用仪器后未确认返回当前回合：status="
+            f"{result.status.value}，error={detail}",
         )
 
     def _mark_use_failed_best_effort(self, attempt_id: str, detail: str) -> None:
@@ -1189,7 +1229,6 @@ class RoundFlowMixin:
                 "打开退出确认框失败："
                 + (open_result.error or open_result.status.value),
             )
-        self._current_page = PageId.EXIT_CONFIRM
 
         # 停止请求可以阻止新的不可撤销“确认退出”动作；此时停在确认框，不自动确认。
         self._checkpoint()

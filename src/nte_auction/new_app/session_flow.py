@@ -277,7 +277,6 @@ class SessionFlowMixin:
                 f"{len(setup.available_instrument_ids)}/{len(target.instruments)}）",
             )
         self._assistant = setup.assistant
-        self._current_page = PageId.AUCTION_HOME
         self._enter_session(
             SessionState.START_GAME,
             "实时准备完成：场地/角色/仪器组核对通过，准备开局",
@@ -335,7 +334,6 @@ class SessionFlowMixin:
         if result.status is NavigationStatus.REACHED:
             self._register_new_game(next_index, game_id, started_at)
             self._game_active = True
-            self._current_page = PageId.AUCTION_ROUND_1
             self._enter_session(
                 SessionState.IN_GAME, "已确认进入第 1 回合，开始回合流程"
             )

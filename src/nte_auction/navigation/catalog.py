@@ -814,6 +814,13 @@ def _round_instrument_list_page(
                 f"第 {round_no} 回合点击局内仪器列表右上角关闭 X 返回当前回合",
                 action=_ACTION_ROUND_CLOSE_INSTRUMENT_LIST,
             ),
+            _transition(
+                f"round_{round_no}_instrument_list_use_result",
+                (round_page_id,),
+                f"第 {round_no} 回合点击「使用」后仪器列表自动关闭，"
+                "等待返回当前回合；点击仪器行/使用按钮属于业务流程，"
+                "不是静态界面跳转动作",
+            ),
         ),
         layer=10,
     )
