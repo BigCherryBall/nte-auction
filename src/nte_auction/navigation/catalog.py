@@ -79,12 +79,11 @@ _ALL_ROUND_PAGE_IDS: tuple[PageId, ...] = tuple(item[2] for item in _ROUNDS)
 
 # 以下是缺失局部锚点的快速区域（基于 1920×1080 实机截图标定，待现场复核）。
 # 仅在对应页面稳定出现的固定文案/键位，不用动态资产、价格或玩家名做锚点。
-_WORLD_ESC_QUICK_REGION: OcrRegion = OcrRegion(1800, 55, 1900, 115)
-_WORLD_ENTER_QUICK_REGION: OcrRegion = OcrRegion(55, 985, 150, 1040)
+_WORLD_ESC_QUICK_REGION: OcrRegion = OcrRegion(1830, 70, 1890, 110)
+_WORLD_ENTER_QUICK_REGION: OcrRegion = OcrRegion(65, 990, 135, 1030)
 _MAP_CITY_LIFE_ENTRY_QUICK_REGION: OcrRegion = OcrRegion(45, 985, 200, 1040)
 _MAP_COMMISSION_ENTRY_QUICK_REGION: OcrRegion = OcrRegion(1735, 985, 1890, 1040)
-_CITY_LIFE_TITLE_QUICK_REGION: OcrRegion = OcrRegion(250, 110, 700, 220)
-_CITY_LIFE_REWARD_QUICK_REGION: OcrRegion = OcrRegion(720, 130, 950, 190)
+_CITY_LIFE_TITLE_QUICK_REGION: OcrRegion = OcrRegion(400, 120, 660, 210)
 _VENUE_SELECT_PROMPT_QUICK_REGION: OcrRegion = OcrRegion(830, 880, 1100, 950)
 _START_CONFIRM_PROMPT_QUICK_REGION: OcrRegion = OcrRegion(640, 490, 1280, 590)
 _REFILL_CONFIRM_PROMPT_QUICK_REGION: OcrRegion = OcrRegion(690, 495, 1230, 590)
@@ -441,11 +440,6 @@ def _game_main_city_life_page() -> PageSpec:
         anchor_id="game_main_city_life_menu",
         local_conditions=(
             _local("city_life_title", _CITY_LIFE_TITLE_QUICK_REGION, _contains("都市闲趣")),
-            _local(
-                "city_life_reward",
-                _CITY_LIFE_REWARD_QUICK_REGION,
-                _contains("大亨计划激励金"),
-            ),
         ),
         full_conditions=(
             _full("city_life_title_full", _contains("都市闲趣")),

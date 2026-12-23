@@ -34,20 +34,20 @@ from nte_auction.perception.page import find_round_number
 from nte_auction.perception.textutil import compact_text
 
 # 当前版本 1920×1080 客户区的固定小区域（真实截图实测；仅覆盖本标定版本）。
-ROUND_HEADER_QUICK_REGION: OcrRegion = OcrRegion(760, 140, 1110, 225)
-SETTLEMENT_TITLE_QUICK_REGION: OcrRegion = OcrRegion(40, 115, 430, 235)
-HOME_START_QUICK_REGION: OcrRegion = OcrRegion(1420, 940, 1830, 1040)
-BID_CONFIRM_MARKER_QUICK_REGION: OcrRegion = OcrRegion(1180, 915, 1420, 1000)
+ROUND_HEADER_QUICK_REGION: OcrRegion = OcrRegion(820, 160, 1050, 210)
+SETTLEMENT_TITLE_QUICK_REGION: OcrRegion = OcrRegion(60, 140, 340, 210)
+HOME_START_QUICK_REGION: OcrRegion = OcrRegion(1580, 970, 1740, 1020)
+BID_CONFIRM_MARKER_QUICK_REGION: OcrRegion = OcrRegion(1225, 930, 1415, 985)
 
 # P7 实时准备页快速区域（2026-12-20 实机截图/离线夹具标定；1920×1080）。
 # 主页当前仪器组名在卡片标题行；“请选择仪器组合”占位在卡片描述行。
-HOME_GROUP_QUICK_REGION: OcrRegion = OcrRegion(1180, 745, 1600, 815)
-HOME_GROUP_PLACEHOLDER_QUICK_REGION: OcrRegion = OcrRegion(1230, 870, 1650, 935)
+HOME_GROUP_QUICK_REGION: OcrRegion = OcrRegion(1240, 765, 1500, 805)
+HOME_GROUP_PLACEHOLDER_QUICK_REGION: OcrRegion = OcrRegion(1300, 885, 1510, 925)
 HOME_VENUE_QUICK_REGION: OcrRegion = OcrRegion(1180, 585, 1540, 660)
 HOME_ASSETS_QUICK_REGION: OcrRegion = OcrRegion(1000, 20, 1900, 110)
 # 仪器组弹层标题与底部按钮（“一键补全” / “购买并使用” / “使用”）。
-PANEL_TITLE_QUICK_REGION: OcrRegion = OcrRegion(80, 125, 240, 185)
-PANEL_ACTION_QUICK_REGION: OcrRegion = OcrRegion(250, 910, 1000, 1020)
+PANEL_TITLE_QUICK_REGION: OcrRegion = OcrRegion(70, 125, 210, 190)
+PANEL_ACTION_QUICK_REGION: OcrRegion = OcrRegion(650, 940, 810, 990)
 # 右侧清单前 5 行的「标题行」（只截标题，不含下方说明，rec-only 可精确读到仪器名）。
 PANEL_PREVIEW_ROW_QUICK_REGIONS: tuple[OcrRegion, ...] = (
     OcrRegion(580, 292, 1000, 332),

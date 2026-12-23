@@ -98,7 +98,7 @@
 
 - `REPORT` / `EXIT_CONFIRM` 在不同回合中的画面锚点可能不含回合号，阶段 1 各保留一个共享节点；其返回回合的边以全部 6 个回合页作为可能目标，具体回合由流程上下文决定。
 - 页面内操作（仪器组滚动、预览指纹核对、金额输入/回读、网格三页采样、结算动画跳过等）不是页面节点或页面跳转边，仍属于业务流程层。
-- 2026-12-22 已按实机截图与用户确认补齐静态配置：30/30 页均有 local+full 锚点，0 占位、0 `review_note` 边。大世界用 `ESC`+`Enter`；地图用 `都市闲趣`+`异象委托`；都市闲趣用 `都市闲趣`+`大亨计划激励金`；会场/开始/补全/购买确认与举报/退出确认/局内仪器列表均补了局部锚点。会场选择页右上角 X 返回主页改为显式点击边；6 条 `round_N_instrument_list_to_round` 改为点击仪器列表右上角 X 返回当前回合的显式点击边（“使用”后自动关闭回当前回合仍由业务流程处理）。购买确认弹窗（`是否确认购买此仪器组合？…费用无法退回`）按用户确认的原文与同布局补入，尚无历史截图回放，待实机复核。
+- 2026-12-22 已按实机截图与用户确认补齐静态配置：30/30 页均有 local+full 锚点，0 占位、0 `review_note` 边。大世界用 `ESC`+`Enter`；地图用 `都市闲趣`+`异象委托`；都市闲趣局部用 `都市闲趣`、全图兜底用 `都市闲趣`+`大亨计划激励金`；会场/开始/补全/购买确认与举报/退出确认/局内仪器列表均补了局部锚点。会场选择页右上角 X 返回主页改为显式点击边；6 条 `round_N_instrument_list_to_round` 改为点击仪器列表右上角 X 返回当前回合的显式点击边（“使用”后自动关闭回当前回合仍由业务流程处理）。购买确认弹窗（`是否确认购买此仪器组合？…费用无法退回`）按用户确认的原文与同布局补入，尚无历史截图回放，待实机复核。
 
 ### 2.5 只读观察接口
 
@@ -236,4 +236,65 @@ if result.reached:
    路径，歧义交回流程层；
 5. 真实环境只读视觉适配器已在阶段 3.1 的 `new_app/vision.py` 提供，并由新中枢
    会话工厂使用；旧 `GameEye`/`AutomationEngine` 仍未被接入；
-6. 静态配置的图形化核对脚本将在后续单独生成。
+6. 静态配置的图形化核对脚本见 §2.10。
+
+### 2.10 静态配置截图标记脚本（`scripts/mark_page_network.py`）
+
+离线核对/微调工具：首次运行从 `PAGE_GRAPH` 导出每个界面的可编辑微调数据，
+再按微调数据把局部判定/局部排除区域和点击/滚轮动作点画到 1920×1080 截图上；
+`--apply` 通过校验后把修改后的坐标写回正式代码常量。不读游戏、不发输入。
+
+```powershell
+# 全测：截图目录下放 1.png ~ 30.png，输出 <目录>/mark/1-mark.png ~ 30-mark.png
+python scripts\mark_page_network.py <截图目录>
+python scripts\mark_page_network.py <截图目录> --full
+
+# 单测 / 选测：只处理指定编号（其他编号缺失不报错）
+python scripts\mark_page_network.py <截图目录> --single 4
+python scripts\mark_page_network.py <截图目录> --only 4,10,30
+
+# 手工改完 mark/tune/ 下的坐标后重新出图；--reset-tune 丢弃修改重新从正式代码导出
+python scripts\mark_page_network.py <截图目录> --single 4
+python scripts\mark_page_network.py <截图目录> --single 4 --reset-tune
+
+# 把微调数据应用到正式代码（写回 catalog/quick_probe/layout 中的坐标常量）
+python scripts\mark_page_network.py <截图目录> --apply
+python scripts\mark_page_network.py <截图目录> --apply --single 4
+
+# 查看编号顺序；可用 --font 指定中文字体（默认自动查找）
+python scripts\mark_page_network.py --list-order
+python scripts\mark_page_network.py <截图目录> --font C:\Windows\Fonts\msyh.ttc
+```
+
+**微调数据文件（每个界面独立、判定与动作分开）：**
+
+- `mark/tune/<编号>/anchors.json`：界面判定（标点）区域，字段 `x0/y0/x1/y1`
+  （1920×1080 像素，左上含右下不含）；`usages` 里的 `box_kind` 为
+  `condition`（局部判定）或 `exclusion`（局部排除）。
+- `mark/tune/<编号>/actions.json`：点击/滚轮动作点，字段 `x/y`；滚轮项另有
+  `notches`。判定区域与动作点分文件存放，互不混在一起。
+- 每项带 `source_ref`，指向正式代码常量（如
+  `quick_probe.HOME_START_QUICK_REGION`、`catalog._WORLD_ESC_QUICK_REGION`、
+  `layout.UiTarget.HOME_SELECT_VENUE`、`layout._CITY_LIFE_SCROLL_DOWN_NOTCHES`）。
+  多个界面可能共享同一 `source_ref`（例如回合页头、确认/取消按钮、回合操作按钮）；
+  `--apply` 会校验所有选中微调文件：与正式代码当前值相同的旧副本不算冲突，
+  只有出现多个不同修改值才拒绝应用；应用成功后会把所有 tune 文件中同一
+  `source_ref` 的坐标同步为新值。`mark/tune/README.txt` 内置同样说明。
+
+标记含义：红色实线框=局部判定 `OcrRegion` 实际截取范围（框与截取等大）；
+橙色虚线框=局部排除范围；绿色十字=点击点；黄色菱形=滚轮点；标签同时显示
+`source_ref`；按键/停顿/全图兜底条件/纯等待边列在图内说明中。`mark/order.txt`
+同时记录顺序：
+
+| 编号 | PageId | 编号 | PageId | 编号 | PageId |
+|---|---|---|---|---|---|
+| 1 | `game_main_world` | 11 | `round_1_bid_entry` | 21 | `round_4_instrument_list` |
+| 2 | `game_main_map` | 12 | `round_1_instrument_list` | 22 | `auction_round_5` |
+| 3 | `game_main_city_life` | 13 | `auction_round_2` | 23 | `round_5_bid_entry` |
+| 4 | `auction_home` | 14 | `round_2_bid_entry` | 24 | `round_5_instrument_list` |
+| 5 | `home_venue_select` | 15 | `round_2_instrument_list` | 25 | `auction_round_6` |
+| 6 | `home_instrument_panel` | 16 | `auction_round_3` | 26 | `round_6_bid_entry` |
+| 7 | `home_refill_confirm` | 17 | `round_3_bid_entry` | 27 | `round_6_instrument_list` |
+| 8 | `home_purchase_confirm` | 18 | `round_3_instrument_list` | 28 | `report` |
+| 9 | `home_start_confirm` | 19 | `auction_round_4` | 29 | `exit_confirm` |
+| 10 | `auction_round_1` | 20 | `round_4_bid_entry` | 30 | `auction_settlement` |
