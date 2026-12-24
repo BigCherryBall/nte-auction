@@ -1,7 +1,14 @@
 """新神经中枢的真实只读视觉端口适配器。
 
-本模块只把现有只读感知能力接到 ``NavigationVisionPort``：
+本模块把现有只读感知能力接到两个导航视觉端口：
 
+- ``NavigationLocalVisionPort``：``capture_frame()`` 抓单帧、``ocr`` 提供局部
+  rec-only 读取；
+- ``NavigationFullReadVisionPort``：``read_screen(image)`` 调用现有
+  ``ReadOnlyInterpreter`` 做全图 OCR/解释，返回 ``ScreenRead``，**只应由
+  ``PageNavigationInterpreter`` 的超时兜底注入并调用**。
+
+具体接口：
 - ``capture_frame()``：定位异环窗口后抓取一帧 1920×1080 客户区画面。要求窗口
   在前台且抓屏前后重新核对窗口状态；单次抓屏不等待整帧 ``stable``；
 - ``ocr``：局部 rec-only 与全图解释共用的 ``OcrReader``（默认 ``RapidOcrReader``）；
@@ -29,7 +36,8 @@ from nte_auction.perception.window import LocatedWindow, find_game_window
 class LiveNavigationVision:
     """基于真实抓屏与 ``ReadOnlyInterpreter`` 的只读视觉端口实现。
 
-    结构上满足 ``NavigationVisionPort``：``capture_frame`` 每次只抓一帧，
+    结构上同时满足 ``NavigationLocalVisionPort`` 与
+    ``NavigationFullReadVisionPort``：``capture_frame`` 每次只抓一帧，
     ``frame_id`` / ``batch_id`` 随每次抓屏尝试递增；窗口定位或抓屏失败都转成
     ``CaptureOutcome.failure``，不向解释器抛出异常。``read_screen`` 的 OCR 异常
     仍向上抛出，由 ``PageNavigationInterpreter`` 统一转成 ``ERROR`` 等待结果。
@@ -79,7 +87,7 @@ class LiveNavigationVision:
             )
 
     def read_screen(self, image: Image.Image) -> ScreenRead:
-        """对单帧执行全图 OCR/解释；不抓屏、不发送输入。"""
+        """对单帧执行全图 OCR/解释；仅供状态机超时兜底注入使用。"""
         return self._interpreter.interpret(image)
 
 

@@ -13,6 +13,7 @@ from .perception import (
     page_observation_from_read,
     report_observation_from_read,
     round_observation_from_read,
+    settlement_observation_from_hud,
     settlement_observation_from_read,
 )
 
@@ -27,5 +28,6 @@ __all__: list[str] = [
     "report_observation_from_read",
     "resolve_total_cells",
     "round_observation_from_read",
+    "settlement_observation_from_hud",
     "settlement_observation_from_read",
 ]

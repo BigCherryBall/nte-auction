@@ -64,6 +64,7 @@ __all__: list[str] = [
     "bidding_input_from_read",
     "bid_amount_observation_from_read",
     "report_observation_from_read",
+    "settlement_observation_from_hud",
     "settlement_observation_from_read",
 ]
 
@@ -411,17 +412,42 @@ def settlement_observation_from_read(
 ) -> SettlementObservation:
     """结算屏 + 全揭示网格 + 已知自己昵称 → ``SettlementObservation``。
 
+    兼容入口：校验 ``ScreenRead`` 页面/HUD 后委托
+    :func:`settlement_observation_from_hud`。
+    """
+    _require_read(settlement_read)
+    hud: SettlementHudObservation | None = settlement_read.settlement_hud
+    if settlement_read.page.page is not PageKind.AUCTION_SETTLEMENT or hud is None:
+        raise PerceptionAssemblyError("settlement_read 不是可用的结算界面读取结果")
+    return settlement_observation_from_hud(
+        hud,
+        grid,
+        self_name=self_name,
+        require_verified_grid=require_verified_grid,
+        expected_round=expected_round,
+    )
+
+
+def settlement_observation_from_hud(
+    hud: SettlementHudObservation,
+    grid: GridCaptureResult,
+    *,
+    self_name: str,
+    require_verified_grid: bool = True,
+    expected_round: int = 0,
+) -> SettlementObservation:
+    """结算局部 HUD + 全揭示网格 + 已知自己昵称 → ``SettlementObservation``。
+
+    - 不依赖全屏 ``ScreenRead``；结算页身份由导航/局部标题检查负责；
     - ``self_name`` 必填，用于把胜者昵称映射为 ``SELF_WON / OTHER_WON``；
       “流拍”需要额外证据，当前版本未提供截图，不凭空推断；
     - 默认要求结算网格完整且对账精确（避免把错误真值写入后续历史库）；
     - ``expected_round`` 非 0 时校验网格回合号。
     """
-    _require_read(settlement_read)
+    if not isinstance(hud, SettlementHudObservation):
+        raise PerceptionAssemblyError("hud 必须是 SettlementHudObservation")
     if not isinstance(grid, GridCaptureResult):
         raise PerceptionAssemblyError("grid 必须是 GridCaptureResult")
-    hud: SettlementHudObservation | None = settlement_read.settlement_hud
-    if settlement_read.page.page is not PageKind.AUCTION_SETTLEMENT or hud is None:
-        raise PerceptionAssemblyError("settlement_read 不是可用的结算界面读取结果")
     if not isinstance(self_name, str) or not self_name.strip():
         raise PerceptionAssemblyError("结算组装必须提供非空 self_name（来自上一回合/运行上下文）")
     self_name = self_name.strip()

@@ -16,7 +16,7 @@ from nte_auction.agent.layout import (
 )
 from nte_auction.domain.actions import ActionKind, DispatchStatus, InputReceipt
 from nte_auction.domain.config import RunConfig
-from nte_auction.domain.enums import InstrumentGroup, InstrumentId, Venue
+from nte_auction.domain.enums import InstrumentGroup, InstrumentId, RunEndReason, Venue
 from nte_auction.domain.observations import SetupObservation
 from nte_auction.models.bidding import AssistantRole
 from nte_auction.navigation import (
@@ -26,7 +26,6 @@ from nte_auction.navigation import (
     PageNavigationService,
 )
 from nte_auction.perception.ocr import OcrRegion
-from nte_auction.perception.page import HomeOverlay
 from nte_auction.perception.quick_probe import (
     GROUP_TARGET_LABEL_QUICK_REGIONS,
     preview_rows_match_group,
@@ -37,7 +36,6 @@ from .observer import (
     BusinessObserver,
     HomeReading,
     PanelActionKind,
-    PanelReading,
     QuickPanelReading,
 )
 from .ports import MonotonicClockPort, StopPort
@@ -52,9 +50,37 @@ _VENUE_TRANSITION: dict[Venue, str] = {
     Venue.PEARL: "venue_select_to_home_pearl",
 }
 
+# 资产要求与 UI 配置场地绑定：海贝场无要求；珊瑚场 > 1,000,000；
+# 珍珠场 > 5,000,000（均按严格大于判断）。
+_VENUE_ASSET_THRESHOLDS: dict[Venue, int] = {
+    Venue.SEA_SHELL: 0,
+    Venue.CORAL: 1_000_000,
+    Venue.PEARL: 5_000_000,
+}
+
+
+def required_min_assets_for_venue(venue: Venue) -> int:
+    """返回配置场地对应的资产下限；海贝场返回 0 表示无要求。"""
+    if not isinstance(venue, Venue):
+        raise ValueError("venue 必须是 Venue")
+    return _VENUE_ASSET_THRESHOLDS[venue]
+
 
 class SetupFailure(RuntimeError):
-    """准备阶段可解释失败；由引擎转成 SETUP_FAILED。"""
+    """准备阶段可解释失败；默认由引擎转成 SETUP_FAILED，可携带细粒度结束原因。"""
+
+    reason: RunEndReason | None
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: RunEndReason | None = None,
+    ) -> None:
+        super().__init__(message)
+        if reason is not None and not isinstance(reason, RunEndReason):
+            raise ValueError(f"reason 必须是 RunEndReason 或 None：{reason!r}")
+        self.reason = reason
 
 
 class SetupStopped(RuntimeError):
@@ -69,6 +95,7 @@ class SetupOutcome:
     receipts: tuple[InputReceipt, ...] = ()
     events: tuple[str, ...] = ()
     error: str | None = None
+    reason: RunEndReason | None = None
 
     def __post_init__(self) -> None:
         if self.setup is not None and not isinstance(self.setup, SetupObservation):
@@ -87,6 +114,8 @@ class SetupOutcome:
             not isinstance(self.error, str) or not self.error.strip()
         ):
             raise ValueError("SetupOutcome.error 必须是非空 str 或 None")
+        if self.reason is not None and not isinstance(self.reason, RunEndReason):
+            raise ValueError("SetupOutcome.reason 必须是 RunEndReason 或 None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +124,7 @@ class _HomeState:
     group_text: str
     placeholder: bool
     venue: Venue
-    assistant: AssistantRole
+    assistant: AssistantRole | None
     assets: int
 
 
@@ -146,23 +175,32 @@ class NewAppSetupController:
         self,
         config: RunConfig,
         checkpoint: Callable[[], None] | None = None,
+        *,
+        game_index: int = 0,
     ) -> SetupOutcome:
         if not isinstance(config, RunConfig):
             raise TypeError("config 必须是 RunConfig")
         if checkpoint is not None and not callable(checkpoint):
             raise TypeError("checkpoint 必须可调用或 None")
+        if (
+            not isinstance(game_index, int)
+            or isinstance(game_index, bool)
+            or game_index < 0
+        ):
+            raise ValueError(f"game_index 必须是非负 int：{game_index!r}")
         self._checkpoint_cb = checkpoint
         self._attempt_seq = 0
         self._receipts = []
         self._events = []
         try:
-            setup: SetupObservation = self._prepare(config)
+            setup: SetupObservation = self._prepare(config, game_index)
         except SetupFailure as exc:
             return SetupOutcome(
                 setup=None,
                 receipts=tuple(self._receipts),
                 events=tuple(self._events),
                 error=str(exc),
+                reason=exc.reason,
             )
         finally:
             self._checkpoint_cb = None
@@ -173,114 +211,35 @@ class NewAppSetupController:
         )
 
     # ── 主流程 ─────────────────────────────────────────────────────────────
-    def _prepare(self, config: RunConfig) -> SetupObservation:
+    def _prepare(self, config: RunConfig, game_index: int) -> SetupObservation:
         self._check()
-        initial: _HomeState = self._read_home_state()
-        if (
-            initial.assistant is not config.assistant
-            or (
-                config.required_min_assets > 0
-                and initial.assets < config.required_min_assets
-            )
-        ):
-            return SetupObservation(
-                venue=initial.venue,
-                assistant=initial.assistant,
-                instrument_group=initial.group,
-                available_instrument_ids=(),
-                assets=initial.assets,
-            )
-
-        if initial.venue is not config.venue:
-            self._select_venue(config.venue)
-            after_venue: _HomeState = self._read_home_state()
-            if after_venue.venue is not config.venue:
-                raise SetupFailure(
-                    f"选择会场后主页仍显示 {after_venue.venue.value}，"
-                    f"未确认切换到 {config.venue.value}；不重复选择"
-                )
-            if (
-                after_venue.assistant is not config.assistant
-                or (
-                    config.required_min_assets > 0
-                    and after_venue.assets < config.required_min_assets
-                )
-            ):
-                return SetupObservation(
-                    venue=after_venue.venue,
-                    assistant=after_venue.assistant,
-                    instrument_group=after_venue.group,
-                    available_instrument_ids=(),
-                    assets=after_venue.assets,
-                )
-            initial = after_venue
-
+        is_first_game: bool = game_index == 0
+        current: _HomeState = self._read_current_home_info(game_index)
+        self._validate_assets(config, current)
+        current = self._ensure_venue(config, current, game_index)
         target: InstrumentGroup = config.instrument_group
-        panel: PanelReading = self._open_panel_and_wait()
-        if panel.action_kind is PanelActionKind.REFILL:
-            if initial.placeholder or not initial.group_text:
-                raise SetupFailure(
-                    "主页未确认当前仪器组，但仪器组弹层显示“一键补全”，状态矛盾；不补全"
-                )
-            self._refill_and_wait_home()
-            after_refill: _HomeState = self._read_home_state()
-            panel = self._open_panel_and_wait()
-            if panel.action_kind is PanelActionKind.REFILL:
-                raise SetupFailure(
-                    "已完成一次补全确认并回到主页，重新打开仪器栏仍显示“一键补全”；"
-                    "不重复补全/购买，请人工核对仪器与余额"
-                )
-            current_is_target: bool = self._home_is_target(after_refill, target)
-            if current_is_target:
-                self._close_panel_and_wait_home()
-                self._verify_final_home(config, initial.assets)
-                return self._success_setup(initial, target)
-            self._select_target_in_open_panel(target)
-            self._verify_final_home(config, initial.assets)
-            return self._success_setup(initial, target)
+        if is_first_game:
+            self._validate_role(config, current)
+            self._validate_instruments_first(config, current, game_index)
+            self._verify_final_home(config, current.assets, game_index)
+        else:
+            self._validate_instruments_subsequent(config, current)
+        return self._success_setup(current, target)
 
-        current_is_target = self._home_is_target(initial, target)
-        if current_is_target:
-            self._close_panel_and_wait_home()
-            self._verify_final_home(config, initial.assets)
-            return self._success_setup(initial, target)
-
-        self._select_target_in_open_panel(target)
-        self._verify_final_home(config, initial.assets)
-        return self._success_setup(initial, target)
-
-    @staticmethod
-    def _success_setup(initial: _HomeState, target: InstrumentGroup) -> SetupObservation:
-        return SetupObservation(
-            venue=initial.venue,
-            assistant=initial.assistant,
-            instrument_group=target,
-            available_instrument_ids=target.instruments,
-            assets=initial.assets,
+    def _read_current_home_info(self, game_index: int) -> _HomeState:
+        """局部读取当前主页信息；仅首局读取角色，连续对局跳过角色区域。"""
+        read_role: bool = game_index == 0
+        reading: HomeReading | None = self._observer.read_home(
+            read_role=read_role
         )
-
-    @staticmethod
-    def _home_is_target(home: _HomeState, target: InstrumentGroup) -> bool:
-        return home.group is target or (
-            bool(home.group_text) and home.group_text == target.value
-        )
-
-    # ── 主页读取/校验 ──────────────────────────────────────────────────────
-    def _read_home_state(self) -> _HomeState:
-        reading: HomeReading | None = self._observer.read_home()
         if reading is None:
             raise SetupFailure(
                 "无法完整读取拍卖主页："
                 + (self._observer.last_error or "未取得主页观测")
             )
-        setup: SetupObservation = reading.setup
-        if setup.overlay is not HomeOverlay.NONE:
-            raise SetupFailure(
-                f"拍卖主页存在弹层 {setup.overlay.value}，不能确认正常准备状态"
-            )
         group_text: str = reading.group_label
         placeholder: bool = reading.placeholder_visible
-        group: InstrumentGroup | None = setup.instrument_group
+        group: InstrumentGroup | None = None
         if group_text:
             if not group_text.endswith("仪器组") or "仪器组合" in group_text:
                 raise SetupFailure(f"主页当前组名区域读到无效组名：{group_text!r}")
@@ -288,44 +247,129 @@ class NewAppSetupController:
                 raise SetupFailure(
                     f"主页同时读到组名 {group_text!r} 与未装备占位，状态矛盾"
                 )
-            mapped: InstrumentGroup | None = None
             for candidate in InstrumentGroup:
                 if candidate.value == group_text:
-                    mapped = candidate
+                    group = candidate
                     break
-            if group is not None and mapped is not None and mapped is not group:
-                raise SetupFailure(
-                    f"主页整页读数 {group.value} 与小区域读数 {group_text!r} 不一致"
-                )
-            if mapped is not None:
-                group = mapped
-        elif group is not None:
-            group_text = group.value
-        elif placeholder or setup.instrument_group_absent_confirmed:
+        elif placeholder:
             group = None
             group_text = ""
         else:
             raise SetupFailure("主页未读到当前仪器组名，也未确认未装备占位")
         if not reading.start_button_visible:
             raise SetupFailure("主页未读到「开始匹配」按钮")
-        if setup.assistant is AssistantRole.UNKNOWN:
-            raise SetupFailure("主页角色/竞拍帮手未读到")
-        if setup.venue is None:
+        if reading.venue is None:
             raise SetupFailure("主页当前会场未读到")
+        if reading.assets is None:
+            detail: str = "；".join(reading.issues) or "未取得主页资产读数"
+            raise SetupFailure(f"主页资产未读到：{detail}")
         if placeholder and group is not None:
             raise SetupFailure("主页组名与未装备占位同时存在，状态矛盾")
         return _HomeState(
             group=group,
             group_text=group_text,
             placeholder=bool(placeholder and group is None),
-            venue=setup.venue,
-            assistant=setup.assistant,
-            assets=setup.assets,
+            venue=reading.venue,
+            assistant=reading.assistant if read_role else None,
+            assets=reading.assets,
         )
 
-    def _verify_final_home(self, config: RunConfig, initial_assets: int) -> None:
-        home: _HomeState = self._read_home_state()
-        if home.assistant is not config.assistant:
+    def _validate_assets(self, config: RunConfig, current: _HomeState) -> None:
+        """按 UI 配置场地校验资产：珊瑚场 >1M、珍珠场 >5M、海贝场无要求。"""
+        threshold: int = required_min_assets_for_venue(config.venue)
+        if threshold <= 0:
+            return
+        if current.assets <= threshold:
+            raise SetupFailure(
+                f"{config.venue.value}要求资产大于 {threshold}，当前资产 "
+                f"{current.assets}，不满足启动条件",
+                reason=RunEndReason.PREFLIGHT_FAILED,
+            )
+
+    def _ensure_venue(
+        self, config: RunConfig, current: _HomeState, game_index: int
+    ) -> _HomeState:
+        """校验场地；必要时通过静态状态机边更换场地并重新读取主页信息。"""
+        if current.venue is config.venue:
+            return current
+        self._select_venue(config.venue)
+        after_venue: _HomeState = self._read_current_home_info(game_index)
+        if after_venue.venue is not config.venue:
+            raise SetupFailure(
+                f"选择会场后主页仍显示 {after_venue.venue.value}，"
+                f"未确认切换到 {config.venue.value}；不重复选择"
+            )
+        return after_venue
+
+    def _validate_role(self, config: RunConfig, current: _HomeState) -> None:
+        """首局简单按角色名校验。"""
+        if current.assistant is None:
+            return
+        if current.assistant is AssistantRole.UNKNOWN:
+            raise SetupFailure(
+                "主页角色/竞拍帮手未读到", reason=RunEndReason.ROLE_MISMATCH
+            )
+        if current.assistant is not config.assistant:
+            raise SetupFailure(
+                f"主页角色 {current.assistant.value} 与配置 "
+                f"{config.assistant.value} 不一致",
+                reason=RunEndReason.ROLE_MISMATCH,
+            )
+
+    def _validate_instruments_first(
+        self, config: RunConfig, current: _HomeState, game_index: int
+    ) -> None:
+        """首局仪器校验（三种情况）。"""
+        target: InstrumentGroup = config.instrument_group
+        panel: QuickPanelReading = self._open_panel_and_wait()
+        if panel.action_kind is PanelActionKind.REFILL:
+            if current.placeholder or not current.group_text:
+                raise SetupFailure(
+                    "主页未确认当前仪器组，但仪器组弹层显示“一键补全”，状态矛盾；不补全"
+                )
+            self._refill_and_wait_home()
+            after_refill: _HomeState = self._read_current_home_info(game_index)
+            if self._home_is_target(after_refill, target):
+                # 补全后当前组就是目标组：不再重新打开仪器面板。
+                return
+            panel = self._open_panel_and_wait()
+            if panel.action_kind is PanelActionKind.REFILL:
+                raise SetupFailure(
+                    "已完成一次补全确认并回到主页，重新打开仪器栏仍显示“一键补全”；"
+                    "不重复补全/购买，请人工核对仪器与余额"
+                )
+            self._select_target_in_open_panel(target)
+            return
+
+        if self._home_is_target(current, target):
+            self._close_panel_and_wait_home()
+            return
+        self._select_target_in_open_panel(target)
+
+    def _validate_instruments_subsequent(
+        self, config: RunConfig, current: _HomeState
+    ) -> None:
+        """连续对局仪器校验：部分使用补全；全部使用按目标组选择使用/购买。"""
+        target: InstrumentGroup = config.instrument_group
+        panel: QuickPanelReading = self._open_panel_and_wait()
+        if panel.action_kind is PanelActionKind.REFILL:
+            if current.placeholder or not current.group_text:
+                raise SetupFailure(
+                    "主页未确认当前仪器组，但仪器组弹层显示“一键补全”，状态矛盾；不补全"
+                )
+            self._refill_and_wait_home()
+            return
+        if not self._home_is_target(current, target):
+            self._select_target_in_open_panel(target)
+            return
+        # 非补全且主页当前组已是目标组：只关闭面板，不做额外仪器组校验。
+        self._close_panel_and_wait_home()
+
+    def _verify_final_home(
+        self, config: RunConfig, initial_assets: int, game_index: int
+    ) -> None:
+        home: _HomeState = self._read_current_home_info(game_index)
+        if home.assistant is not None and home.assistant is not config.assistant:
             raise SetupFailure(
                 f"准备后主页角色 {home.assistant.value} 与配置 "
                 f"{config.assistant.value} 不一致"
@@ -341,10 +385,30 @@ class NewAppSetupController:
                 f"{home.group_text or '未确认'}"
             )
         if initial_assets != home.assets:
-            # 补全/购买可能减少资产；required_min_assets 已在初始主页校验。
+            # 补全/购买可能减少资产；资产要求已在初始主页按配置场地校验。
             self._events.append(
                 f"准备后资产由 {initial_assets} 变为 {home.assets}"
             )
+
+    @staticmethod
+    def _success_setup(initial: _HomeState, target: InstrumentGroup) -> SetupObservation:
+        return SetupObservation(
+            venue=initial.venue,
+            assistant=(
+                initial.assistant
+                if initial.assistant is not None
+                else AssistantRole.UNKNOWN
+            ),
+            instrument_group=target,
+            available_instrument_ids=target.instruments,
+            assets=initial.assets,
+        )
+
+    @staticmethod
+    def _home_is_target(home: _HomeState, target: InstrumentGroup) -> bool:
+        return home.group is target or (
+            bool(home.group_text) and home.group_text == target.value
+        )
 
     # ── 页面跳转（navigation） ─────────────────────────────────────────────
     def _execute_transition(self, transition_id: str) -> NavigationResult:
@@ -371,14 +435,16 @@ class NewAppSetupController:
         self._execute_transition("home_to_venue_select")
         self._execute_transition(_VENUE_TRANSITION[venue])
 
-    def _open_panel_and_wait(self) -> PanelReading:
+    def _open_panel_and_wait(self) -> QuickPanelReading:
         self._execute_transition("home_to_instrument_panel")
-        panel: PanelReading | None = self._observer.read_instrument_panel()
+        panel: QuickPanelReading | None = self._observer.read_panel_quick()
         if panel is None:
             raise SetupFailure(
                 "无法读取仪器组弹层："
                 + (self._observer.last_error or "未取得面板观测")
             )
+        if "仪器组合" not in panel.title:
+            raise SetupFailure(f"仪器组弹层标题未确认：{panel.title!r}")
         if panel.action_kind is PanelActionKind.UNKNOWN:
             raise SetupFailure(
                 f"仪器组弹层底部按钮文案无法确认：{panel.action_text!r}"
@@ -581,4 +647,5 @@ __all__: list[str] = [
     "SetupFailure",
     "SetupOutcome",
     "SetupStopped",
+    "required_min_assets_for_venue",
 ]

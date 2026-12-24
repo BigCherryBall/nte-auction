@@ -41,8 +41,9 @@ from .model import (
 from .observer import PageNetworkObserver
 from .ports import (
     NavigationClockPort,
+    NavigationFullReadVisionPort,
+    NavigationLocalVisionPort,
     NavigationStopPort,
-    NavigationVisionPort,
 )
 from .service import (
     NavigationResult,
@@ -63,10 +64,11 @@ __all__: list[str] = [
     "KeyAction",
     "LocalCondition",
     "NavigationClockPort",
+    "NavigationFullReadVisionPort",
+    "NavigationLocalVisionPort",
     "NavigationResult",
     "NavigationStatus",
     "NavigationStopPort",
-    "NavigationVisionPort",
     "ObservationMode",
     "PAGE_GRAPH",
     "PageActionId",

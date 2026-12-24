@@ -12,7 +12,7 @@ from nte_auction.adapter.inputs import (
 from nte_auction.adapter.perception import (
     PerceptionAssemblyError,
     round_observation_from_read,
-    settlement_observation_from_read,
+    settlement_observation_from_hud,
 )
 from nte_auction.domain.actions import (
     ActionKind,
@@ -1562,8 +1562,8 @@ class RoundFlowMixin:
             )
             return None, skipped
         try:
-            observation: SettlementObservation = settlement_observation_from_read(
-                reading.read,
+            observation: SettlementObservation = settlement_observation_from_hud(
+                reading.hud,
                 grid,
                 self_name=self._self_name,
                 require_verified_grid=True,

@@ -206,10 +206,13 @@ class SessionFlowMixin:
 
     def _prepare_setup(self) -> None:
         self._checkpoint()
+        is_first_game: bool = self._game_index == 0
         outcome: SetupOutcome
         try:
             outcome = self._setup_controller.prepare(
-                self._config, checkpoint=self._checkpoint
+                self._config,
+                checkpoint=self._checkpoint,
+                game_index=self._game_index,
             )
         except SetupStopped as exc:
             raise _StopSignal() from exc
@@ -236,8 +239,13 @@ class SessionFlowMixin:
             self._emit_action(receipt)
         self._checkpoint()
         if outcome.error is not None:
+            failure_reason: RunEndReason = (
+                outcome.reason
+                if outcome.reason is not None
+                else RunEndReason.SETUP_FAILED
+            )
             raise _AutomationAbort(
-                RunEndReason.SETUP_FAILED, f"实时准备失败：{outcome.error}"
+                failure_reason, f"实时准备失败：{outcome.error}"
             )
         setup: SetupObservation | None = outcome.setup
         if setup is None:
@@ -246,40 +254,40 @@ class SessionFlowMixin:
                 "实时准备没有返回可核对的主页/仪器组观测",
             )
         config: RunConfig = self._config
-        if setup.assistant is not config.assistant:
-            raise _AutomationAbort(
-                RunEndReason.ROLE_MISMATCH,
-                f"实际角色 {setup.assistant.value} 与配置 {config.assistant.value} "
-                "不一致；程序不自动切换角色，请先在游戏内选好",
-            )
-        if config.required_min_assets > 0 and setup.assets < config.required_min_assets:
-            raise _AutomationAbort(
-                RunEndReason.PREFLIGHT_FAILED,
-                f"当前资产 {setup.assets} 低于要求 {config.required_min_assets}",
-            )
         if setup.venue is not config.venue:
             raise _AutomationAbort(
                 RunEndReason.SETUP_FAILED,
                 f"实时准备结束后会场仍为 {setup.venue.value}，"
                 f"未能确认切换到 {config.venue.value}",
             )
-        target: InstrumentGroup = config.instrument_group
-        if setup.instrument_group is not target:
-            raise _AutomationAbort(
-                RunEndReason.SETUP_FAILED,
-                f"实时准备结束后主页仪器组不是目标 {target.value}："
-                f"{setup.instrument_group.value if setup.instrument_group is not None else '未确认'}",
-            )
-        if tuple(setup.available_instrument_ids) != target.instruments:
-            raise _AutomationAbort(
-                RunEndReason.SETUP_FAILED,
-                f"实时准备未确认 {target.value} 全部仪器可用（可用数="
-                f"{len(setup.available_instrument_ids)}/{len(target.instruments)}）",
-            )
-        self._assistant = setup.assistant
+        if is_first_game:
+            if setup.assistant is not config.assistant:
+                raise _AutomationAbort(
+                    RunEndReason.ROLE_MISMATCH,
+                    f"实际角色 {setup.assistant.value} 与配置 {config.assistant.value} "
+                    "不一致；程序不自动切换角色，请先在游戏内选好",
+                )
+            target: InstrumentGroup = config.instrument_group
+            if setup.instrument_group is not target:
+                raise _AutomationAbort(
+                    RunEndReason.SETUP_FAILED,
+                    f"实时准备结束后主页仪器组不是目标 {target.value}："
+                    f"{setup.instrument_group.value if setup.instrument_group is not None else '未确认'}",
+                )
+            if tuple(setup.available_instrument_ids) != target.instruments:
+                raise _AutomationAbort(
+                    RunEndReason.SETUP_FAILED,
+                    f"实时准备未确认 {target.value} 全部仪器可用（可用数="
+                    f"{len(setup.available_instrument_ids)}/{len(target.instruments)}）",
+                )
+            self._assistant = setup.assistant
         self._enter_session(
             SessionState.START_GAME,
-            "实时准备完成：场地/角色/仪器组核对通过，准备开局",
+            (
+                "实时准备完成：场地/角色/仪器组核对通过，准备开局"
+                if is_first_game
+                else "实时准备完成：资产/场地/仪器核对通过，准备开局"
+            ),
         )
 
     def _start_game(self) -> None:

@@ -33,11 +33,11 @@ class NavigationStopPort(Protocol):
 
 
 @runtime_checkable
-class NavigationVisionPort(Protocol):
-    """页面导航解释器所需的最小只读视觉端口。
+class NavigationLocalVisionPort(Protocol):
+    """页面导航正常等待所需的只读局部视觉端口。
 
     真实环境适配器应保证 ``capture_frame`` 是单次抓屏（不等待整帧稳定），
-    ``read_screen`` 对单帧执行现有全图 OCR 入口并返回 ``ScreenRead``。
+    ``ocr`` 用于局部锚点 rec-only；本端口不包含全屏 OCR 能力。
     """
 
     @property
@@ -49,6 +49,11 @@ class NavigationVisionPort(Protocol):
         """单次抓取一帧 1920×1080 客户区画面。"""
         ...
 
+
+@runtime_checkable
+class NavigationFullReadVisionPort(Protocol):
+    """仅用于页面等待超时兜底的全屏只读视觉端口。"""
+
     def read_screen(self, image: Image.Image) -> ScreenRead:
         """对一帧图像执行全图 OCR/解释，得到完整 ``ScreenRead``。"""
         ...
@@ -56,6 +61,7 @@ class NavigationVisionPort(Protocol):
 
 __all__: list[str] = [
     "NavigationClockPort",
+    "NavigationFullReadVisionPort",
+    "NavigationLocalVisionPort",
     "NavigationStopPort",
-    "NavigationVisionPort",
 ]

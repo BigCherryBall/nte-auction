@@ -11,8 +11,9 @@
 - 结果显式区分目标到达、超时识别到其它已知页、超时无法识别、用户停止、
   抓屏/OCR 异常，不向调用方抛出观察异常。
 
-阶段 2.1 不接入旧运行路径；真实环境适配器只需实现 ``NavigationVisionPort``
-（抓单帧、提供 ``OcrReader``、读取全图 ``ScreenRead``），本模块自身无抓屏/OCR
+阶段 2.1 不接入旧运行路径；真实环境适配器需实现 ``NavigationLocalVisionPort``
+（抓单帧、提供 ``OcrReader``）；仅超时兜底额外使用
+``NavigationFullReadVisionPort``（读取全图 ``ScreenRead``），本模块自身无抓屏/OCR
 副作用。
 """
 
@@ -29,7 +30,12 @@ from nte_auction.perception.ocr import OcrReader
 
 from .model import PageGraph, PageId, PageVisit
 from .observer import PageNetworkObserver
-from .ports import NavigationClockPort, NavigationStopPort, NavigationVisionPort
+from .ports import (
+    NavigationClockPort,
+    NavigationFullReadVisionPort,
+    NavigationLocalVisionPort,
+    NavigationStopPort,
+)
 
 DEFAULT_POLL_INTERVAL_SECONDS: float = 0.10
 """局部轮询的默认间隔；调用方可按需要覆盖。"""
@@ -128,7 +134,8 @@ class PageWaitResult:
 class PageNavigationInterpreter:
     """在静态页面网络上等待目标界面；只读观察，不发送输入。"""
 
-    _vision: NavigationVisionPort
+    _vision: NavigationLocalVisionPort
+    _fallback_vision: NavigationFullReadVisionPort | None
     _ocr: OcrReader
     _observer: PageNetworkObserver
     _clock: NavigationClockPort
@@ -137,18 +144,21 @@ class PageNavigationInterpreter:
     def __init__(
         self,
         *,
-        vision: NavigationVisionPort,
+        vision: NavigationLocalVisionPort,
+        fallback_vision: NavigationFullReadVisionPort | None = None,
         clock: NavigationClockPort,
         stop: NavigationStopPort | None = None,
         observer: PageNetworkObserver | None = None,
     ) -> None:
         if not callable(getattr(vision, "capture_frame", None)):
             raise TypeError("vision 必须提供 capture_frame()")
-        if not callable(getattr(vision, "read_screen", None)):
-            raise TypeError("vision 必须提供 read_screen(image)")
         ocr: object = getattr(vision, "ocr", None)
         if not isinstance(ocr, OcrReader):
             raise TypeError("vision.ocr 必须是 OcrReader")
+        if fallback_vision is not None and not callable(
+            getattr(fallback_vision, "read_screen", None)
+        ):
+            raise TypeError("fallback_vision 必须提供 read_screen(image) 或为 None")
         if not callable(getattr(clock, "monotonic", None)):
             raise TypeError("clock 必须提供 monotonic()")
         if not callable(getattr(clock, "sleep", None)):
@@ -162,6 +172,7 @@ class PageNavigationInterpreter:
             raise TypeError("observer 必须是 PageNetworkObserver 或 None")
 
         self._vision = vision
+        self._fallback_vision = fallback_vision
         self._ocr = ocr
         self._observer = effective_observer
         self._clock = clock
@@ -288,6 +299,13 @@ class PageNavigationInterpreter:
                 started_at=started_at,
                 poll_count=poll_count,
             )
+        if self._fallback_vision is None:
+            return self._error_result(
+                target_tuple,
+                started_at=started_at,
+                poll_count=poll_count,
+                error="超时兜底未注入全屏视觉端口（fallback_vision），无法识别当前页面",
+            )
 
         try:
             outcome: CaptureOutcome = self._vision.capture_frame()
@@ -332,7 +350,7 @@ class PageNavigationInterpreter:
             )
 
         try:
-            screen: ScreenRead = self._vision.read_screen(frame.image)
+            screen: ScreenRead = self._fallback_vision.read_screen(frame.image)
         except Exception as exc:
             return self._error_result(
                 target_tuple,

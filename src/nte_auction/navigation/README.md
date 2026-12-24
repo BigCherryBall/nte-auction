@@ -41,7 +41,7 @@
 | `model.py` | 不可变模型：`PageId`、`PageActionId`、`PageAnchor`、局部/全图条件、`ClickAction`/`KeyAction`/`ScrollAction`/`PauseAction` 元动作、`ActionSpec`、`TransitionSpec`、`PageSpec`、`PageGraph`、`PageVisit` 及 `PageGraph.validate()` |
 | `catalog.py` | 当前游戏版本的静态页面网络 `PAGE_GRAPH`：页面节点、锚点、静态跳转边与元动作封装列表 |
 | `observer.py` | `PageNetworkObserver`：只读局部观察 `observe_local` 与全图 token 兜底观察 `observe_full` |
-| `ports.py` | 导航运行小型端口：`NavigationVisionPort`、`NavigationClockPort`、`NavigationStopPort` |
+| `ports.py` | 导航运行小型端口：`NavigationLocalVisionPort`、`NavigationFullReadVisionPort`、`NavigationClockPort`、`NavigationStopPort` |
 | `interpreter.py` | 阶段 2.1 页面导航解释器 `PageNavigationInterpreter` 与 `PageWaitResult` |
 | `actions.py` | 阶段 2.2 元动作执行器 `PrimitiveActionExecutor` 与 `ActionExecutionResult` |
 | `service.py` | 阶段 2.3 静态导航服务 `PageNavigationService`、`RouteResolution`、`NavigationResult` |
@@ -123,7 +123,8 @@ visit_full = observer.observe_full(screen_read)
 
 | 端口 | 要求 | 说明 |
 |---|---|---|
-| `NavigationVisionPort` | `capture_frame() -> CaptureOutcome`、`ocr -> OcrReader`、`read_screen(image) -> ScreenRead` | 单次抓屏、局部 rec-only、全图 OCR 入口；真实环境由后续适配器包装现有抓屏/`ReadOnlyInterpreter` |
+| `NavigationLocalVisionPort` | `capture_frame() -> CaptureOutcome`、`ocr -> OcrReader` | 单次抓屏 + 局部锚点 rec-only 的正常轮询能力 |
+| `NavigationFullReadVisionPort` | `read_screen(image) -> ScreenRead` | 全图 OCR 能力；只通过 `fallback_vision` 注入，仅供超时兜底使用 |
 | `NavigationClockPort` | `monotonic()`、`sleep(seconds)` | 现有 `ClockPort`/`SystemClock` 结构上满足 |
 | `NavigationStopPort` | `is_requested()` | 现有 `StopToken` 结构上满足；可传 `None` 表示不检查停止 |
 
@@ -132,8 +133,9 @@ visit_full = observer.observe_full(screen_read)
 1. **正常轮询**：每轮只抓单帧并调用 `observe_local()` 局部锚点 rec-only；未命中
    或抓屏被拒继续下一轮。不要求整帧 `stable`，未命中不触发全图 OCR，也不调用
    `GameEye.sample_page()` 的稳定门/全图回退。
-2. **超时兜底**：到达 `timeout_seconds` 后做一次全图兜底：抓单帧 → `read_screen`
-   得到 `ScreenRead` → `observe_full()`；占位锚点自然不参与匹配。不执行恢复动作。
+2. **超时兜底**：到达 `timeout_seconds` 后做一次全图兜底：抓单帧 → 通过显式注入的
+   `fallback_vision.read_screen()` 得到 `ScreenRead` → `observe_full()`；未注入
+   fallback 端口时超时显式返回 `ERROR`。占位锚点自然不参与匹配。不执行恢复动作。
 3. **停止检查**：轮询、抓屏、OCR 及兜底关键点检查停止信号；请求停止后返回
    `STOPPED`，不继续后续观察。
 
@@ -151,7 +153,8 @@ visit_full = observer.observe_full(screen_read)
 from nte_auction.navigation import PageId, PageNavigationInterpreter, PageNetworkObserver
 
 interpreter = PageNavigationInterpreter(
-    vision=vision,
+    vision=vision,                 # NavigationLocalVisionPort
+    fallback_vision=vision,        # NavigationFullReadVisionPort，仅超时兜底使用
     clock=clock,
     stop=stop_token,
     observer=PageNetworkObserver(),

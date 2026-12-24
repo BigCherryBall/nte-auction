@@ -52,7 +52,7 @@
 | `__init__.py` | 包级说明与公开导出 |
 | `ports.py` | 新中枢最小端口：`MonotonicClockPort`、`StopPort`、`BusinessCapturePort` |
 | `clock.py` | `SystemClock`：单调时钟 + 休眠（不依赖旧 `automation`） |
-| `vision.py` | `LiveNavigationVision`：真实环境只读 `NavigationVisionPort` 适配器（阶段 3.1） |
+| `vision.py` | `LiveNavigationVision`：真实环境只读视觉适配器，实现局部视觉与全屏兜底两个导航端口（阶段 3.1） |
 | `diagnose.py` | 阶段 3.1 只读页面诊断：`observe_once()`、`wait_for_target()` 与 CLI |
 | `observer.py` | `LiveBusinessCapture` + `BusinessObserver`：新中枢只读业务观察层；单帧抓取（无稳定门）；系统价对账失败记 ERROR，并调用可选诊断落盘 |
 | `grid_diagnostics.py` | `GridDiagnostics`：沿用旧中枢的网格调试图/失败诊断（三页原图、拼接图、meta JSON、失败 JSON；仅诊断，不影响识别） |
@@ -74,7 +74,8 @@
 
 ## 3. 阶段 3.1：真实只读视觉适配器与页面诊断
 
-`LiveNavigationVision` 结构上满足 `navigation.ports.NavigationVisionPort`：
+`LiveNavigationVision` 结构上同时满足 `navigation.ports.NavigationLocalVisionPort`
+与 `navigation.ports.NavigationFullReadVisionPort`：
 
 - `capture_frame()`：`find_game_window()` + `capture_client(...)` 抓取单帧
   1920×1080 客户区画面；固定 `require_foreground=True`、
@@ -83,20 +84,21 @@
   `CaptureOutcome.failure`；
 - `ocr`：局部 rec-only 与全图解释共用的 `OcrReader`（默认 `RapidOcrReader`）；
 - `read_screen(image)`：使用同一读取器的 `ReadOnlyInterpreter` 做全图 OCR/解释，
-  返回 `ScreenRead`，供 `PageNavigationInterpreter` 超时全图兜底。
+  返回 `ScreenRead`；仅作为 `PageNavigationInterpreter` 的显式
+  `fallback_vision` 注入，供超时全图兜底使用。
 
 只读页面诊断 CLI：
 
 ```powershell
 $env:PYTHONPATH='src'
 python -m nte_auction.new_app.diagnose
-python -m nte_auction.new_app.diagnose --full
 python -m nte_auction.new_app.diagnose --wait-for auction_home --timeout 10
 ```
 
-单帧模式抓一帧做局部锚点 rec-only；`--full` 额外做全图 OCR/解释与 `observe_full`；
-等待模式调用 `PageNavigationInterpreter`（正常只做局部轮询，超时一次全图兜底），
-到达目标页退出码 `0`，其余 `1`。该入口不注册停止信号，使用 `Ctrl+C` 中断。
+单帧模式抓一帧只做局部锚点 rec-only；不提供全屏 OCR 诊断入口。
+等待模式调用 `PageNavigationInterpreter`（正常只做局部轮询，超时经显式注入的
+全屏兜底端口做一次兜底），到达目标页退出码 `0`，其余 `1`。该入口不注册停止信号，
+使用 `Ctrl+C` 中断。
 
 ## 4. 阶段 3.2：只读业务观察层（`observer.py`）
 
@@ -122,14 +124,13 @@ python -m nte_auction.new_app.diagnose --wait-for auction_home --timeout 10
 
 | 方法 | 返回 | 说明 |
 |---|---|---|
-| `read_home()` | `HomeReading \| None` | 主页完整 HUD（场地/角色/组/资产/overlay）+ 快捷区域当前组名/占位/开始匹配文案 |
-| `read_instrument_panel()` | `PanelReading \| None` | 仪器组弹层完整读取：`InstrumentPanelObservation` + 底部按钮文案与 `PanelActionKind` |
+| `read_home()` | `HomeReading \| None` | 主页局部业务读取：当前组名/占位/开始匹配、场地、角色（`read_role=False` 时跳过角色）、资产（不做全屏 OCR；页面身份由导航已确认） |
 | `read_panel_quick()` | `QuickPanelReading \| None` | 只抓单帧 + 小区域 read：面板标题、底部按钮、前 5 行预览仪器（不做全图 OCR） |
-| `read_round_hud()` | `RoundHudReading \| None` | 回合页完整 `ScreenRead` + `RoundHudObservation`（不滚动网格） |
-| `read_settlement_hud()` | `SettlementHudReading \| None` | 结算页完整 `ScreenRead` + `SettlementHudObservation`（不跳动画/不离开） |
-| `read_report_hud()` | `ReportHudReading \| None` | 举报界面完整 `ScreenRead` + `ReportHudObservation` |
-| `read_report(round_read)` | `ReportObservation \| None` | 读取举报页并用上一回合 `ScreenRead` 映射为领域观测 |
-| `read_bid_amount()` | `BidAmountObservation \| None` | 先用单帧做快速区域金额回读，失败再同帧完整 OCR 兜底；只返回严格精确金额/合法空输入 |
+| `read_round_hud()` | `RoundHudReading \| None` | **P0-1b 前临时 legacy**：回合页完整 `ScreenRead` + `RoundHudObservation`（不滚动网格） |
+| `read_settlement_hud()` | `SettlementHudReading \| None` | 结算页局部 HUD：框架 `Frame` + `SettlementHudObservation`（rec-only，不跳动画/不离开） |
+| `read_report_hud()` | `ReportHudReading \| None` | **P0-1b 前临时 legacy**：举报界面完整 `ScreenRead` + `ReportHudObservation` |
+| `read_report(round_read)` | `ReportObservation \| None` | **P0-1b 前临时 legacy**：读取举报页并用上一回合 `ScreenRead` 映射为领域观测 |
+| `read_bid_amount()` | `BidAmountObservation \| None` | 只用局部快速区域金额回读；失败返回 `None` 由流程按超时轮询，不做全屏 OCR 兜底 |
 | `capture_frame()` | `Frame \| None` | 取一帧已接受业务画面（单帧，不含 OCR） |
 | `begin_batch()` / `capture_grid_frame(batch_id)` | `int` / `Frame \| None` | 网格三页同批抓单帧 |
 | `merge_grid(frames, system_estimate=..., buff=..., round_no=...)` | `GridCaptureResult \| None` | 把同批次顶/中/底三帧合并为固定切片网格/对账结果 |
@@ -223,12 +224,16 @@ grid = observer.merge_grid(
 - **预检/回主页**：`NewAppEnvironment` 只读预检；`_navigate_to_home` 通过
   `navigation.navigate/execute_transition` 回拍卖主页（大世界→地图→都市闲趣→主页
   多跳静态路径；从地图/都市闲趣启动则走对应较短路径）；
-- **准备**：`NewAppSetupController` 走 `home_to_venue_select` + 会场边切换场地；
-  `home_to_instrument_panel` 打开面板；面板为“一键补全”时走
-  `instrument_panel_to_refill_confirm`/`refill_confirm_to_home`；列表滚动/点击组
-  预览走 `BusinessHand`，预览行指纹核对通过后按按钮语义走
-  `instrument_panel_to_home_use_group` 或 `instrument_panel_to_purchase_confirm` +
-  `purchase_confirm_to_home`；
+- **准备**：`NewAppSetupController` 按 `game_index` 区分首局与连续对局；两种情况
+  都先局部读取主页资产/场地/当前仪器信息，按配置场地校验资产
+  （海贝场无要求、珊瑚场 >1,000,000、珍珠场 >5,000,000），再按需通过
+  `home_to_venue_select` + 会场边切换场地。首局额外做简单角色名校验，再执行
+  3 分支仪器校验（面板“一键补全”先补全当前组；当前组是目标组时不再重开面板，
+  否则重开面板选目标组；非补全时按当前组是否目标组关闭面板或选目标组）；
+  连续对局跳过角色读取/校验，只区分“一键补全→补全当前组”和“非补全且当前组
+  不是目标组→选择目标组（使用/购买）”。列表滚动/点击组预览走 `BusinessHand`，
+  预览行指纹核对通过后按按钮语义走 `instrument_panel_to_home_use_group` 或
+  `instrument_panel_to_purchase_confirm` + `purchase_confirm_to_home`；
 - **开局**：`home_to_start_confirm` → 写活跃对局标记 → `start_confirm_to_round_1`；
 - **回合**：导航确认回合页 → 道具决策/使用（先落账本、导航打开仪器列表、
   `BusinessHand.use_instrument_in_open_list`、`round_N_instrument_list_use_result`
@@ -310,7 +315,8 @@ grid = observer.merge_grid(
    锚点仍需 Win10 实机 `diagnose` 逐页复核；启动安全已接受 `PAGE_GRAPH.safe_pages`
    全四页，地图/都市闲趣启动会自动导航回拍卖主页；
 3. 旧中枢仍原样保留；新中枢验收彻底完成后才会删除旧中枢/旧手部多步骤函数；
-4. `BusinessObserver` 的完整 HUD 读取依赖单帧抓屏与全图 OCR，耗时仍较高；准备页
-   预览/列表与金额回读优先走小区域 rec-only；
+4. `BusinessObserver` 的主页/仪器面板/出价金额/结算已改为局部 rec-only；回合 HUD
+   与举报 HUD 在 P0-1b 前暂由 `legacy_fullscreen.py` 全屏读取，禁止新增调用，待
+   P0-1b 补齐局部行区域标定后删除；
 5. 网格三页滚动/抓帧编排在引擎流程组合；`merge_grid` 只接受同批次三帧已接受画面
    （窗口/前台/客户区可靠，但不再做双帧稳定比较）。

@@ -20,13 +20,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 
-from nte_auction.adapter.perception import (
-    bid_amount_observation_from_read,
-    report_observation_from_read,
-)
+from PIL import Image
+
+from nte_auction.adapter.perception import report_observation_from_read
 from nte_auction.common.log import get_logger
-from nte_auction.domain.enums import InstrumentId, PageKind
+from nte_auction.domain.enums import InstrumentId, PageKind, Venue
 from nte_auction.domain.observations import BidAmountObservation, ReportObservation
+from nte_auction.models.bidding import AssistantRole
 from nte_auction.models.contracts import FieldBuff
 from nte_auction.perception.capture import (
     CaptureOutcome,
@@ -36,21 +36,23 @@ from nte_auction.perception.capture import (
 from nte_auction.perception.frame import Frame, FrameQuality
 from nte_auction.perception.grid import GridCaptureResult
 from nte_auction.perception.hud import (
-    ReadOnlyInterpreter,
+    ASSETS_REGION,
+    SETUP_ASSETS_REGIONS,
+    SETUP_ASSISTANT_REGION,
     ReportHudObservation,
     ScreenRead,
     SettlementHudObservation,
-    SetupHudObservation,
+    read_settlement_hud as _read_settlement_hud_rec,
 )
-from nte_auction.perception.observations import (
-    BidAmountHudObservation,
-    InstrumentPanelObservation,
-    RoundHudObservation,
-)
-from nte_auction.perception.observe import FrameObservation, merge_observed_grid
+from nte_auction.perception.observations import RoundHudObservation
+from nte_auction.perception.observe import merge_observed_grid
 from nte_auction.perception.ocr import OcrReader, OcrRegion, RapidOcrReader
-from nte_auction.perception.page import HomeOverlay, PageMatch
+from nte_auction.perception.page import PageMatch, find_current_venue
+from nte_auction.perception.parsing import AmountParseError, parse_assets_text
 from nte_auction.perception.quick_probe import (
+    HOME_ASSETS_QUICK_REGION,
+    HOME_VENUE_QUICK_REGION,
+    SETTLEMENT_TITLE_QUICK_REGION,
     quick_bid_amount,
     quick_home_texts,
     quick_panel_preview_rows,
@@ -60,6 +62,7 @@ from nte_auction.perception.textutil import compact_text
 from nte_auction.perception.window import LocatedWindow, find_game_window
 
 from .grid_diagnostics import GridDiagnostics
+from .legacy_fullscreen import LegacyFullScreenReader
 from .ports import BusinessCapturePort
 
 _LOGGER = get_logger("new_app.observer")
@@ -94,22 +97,20 @@ def classify_panel_action_text(text: str) -> PanelActionKind:
 
 @dataclass(frozen=True, slots=True)
 class HomeReading:
-    """一次拍卖主页完整读取结果。"""
+    """一次拍卖主页局部读取结果（业务字段；不做全屏 OCR）。"""
 
     frame: Frame
-    read: ScreenRead
-    setup: SetupHudObservation
     group_label: str
     placeholder_visible: bool
     start_button_visible: bool
+    venue: Venue | None
+    assistant: AssistantRole | None
+    assets: int | None
+    issues: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.frame, Frame):
             raise ValueError("HomeReading.frame 必须是 Frame")
-        if not isinstance(self.read, ScreenRead):
-            raise ValueError("HomeReading.read 必须是 ScreenRead")
-        if not isinstance(self.setup, SetupHudObservation):
-            raise ValueError("HomeReading.setup 必须是 SetupHudObservation")
         if not isinstance(self.group_label, str):
             raise ValueError("HomeReading.group_label 必须是 str")
         for name, value in (
@@ -118,29 +119,22 @@ class HomeReading:
         ):
             if not isinstance(value, bool):
                 raise ValueError(f"HomeReading.{name} 必须是 bool")
-
-
-@dataclass(frozen=True, slots=True)
-class PanelReading:
-    """一次仪器组弹层完整读取结果（含底部按钮语义）。"""
-
-    frame: Frame
-    read: ScreenRead
-    panel: InstrumentPanelObservation
-    action_text: str
-    action_kind: PanelActionKind
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.frame, Frame):
-            raise ValueError("PanelReading.frame 必须是 Frame")
-        if not isinstance(self.read, ScreenRead):
-            raise ValueError("PanelReading.read 必须是 ScreenRead")
-        if not isinstance(self.panel, InstrumentPanelObservation):
-            raise ValueError("PanelReading.panel 必须是 InstrumentPanelObservation")
-        if not isinstance(self.action_text, str):
-            raise ValueError("PanelReading.action_text 必须是 str")
-        if not isinstance(self.action_kind, PanelActionKind):
-            raise ValueError("PanelReading.action_kind 必须是 PanelActionKind")
+        if self.venue is not None and not isinstance(self.venue, Venue):
+            raise ValueError("HomeReading.venue 必须是 Venue 或 None")
+        if self.assistant is not None and not isinstance(
+            self.assistant, AssistantRole
+        ):
+            raise ValueError("HomeReading.assistant 必须是 AssistantRole 或 None")
+        if self.assets is not None and (
+            not isinstance(self.assets, int)
+            or isinstance(self.assets, bool)
+            or self.assets < 0
+        ):
+            raise ValueError("HomeReading.assets 必须是 >= 0 的 int 或 None")
+        if not isinstance(self.issues, tuple) or any(
+            not isinstance(issue, str) or not issue for issue in self.issues
+        ):
+            raise ValueError("HomeReading.issues 必须是非空 str tuple")
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,17 +184,14 @@ class RoundHudReading:
 
 @dataclass(frozen=True, slots=True)
 class SettlementHudReading:
-    """一次结算页完整读取结果；``read`` 可供后续真值网格适配使用。"""
+    """一次结算页局部 HUD 读取结果；不含全屏 ``ScreenRead``。"""
 
     frame: Frame
-    read: ScreenRead
     hud: SettlementHudObservation
 
     def __post_init__(self) -> None:
         if not isinstance(self.frame, Frame):
             raise ValueError("SettlementHudReading.frame 必须是 Frame")
-        if not isinstance(self.read, ScreenRead):
-            raise ValueError("SettlementHudReading.read 必须是 ScreenRead")
         if not isinstance(self.hud, SettlementHudObservation):
             raise ValueError("SettlementHudReading.hud 必须是 SettlementHudObservation")
 
@@ -304,11 +295,14 @@ class BusinessObserver:
     所有业务读取都先抓单帧（不做双帧稳定门），再调用 ``perception``/纯适配器；失败返回
     ``None`` 并在 ``last_error`` 给出中文原因，不抛到工作线程顶层、不伪造观测。
     本类不判断页面跳转边、不发送输入、不写账本。
+
+    当前主页/仪器面板/出价金额/结算均为局部 ROI rec-only；回合 HUD 与举报 HUD
+    在 P0-1b 前暂由私有 legacy 全屏读取器承接，禁止新增调用。
     """
 
     _capture: BusinessCapturePort
     _ocr: OcrReader
-    _interpreter: ReadOnlyInterpreter
+    _legacy_full: LegacyFullScreenReader
     _last_error: str | None
     _diagnostics: GridDiagnostics | None
 
@@ -331,7 +325,7 @@ class BusinessObserver:
         resolved_ocr: OcrReader = ocr if ocr is not None else RapidOcrReader()
         self._capture = resolved_capture
         self._ocr = resolved_ocr
-        self._interpreter = ReadOnlyInterpreter(ocr=resolved_ocr)
+        self._legacy_full = LegacyFullScreenReader(ocr=resolved_ocr)
         self._last_error = None
         self._diagnostics = diagnostics
 
@@ -380,35 +374,84 @@ class BusinessObserver:
         return text
 
     # ── 主页/仪器面板 ──────────────────────────────────────────────────────
-    def read_home(self) -> HomeReading | None:
-        """读取拍卖主页完整 HUD + 快捷区域字段。"""
-        observation: FrameObservation | None = self._observe_full()
-        if observation is None:
+    def read_home(self, *, read_role: bool = True) -> HomeReading | None:
+        """局部读取拍卖主页业务字段。
+
+        ``read_role=False`` 时跳过角色区域 OCR（连续对局只需资产/场地/仪器栏）；
+        页面身份由导航已确认。
+        """
+        if not isinstance(read_role, bool):
+            raise TypeError("read_role 必须是 bool")
+        frame: Frame | None = self.capture_frame()
+        if frame is None:
             return None
-        read: ScreenRead = observation.read
-        setup: SetupHudObservation | None = read.setup_hud
-        if read.page.page is not PageKind.AUCTION_HOME or setup is None:
-            self._last_error = self._not_page_error("拍卖主页", observation)
-            return None
+        issues: list[str] = []
         try:
             group_text: str
             start_text: str
             placeholder: bool
             group_text, start_text, placeholder = quick_home_texts(
-                observation.frame.image, self._ocr
+                frame.image, self._ocr
             )
+            venue_text: str = compact_text(
+                self._ocr.read_region(frame.image, HOME_VENUE_QUICK_REGION)
+            )
+            assistant_text: str = ""
+            if read_role:
+                assistant_text = compact_text(
+                    self._ocr.read_region(frame.image, SETUP_ASSISTANT_REGION)
+                )
         except Exception as exc:
-            self._last_error = f"主页快速区域 OCR 异常：{type(exc).__name__}: {exc}"
+            self._last_error = f"主页局部区域 OCR 异常：{type(exc).__name__}: {exc}"
             return None
+
+        venue: Venue | None = find_current_venue(venue_text)
+        if venue is None:
+            matches: list[Venue] = [
+                candidate for candidate in Venue if candidate.value in venue_text
+            ]
+            if len(matches) == 1:
+                venue = matches[0]
+        if venue is None:
+            issues.append(f"venue: 未读到当前会场（原文={venue_text!r}）")
+        assistant: AssistantRole | None = None
+        if read_role:
+            assistant = _find_assistant_role(assistant_text)
+            if assistant is AssistantRole.UNKNOWN:
+                issues.append(f"assistant: 未读到角色（原文={assistant_text!r}）")
+        assets: int | None = self._read_home_assets(frame.image, issues)
         self._last_error = None
         return HomeReading(
-            frame=observation.frame,
-            read=read,
-            setup=setup,
+            frame=frame,
             group_label=group_text,
             placeholder_visible=placeholder,
             start_button_visible="开始匹配" in start_text,
+            venue=venue,
+            assistant=assistant,
+            assets=assets,
+            issues=tuple(issues),
         )
+
+    def _read_home_assets(
+        self, image: Image.Image, issues: list[str]
+    ) -> int | None:
+        """局部读取主页「我的资产」；读不到返回 None（不回退全屏 OCR）。"""
+        last_error: str = "区域为空"
+        for region in (ASSETS_REGION, HOME_ASSETS_QUICK_REGION, *SETUP_ASSETS_REGIONS):
+            try:
+                text: str = compact_text(self._ocr.read_region(image, region))
+            except Exception as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+                continue
+            if not text:
+                continue
+            try:
+                return parse_assets_text(text)
+            except AmountParseError as exc:
+                last_error = str(exc)
+                continue
+        issues.append(f"assets: 未读到（{last_error}）")
+        return None
 
     def read_panel_quick(self) -> QuickPanelReading | None:
         """只抓单帧画面并读面板标题/底部按钮/前 5 行预览（不做全图 OCR）。"""
@@ -434,96 +477,79 @@ class BusinessObserver:
             preview_rows=rows,
         )
 
-    def read_instrument_panel(self) -> PanelReading | None:
-        """完整读取拍卖主页仪器组弹层 + 底部按钮语义。"""
-        observation: FrameObservation | None = self._observe_full()
-        if observation is None:
-            return None
-        read: ScreenRead = observation.read
-        setup: SetupHudObservation | None = read.setup_hud
-        panel: InstrumentPanelObservation | None = (
-            setup.instrument_panel if setup is not None else None
-        )
-        if (
-            read.page.page is not PageKind.AUCTION_HOME
-            or setup is None
-            or setup.overlay is not HomeOverlay.INSTRUMENT_GROUP
-            or panel is None
-        ):
-            self._last_error = self._not_page_error("仪器组弹层", observation)
-            return None
-        try:
-            _title: str
-            action_text: str
-            _title, action_text = quick_panel_texts(
-                observation.frame.image, self._ocr
-            )
-        except Exception as exc:
-            self._last_error = f"仪器面板按钮区域 OCR 异常：{type(exc).__name__}: {exc}"
-            return None
-        self._last_error = None
-        return PanelReading(
-            frame=observation.frame,
-            read=read,
-            panel=panel,
-            action_text=action_text,
-            action_kind=classify_panel_action_text(action_text),
-        )
-
     # ── 回合/结算/举报/出价 ────────────────────────────────────────────────
     def read_round_hud(self) -> RoundHudReading | None:
-        """完整读取当前回合页 HUD（不滚动网格、不发送输入）。"""
-        observation: FrameObservation | None = self._observe_full()
-        if observation is None:
+        """P0-1a 临时 legacy：完整读取当前回合页 HUD（P0-1b 删除）。"""
+        frame: Frame | None = self.capture_frame()
+        if frame is None:
             return None
-        read: ScreenRead = observation.read
+        try:
+            read: ScreenRead = self._legacy_full.read_screen(frame.image)
+        except Exception as exc:
+            self._last_error = f"屏幕解释异常：{type(exc).__name__}: {exc}"
+            return None
         hud: RoundHudObservation | None = read.round_hud
         if read.page.page is not PageKind.AUCTION_ROUND or hud is None:
-            self._last_error = self._not_page_error("回合页", observation)
+            self._last_error = self._not_page_error("回合页", read.page)
             return None
         self._last_error = None
         return RoundHudReading(
-            frame=observation.frame,
+            frame=frame,
             read=read,
             hud=hud,
         )
 
     def read_settlement_hud(self) -> SettlementHudReading | None:
-        """完整读取当前结算页 HUD（不执行跳过动画、不离开结算页）。"""
-        observation: FrameObservation | None = self._observe_full()
-        if observation is None:
+        """局部读取当前结算页 HUD（rec-only；不执行跳过/离开动作）。"""
+        frame: Frame | None = self.capture_frame()
+        if frame is None:
             return None
-        read: ScreenRead = observation.read
-        hud: SettlementHudObservation | None = read.settlement_hud
-        if read.page.page is not PageKind.AUCTION_SETTLEMENT or hud is None:
-            self._last_error = self._not_page_error("结算页", observation)
+        try:
+            title: str = compact_text(
+                self._ocr.read_region(frame.image, SETTLEMENT_TITLE_QUICK_REGION)
+            )
+        except Exception as exc:
+            self._last_error = f"结算页标题区域 OCR 异常：{type(exc).__name__}: {exc}"
+            return None
+        if "竞拍结束" not in title:
+            self._last_error = f"当前不是可读取的结算页：标题={title!r}"
+            return None
+        try:
+            hud: SettlementHudObservation = _read_settlement_hud_rec(
+                frame.image, (), self._ocr
+            )
+        except Exception as exc:
+            self._last_error = f"结算 HUD 局部读取异常：{type(exc).__name__}: {exc}"
             return None
         self._last_error = None
         return SettlementHudReading(
-            frame=observation.frame,
-            read=read,
+            frame=frame,
             hud=hud,
         )
 
     def read_report_hud(self) -> ReportHudReading | None:
-        """完整读取当前举报界面 HUD（不关闭页面）。"""
-        observation: FrameObservation | None = self._observe_full()
-        if observation is None:
+        """P0-1a 临时 legacy：完整读取当前举报界面 HUD（P0-1b 删除）。"""
+        frame: Frame | None = self.capture_frame()
+        if frame is None:
             return None
-        read: ScreenRead = observation.read
+        try:
+            read: ScreenRead = self._legacy_full.read_screen(frame.image)
+        except Exception as exc:
+            self._last_error = f"屏幕解释异常：{type(exc).__name__}: {exc}"
+            return None
         hud: ReportHudObservation | None = read.report_hud
         if read.page.page is not PageKind.REPORT or hud is None:
-            self._last_error = self._not_page_error("举报界面", observation)
+            self._last_error = self._not_page_error("举报界面", read.page)
             return None
         self._last_error = None
         return ReportHudReading(
-            frame=observation.frame,
+            frame=frame,
             read=read,
             hud=hud,
         )
 
     def read_report(self, round_read: ScreenRead) -> ReportObservation | None:
-        """读取举报界面并按上一回合读取映射为领域观测。"""
+        """P0-1a 临时 legacy：读取举报界面并映射为领域观测（P0-1b 删除）。"""
         if not isinstance(round_read, ScreenRead):
             raise TypeError("round_read 必须是 ScreenRead")
         report: ReportHudReading | None = self.read_report_hud()
@@ -540,7 +566,7 @@ class BusinessObserver:
         return result
 
     def read_bid_amount(self) -> BidAmountObservation | None:
-        """快速区域优先、完整 OCR 兜底地精确回读出价输入层金额。"""
+        """只用局部快速区域精确回读出价输入层金额；失败返回 None 交给流程重试。"""
         frame: Frame | None = self.capture_frame()
         if frame is None:
             return None
@@ -555,42 +581,11 @@ class BusinessObserver:
         if quick_result is not None:
             self._last_error = None
             return quick_result
-
-        read: ScreenRead | None = self._interpret_frame(frame)
-        if read is None:
-            if quick_error is not None:
-                self._last_error = (
-                    f"{self._last_error or '完整 OCR 失败'}；"
-                    f"快速金额回读异常={quick_error}"
-                )
-            return None
-        try:
-            result: BidAmountObservation | None = bid_amount_observation_from_read(
-                read, frame.quality
-            )
-        except Exception as exc:
-            self._last_error = f"出价金额适配失败：{type(exc).__name__}: {exc}"
-            return None
-        if result is None:
-            hud: BidAmountHudObservation | None = read.bid_amount_hud
-            hud_detail: str
-            if hud is None:
-                hud_detail = "bid_amount_hud=None"
-            else:
-                hud_detail = (
-                    f"hud_round={hud.round_no},amount={hud.amount},"
-                    f"read_ok={hud.read_ok},empty={hud.empty}"
-                )
-            detail: str = (
-                f"page={read.page.page.value}, round={read.page.round_no}, "
-                f"{hud_detail}"
-            )
-            if quick_error is not None:
-                detail += f"；快速金额回读异常={quick_error}"
-            self._last_error = "金额回读未通过：" + detail
-            return None
-        self._last_error = None
-        return result
+        if quick_error is not None:
+            self._last_error = f"快速金额回读异常：{quick_error}"
+        else:
+            self._last_error = "快速金额区域回读未通过（不做全屏 OCR 兜底）"
+        return None
 
     # ── 网格三页 ───────────────────────────────────────────────────────────
     def merge_grid(
@@ -675,31 +670,22 @@ class BusinessObserver:
         self._last_error = None
         return frame
 
-    def _interpret_frame(self, frame: Frame) -> ScreenRead | None:
-        try:
-            read: ScreenRead = self._interpreter.interpret(frame.image)
-        except Exception as exc:
-            self._last_error = f"屏幕解释异常：{type(exc).__name__}: {exc}"
-            return None
-        self._last_error = None
-        return read
-
-    def _observe_full(self) -> FrameObservation | None:
-        frame: Frame | None = self.capture_frame()
-        if frame is None:
-            return None
-        read: ScreenRead | None = self._interpret_frame(frame)
-        if read is None:
-            return None
-        return FrameObservation(frame=frame, read=read)
-
     @staticmethod
-    def _not_page_error(expected: str, observation: FrameObservation) -> str:
-        match: PageMatch = observation.read.page
+    def _not_page_error(expected: str, match: PageMatch) -> str:
         return (
             f"当前不是可读取的{expected}：page={match.page.value}, "
             f"round_no={match.round_no}"
         )
+
+
+def _find_assistant_role(text: str) -> AssistantRole:
+    compact: str = compact_text(text)
+    for role in AssistantRole:
+        if role is AssistantRole.UNKNOWN:
+            continue
+        if role.value in compact:
+            return role
+    return AssistantRole.UNKNOWN
 
 
 __all__: list[str] = [
@@ -708,7 +694,6 @@ __all__: list[str] = [
     "HomeReading",
     "LiveBusinessCapture",
     "PanelActionKind",
-    "PanelReading",
     "QuickPanelReading",
     "ReportHudReading",
     "RoundHudReading",

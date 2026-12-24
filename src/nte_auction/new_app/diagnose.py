@@ -7,13 +7,13 @@
 
     $env:PYTHONPATH='src'
     python -m nte_auction.new_app.diagnose
-    python -m nte_auction.new_app.diagnose --full
     python -m nte_auction.new_app.diagnose --wait-for auction_home --timeout 10
 
-- 单帧模式：单次抓屏 → ``observe_local`` 局部锚点 rec-only；加 ``--full``
-  额外调用 ``read_screen`` 做全图 OCR/解释并用 ``observe_full`` 兜底匹配；
+- 单帧模式：单次抓屏 → ``observe_local`` 局部锚点 rec-only；不提供全屏 OCR
+  诊断入口；
 - 等待模式：调用 ``PageNavigationInterpreter.wait_for``，正常阶段只做局部
-  rec-only 轮询，超时后做一次全图 OCR 兜底；到达目标页返回 0，其它结果返回 1；
+  rec-only 轮询，超时后经显式注入的 ``NavigationFullReadVisionPort`` 做一次
+  全图 OCR 兜底；到达目标页返回 0，其它结果返回 1；
 - 本阶段诊断入口不注册停止信号，使用 Ctrl+C 中断；不提供任何恢复动作。
 """
 
@@ -28,7 +28,8 @@ from dataclasses import dataclass
 from nte_auction.navigation import (
     DEFAULT_POLL_INTERVAL_SECONDS,
     NavigationClockPort,
-    NavigationVisionPort,
+    NavigationFullReadVisionPort,
+    NavigationLocalVisionPort,
     PageId,
     PageNavigationInterpreter,
     PageNetworkObserver,
@@ -37,7 +38,6 @@ from nte_auction.navigation import (
 )
 from nte_auction.perception.capture import CaptureOutcome
 from nte_auction.perception.frame import Frame, FrameQuality
-from nte_auction.perception.hud import ScreenRead
 from nte_auction.perception.window import LocatedWindow
 
 from .clock import SystemClock
@@ -50,8 +50,6 @@ class SingleFrameDiagnostic:
 
     capture: CaptureOutcome
     local_visit: PageVisit | None = None
-    screen: ScreenRead | None = None
-    full_visit: PageVisit | None = None
     error: str | None = None
 
     def __post_init__(self) -> None:
@@ -59,10 +57,6 @@ class SingleFrameDiagnostic:
             raise ValueError("SingleFrameDiagnostic.capture 必须是 CaptureOutcome")
         if self.local_visit is not None and not isinstance(self.local_visit, PageVisit):
             raise ValueError("SingleFrameDiagnostic.local_visit 必须是 PageVisit 或 None")
-        if self.screen is not None and not isinstance(self.screen, ScreenRead):
-            raise ValueError("SingleFrameDiagnostic.screen 必须是 ScreenRead 或 None")
-        if self.full_visit is not None and not isinstance(self.full_visit, PageVisit):
-            raise ValueError("SingleFrameDiagnostic.full_visit 必须是 PageVisit 或 None")
         if self.error is not None and (
             not isinstance(self.error, str) or not self.error.strip()
         ):
@@ -70,22 +64,18 @@ class SingleFrameDiagnostic:
 
 
 def observe_once(
-    vision: NavigationVisionPort,
+    vision: NavigationLocalVisionPort,
     *,
     observer: PageNetworkObserver | None = None,
-    include_full: bool = False,
 ) -> SingleFrameDiagnostic:
     """单次抓屏做只读页面诊断。
 
     - 不等待整帧稳定，不做任何重试；
-    - 默认只做局部锚点 rec-only；``include_full=True`` 时额外执行一次
-      ``vision.read_screen(image)`` 与 ``observe_full(screen)``；
-    - 抓屏失败、OCR 异常都写入返回结果，不向调用方抛出。
+    - 只做局部锚点 rec-only，不调用全屏 OCR；
+    - 抓屏失败、局部观察异常都写入返回结果，不向调用方抛出。
     """
-    if not isinstance(vision, NavigationVisionPort):
-        raise TypeError("vision 必须是 NavigationVisionPort")
-    if not isinstance(include_full, bool):
-        raise TypeError("include_full 必须是 bool")
+    if not isinstance(vision, NavigationLocalVisionPort):
+        raise TypeError("vision 必须是 NavigationLocalVisionPort")
     effective_observer: PageNetworkObserver = (
         observer if observer is not None else PageNetworkObserver()
     )
@@ -107,40 +97,32 @@ def observe_once(
             capture=capture,
             error=f"局部观察异常：{type(exc).__name__}: {exc}",
         )
-    if not include_full:
-        return SingleFrameDiagnostic(capture=capture, local_visit=local_visit)
-
-    try:
-        screen: ScreenRead = vision.read_screen(capture.frame.image)
-        if not isinstance(screen, ScreenRead):
-            raise TypeError("vision.read_screen() 未返回 ScreenRead")
-        full_visit: PageVisit | None = effective_observer.observe_full(screen)
-    except Exception as exc:
-        return SingleFrameDiagnostic(
-            capture=capture,
-            local_visit=local_visit,
-            error=f"全图 OCR/锚点匹配异常：{type(exc).__name__}: {exc}",
-        )
-    return SingleFrameDiagnostic(
-        capture=capture,
-        local_visit=local_visit,
-        screen=screen,
-        full_visit=full_visit,
-    )
+    return SingleFrameDiagnostic(capture=capture, local_visit=local_visit)
 
 
 def wait_for_target(
-    vision: NavigationVisionPort,
+    vision: NavigationLocalVisionPort,
     target: PageId,
     *,
     timeout_seconds: float,
     poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
     clock: NavigationClockPort | None = None,
     observer: PageNetworkObserver | None = None,
+    fallback_vision: NavigationFullReadVisionPort | None = None,
 ) -> PageWaitResult:
-    """用 ``PageNavigationInterpreter`` 只读等待单个目标页面。"""
-    if not isinstance(vision, NavigationVisionPort):
-        raise TypeError("vision 必须是 NavigationVisionPort")
+    """用 ``PageNavigationInterpreter`` 只读等待单个目标页面。
+
+    ``vision`` 仅提供局部抓屏/OCR；只有等待超时兜底才使用显式注入的
+    ``fallback_vision.read_screen()``。未注入兜底端口时超时返回 ``ERROR``。
+    """
+    if not isinstance(vision, NavigationLocalVisionPort):
+        raise TypeError("vision 必须是 NavigationLocalVisionPort")
+    if fallback_vision is not None and not isinstance(
+        fallback_vision, NavigationFullReadVisionPort
+    ):
+        raise TypeError(
+            "fallback_vision 必须是 NavigationFullReadVisionPort 或 None"
+        )
     if not isinstance(target, PageId):
         raise TypeError("target 必须是 PageId")
     if clock is not None and not isinstance(clock, NavigationClockPort):
@@ -152,6 +134,7 @@ def wait_for_target(
     )
     interpreter: PageNavigationInterpreter = PageNavigationInterpreter(
         vision=vision,
+        fallback_vision=fallback_vision,
         clock=effective_clock,
         observer=observer,
     )
@@ -217,11 +200,6 @@ def _build_parser() -> argparse.ArgumentParser:
             f"（仅 --wait-for，默认 {DEFAULT_POLL_INTERVAL_SECONDS}）"
         ),
     )
-    parser.add_argument(
-        "--full",
-        action="store_true",
-        help="单帧模式额外执行全图 OCR/解释与 observe_full 兜底观察",
-    )
     return parser
 
 
@@ -268,21 +246,9 @@ def _format_visit(label: str, visit: PageVisit | None) -> str:
     )
 
 
-def _format_screen(screen: ScreenRead) -> str:
-    issues: str = "；".join(screen.issues) if screen.issues else "无"
-    return (
-        "全图解释（旧 perception 分类参考）："
-        f"page={screen.page.page.value} round_no={screen.page.round_no} "
-        f"confidence={screen.page.confidence:.2f} "
-        f"tokens={len(screen.tokens)} issues={issues}"
-    )
-
-
-def _run_single(*, include_full: bool) -> int:
+def _run_single() -> int:
     vision: LiveNavigationVision = LiveNavigationVision()
-    diagnostic: SingleFrameDiagnostic = observe_once(
-        vision, include_full=include_full
-    )
+    diagnostic: SingleFrameDiagnostic = observe_once(vision)
     for line in _format_capture_lines(diagnostic.capture):
         print(line)
     if not diagnostic.capture.ok or diagnostic.capture.frame is None:
@@ -290,9 +256,6 @@ def _run_single(*, include_full: bool) -> int:
             print(f"诊断错误：{diagnostic.error}", file=sys.stderr)
         return 1
     print(_format_visit("局部观察", diagnostic.local_visit))
-    if include_full and diagnostic.screen is not None:
-        print(_format_screen(diagnostic.screen))
-        print(_format_visit("全图兜底观察", diagnostic.full_visit))
     if diagnostic.error is not None:
         print(f"诊断错误：{diagnostic.error}", file=sys.stderr)
         return 1
@@ -315,6 +278,8 @@ def _run_wait(
         target,
         timeout_seconds=timeout_seconds,
         poll_interval_seconds=poll_interval_seconds,
+        # 全屏能力只作为解释器的超时兜底显式注入。
+        fallback_vision=vision,
     )
     print(
         f"等待结果：status={result.status.value} "
@@ -339,14 +304,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     timeout_seconds: float = float(args.timeout)
     poll_interval_seconds: float = float(args.poll_interval)
-    include_full: bool = args.full is True
 
-    if wait_target is not None and include_full:
-        print(
-            "--full 只用于单帧观察模式，不能与 --wait-for 同时使用",
-            file=sys.stderr,
-        )
-        return 2
     try:
         if wait_target is not None:
             return _run_wait(
@@ -354,7 +312,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 timeout_seconds=timeout_seconds,
                 poll_interval_seconds=poll_interval_seconds,
             )
-        return _run_single(include_full=include_full)
+        return _run_single()
     except KeyboardInterrupt:
         print("只读页面诊断已中断", file=sys.stderr)
         return 130

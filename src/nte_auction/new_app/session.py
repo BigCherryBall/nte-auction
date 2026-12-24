@@ -302,6 +302,9 @@ class NewAppSessionFactory:
         page_observer: PageNetworkObserver = PageNetworkObserver(PAGE_GRAPH)
         interpreter: PageNavigationInterpreter = PageNavigationInterpreter(
             vision=vision,
+            # LiveNavigationVision 同时实现局部视觉与全屏兜底能力；只有解释器
+            # 超时路径会拿到 fallback_vision，业务观察层不接触全屏端口。
+            fallback_vision=vision,
             clock=clock,
             stop=stop,
             observer=page_observer,
